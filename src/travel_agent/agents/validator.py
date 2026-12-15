@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
-from typing import cast
 
 from langchain_core.language_models.chat_models import BaseChatModel
 from pydantic import Field
 
+from travel_agent.agents.structured import invoke_structured_output
 from travel_agent.domain.enums import (
     AgentRole,
     AgentStatus,
@@ -30,6 +30,7 @@ from travel_agent.domain.models import (
     ValidationReport,
 )
 from travel_agent.domain.protocols import AgentError, AgentResult
+from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.services.validator import (
     ValidationOptions,
     validate_itinerary,
@@ -69,9 +70,11 @@ class ValidatorAgent:
         model: BaseChatModel | None = None,
         *,
         options: ValidationOptions | None = None,
+        metrics: MetricsRecorder | None = None,
     ) -> None:
         self.model = model
         self.options = options
+        self.metrics = metrics
 
     def validate(
         self,
@@ -319,18 +322,21 @@ class ValidatorAgent:
             f"行程: {itinerary.model_dump_json()}\n"
             f"用户请求: {request.model_dump_json() if request is not None else '无'}"
         )
-        try:
-            structured = self.model.with_structured_output(SemanticReviewOutput)
-            raw = structured.invoke(prompt)
-            if isinstance(raw, SemanticReviewOutput):
-                output = raw
-            elif isinstance(raw, dict):
-                output = SemanticReviewOutput.model_validate(raw)
-            else:
-                output = cast(SemanticReviewOutput, raw)
-            return output, [f"model semantic findings: {len(output.findings)}"]
-        except Exception as exc:
-            return SemanticReviewOutput(), [f"语义模型审查不可用，已回退确定性审查: {exc}"]
+        output, error = invoke_structured_output(
+            self.model,
+            SemanticReviewOutput,
+            prompt,
+            name="validator.semantic_review",
+            node="validator",
+            metrics=self.metrics,
+            metadata={"trip_id": itinerary.trip_id, "revision": itinerary.revision},
+        )
+        if output is None:
+            reason = error or "未知错误"
+            return SemanticReviewOutput(), [
+                f"语义模型审查不可用，已回退确定性审查: {reason}"
+            ]
+        return output, [f"model semantic findings: {len(output.findings)}"]
 
 
 def _missing_intercity_transport(

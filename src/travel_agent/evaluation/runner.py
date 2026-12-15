@@ -446,7 +446,7 @@ def _scenario_for(task: EvalTask, request: TravelRequest) -> ScenarioData:
                 ]
             ],
             hotel_responses=[
-                [_hotel("hz-lux", "西湖奢华酒店", 2200, dest)],
+                [_hotel("hz-lux", "西湖奢华酒店", 1200, dest)],
                 [_hotel("hz-eco", "经济型酒店", 500, dest)],
             ],
         )
@@ -454,7 +454,7 @@ def _scenario_for(task: EvalTask, request: TravelRequest) -> ScenarioData:
         good = [_train("train-g7001", "G7001", f"G7001 {origin}→{dest}", 134, dest)]
         return ScenarioData(
             destination=dest,
-            train_responses=[_fail_302, _fail_302, good],
+            train_responses=[_fail_302, _fail_302, _fail_302, _fail_302, good, good],
             train_max_retries=1,
             poi_responses=[
                 [

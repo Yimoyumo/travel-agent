@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -80,6 +81,7 @@ class FakeMCPClient:
         self.calls: list[str | None] = []
 
     async def get_tools(self, *, server_name: str | None = None) -> list[Any]:
+        await asyncio.sleep(0)
         self.calls.append(server_name)
         if server_name is not None and server_name in self._failures:
             raise self._failures[server_name]
@@ -273,6 +275,17 @@ async def test_discovery_maps_tools_to_canonical_capabilities() -> None:
     }
 
 
+@pytest.mark.asyncio
+async def test_parallel_discovery_shares_one_cold_start() -> None:
+    client = _build_client()
+    adapter = MCPToolAdapter(client)
+
+    results = await asyncio.gather(*(adapter.discover() for _ in range(8)))
+
+    assert all(result is results[0] for result in results)
+    assert client.calls == ["train", "amap", "tavily", "fliggy", "trip"]
+
+
 async def test_register_tools_registers_canonical_specs_and_schemas() -> None:
     adapter = MCPToolAdapter(_build_client(), now=lambda: FIXED_NOW)
     registry = ToolRegistry()
@@ -284,20 +297,20 @@ async def test_register_tools_registers_canonical_specs_and_schemas() -> None:
     train_spec = registry.get("search-trains").spec
     assert train_spec.capability is Capability.TRAIN
     assert train_spec.side_effect is SideEffectLevel.READ
-    assert train_spec.timeout_seconds == 8.0
-    assert train_spec.max_results == 50
+    assert train_spec.timeout_seconds == 20.0
+    assert train_spec.max_results == 500
     assert train_spec.parameters_schema["required"] == ["origin", "destination", "date"]
     assert train_spec.rate_limit is not None
     assert train_spec.rate_limit.max_calls == 200
 
     web_spec = registry.get("search-web").spec
-    assert web_spec.timeout_seconds == 10.0
+    assert web_spec.timeout_seconds == 20.0
     assert web_spec.max_results == 5
     assert web_spec.parameters_schema["properties"]["max_results"]["default"] == 5
 
     hotel_spec = registry.get("search-hotels").spec
     assert hotel_spec.max_results == 20
-    assert hotel_spec.timeout_seconds == 8.0
+    assert hotel_spec.timeout_seconds == 30.0
 
     fresh = canonical_tool_specs()
     assert set(fresh) == set(specs)

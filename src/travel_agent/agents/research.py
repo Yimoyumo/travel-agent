@@ -198,6 +198,31 @@ class ResearchAgent:
 
             success_count += 1
             private.warnings.extend(result_warnings)
+            if call.capability is Capability.TRAIN:
+                is_return = (
+                    call.params.get("origin") in task.destinations
+                    and call.params.get("destination") == task.origin
+                )
+                preferred = [
+                    candidate
+                    for candidate in normalized_candidates
+                    if isinstance(candidate.data.get("departure_time"), str)
+                    and (
+                        candidate.data["departure_time"] >= "14:00"
+                        if is_return
+                        else candidate.data["departure_time"] < "12:00"
+                    )
+                ]
+                normalized_candidates = (preferred or normalized_candidates)[:50]
+                for candidate in normalized_candidates:
+                    candidate.data["direction"] = "return" if is_return else "outbound"
+                    if is_return:
+                        candidate.external_id = f"return:{candidate.external_id}"
+            elif call.capability is Capability.POI:
+                keyword = call.params.get("keyword")
+                for candidate in normalized_candidates:
+                    if isinstance(keyword, str):
+                        candidate.data["keyword"] = keyword
             for item in normalized_evidence:
                 evidence_by_id[item.evidence_id] = item
             for candidate in normalized_candidates:
@@ -386,6 +411,8 @@ class ResearchAgent:
                             "lng": destination_coord[0],
                             "lat": destination_coord[1],
                         },
+                        "origin_city": origin.city or task.destinations[0],
+                        "destination_city": destination.city or task.destinations[0],
                         "mode": _ROUTE_MODES.get(
                             task.local_transport,
                             "driving",
@@ -408,16 +435,29 @@ class ResearchAgent:
         days = max(1, min(7, (task.date_range.end_date - task.date_range.start_date).days + 1))
         travelers = task.travelers
         if capability is Capability.TRAIN:
-            return [
+            calls = [
                 {
                     "origin": task.origin,
                     "destination": destinations[0],
                     "date": start,
                 }
             ]
+            if end != start:
+                calls.append(
+                    {
+                        "origin": destinations[0],
+                        "destination": task.origin,
+                        "date": end,
+                    }
+                )
+            return calls
         if capability is Capability.POI:
-            keyword = task.interests[0] if task.interests else "景点"
-            return [{"city": city, "keyword": keyword} for city in destinations]
+            keywords = list(dict.fromkeys(task.interests)) or ["景点"]
+            return [
+                {"city": city, "keyword": keyword}
+                for city in destinations
+                for keyword in keywords
+            ]
         if capability is Capability.WEATHER:
             return [
                 {"city": city, "start_date": start, "days": days}

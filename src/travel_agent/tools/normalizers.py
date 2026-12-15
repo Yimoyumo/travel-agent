@@ -42,8 +42,27 @@ _WEATHER_KEYS = (
     "data",
     "items",
 )
-_POI_KEYS = ("pois", "poi_list", "places", "results", "items", "data", "list", "records")
-_HOTEL_KEYS = ("hotels", "hotel_list", "results", "items", "data", "list", "records")
+_POI_KEYS = (
+    "pois",
+    "poi_list",
+    "places",
+    "attractions",
+    "results",
+    "items",
+    "data",
+    "list",
+    "records",
+)
+_HOTEL_KEYS = (
+    "hotels",
+    "hotel_list",
+    "itemList",
+    "results",
+    "items",
+    "data",
+    "list",
+    "records",
+)
 _TICKET_KEYS = ("tickets", "ticket_list", "products", "skus", "results", "items", "data", "list")
 _WEB_KEYS = ("results", "items", "web_results", "pages", "data", "list", "records")
 
@@ -66,6 +85,8 @@ _ITEM_ID_ALIASES = (
     "hotelId",
     "train_no",
     "trainNo",
+    "车次",
+    "shId",
     "ticket_id",
     "ticketId",
     "product_id",
@@ -85,6 +106,7 @@ _NAME_ALIASES = (
     "poiName",
     "train_no",
     "trainNo",
+    "车次",
     "ticket_name",
     "ticketName",
     "product_name",
@@ -132,6 +154,8 @@ _ACTION_URL_ALIASES = (
     "bookUrl",
     "order_url",
     "orderUrl",
+    "detail_url",
+    "detailUrl",
     "deeplink",
     "jump_url",
     "jumpUrl",
@@ -143,6 +167,7 @@ _MAP_DOMAINS = ("amap.com", "gaode.com", "uri.amap.com")
 _BOOKING_DOMAINS = (
     "12306.cn",
     "fliggy.com",
+    "feizhu.com",
     "alitrip.com",
     "taobao.com",
     "trip.com",
@@ -356,7 +381,10 @@ def _parse_price(value: Any) -> float | None:
     if isinstance(value, (int, float)):
         return float(value) if value >= 0 else None
     if isinstance(value, str):
-        match = re.search(r"-?\d+(?:\.\d+)?", value.replace(",", ""))
+        cleaned = value.replace(",", "").strip()
+        if re.fullmatch(r"[¥￥]?\s*\d+(?:\.\d+)?\s*[xX]+", cleaned):
+            return None
+        match = re.search(r"-?\d+(?:\.\d+)?", cleaned)
         if match is None:
             return None
         parsed = float(match.group(0))
@@ -533,14 +561,50 @@ def normalize_mcp_result(
         item_data: dict[str, Any] = dict(jsonable_item)
 
         external_id = _clean_str(_alias_get(item_map, _ITEM_ID_ALIASES))
+        name = _clean_str(_alias_get(item_map, _NAME_ALIASES))
+        summary = _clean_str(_alias_get(item_map, _SUMMARY_ALIASES)) or ""
+        chinese_train_no = (
+            _clean_str(item_map.get("车次")) if capability is Capability.TRAIN else None
+        )
+        if chinese_train_no is not None:
+            from_station = _clean_str(item_map.get("出发站"))
+            to_station = _clean_str(item_map.get("到达站"))
+            departure_time = _clean_str(item_map.get("出发时间"))
+            arrival_time = _clean_str(item_map.get("到达时间"))
+            external_id = "-".join(
+                part
+                for part in (
+                    chinese_train_no,
+                    from_station,
+                    to_station,
+                    departure_time,
+                )
+                if part
+            )
+            name = chinese_train_no
+            summary = " ".join(
+                part
+                for part in (
+                    f"{from_station} {departure_time}" if from_station else None,
+                    f"→ {to_station} {arrival_time}" if to_station else None,
+                )
+                if part
+            )
+            item_data.update(
+                {
+                    "train_no": chinese_train_no,
+                    "from_station": from_station,
+                    "to_station": to_station,
+                    "departure_time": departure_time,
+                    "arrival_time": arrival_time,
+                }
+            )
         if external_id is None:
             external_id = (
                 "derived-"
                 + _stable_token([provider, raw_hash, index, jsonable_item])[:16]
             )
 
-        name = _clean_str(_alias_get(item_map, _NAME_ALIASES))
-        summary = _clean_str(_alias_get(item_map, _SUMMARY_ALIASES)) or ""
         price = _parse_price(_alias_get(item_map, _PRICE_ALIASES))
         item_city = _clean_str(_alias_get(item_map, ("city", "city_name", "cityName"))) or city
         item_source_url = _clean_str(_alias_get(item_map, _SOURCE_URL_ALIASES))

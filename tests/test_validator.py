@@ -381,6 +381,8 @@ def test_invalid_link_protocol_and_domain_are_hard_errors() -> None:
 
     assert validate_link("https://www.amap.com/poi/1") is None
     assert validate_link("javascript:alert(1)") is not None
+    assert validate_link("https://example.org/reference", enforce_domain=False) is None
+    assert validate_link("https://example.org/reference") is not None
     custom = ValidationOptions(allowed_link_domains={"example.org"})
     assert validate_link("https://example.org/x", options=custom) is None
 

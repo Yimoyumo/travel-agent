@@ -23,12 +23,14 @@ class Settings(BaseSettings):
     amap_api_key: str = ""
     amap_mcp_url: str = "https://mcp.amap.com/mcp"
 
+    flyai_api_key: str = ""
+    # Backward-compatible alias for early project configurations.
     fliggy_api_key: str = ""
     fliggy_mcp_command: str = "npx"
     fliggy_mcp_args: str = "-y https://github.com/ptbsare/flyai-mcp-server"
 
     trip_mcp_command: str = "uvx"
-    trip_mcp_args: str = "china-travel-mcp"
+    trip_mcp_args: str = "china-travel-mcp==1.0.2"
 
     tavily_api_key: str = ""
     tavily_mcp_url: str = "https://mcp.tavily.com/mcp/"

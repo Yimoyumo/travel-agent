@@ -13,6 +13,7 @@ import inspect
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from typing import Any, Protocol, cast
 
 import httpx
@@ -70,6 +71,8 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "origin": (
             "origin",
             "from",
+            "from_city",
+            "fromCity",
             "from_station",
             "fromStation",
             "departure",
@@ -80,6 +83,8 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "destination": (
             "destination",
             "to",
+            "to_city",
+            "toCity",
             "to_station",
             "toStation",
             "arrival",
@@ -87,12 +92,22 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
             "arrival_station",
             "到达站",
         ),
-        "date": ("date", "depart_date", "departDate", "travel_date", "departure_date", "出发日期"),
+        "date": (
+            "date",
+            "dep_date",
+            "depart_date",
+            "departDate",
+            "travel_date",
+            "departure_date",
+            "出发日期",
+        ),
         "seat_type": ("seat_type", "seatType", "seat", "type", "座位类型"),
     },
     Capability.ROUTE: {
         "origin": ("origin", "from", "start", "source", "origin_location"),
         "destination": ("destination", "to", "end", "target", "destination_location"),
+        "origin_city": ("origin_city", "city", "from_city"),
+        "destination_city": ("destination_city", "cityd", "to_city"),
         "mode": ("mode", "type", "travel_mode", "route_type"),
     },
     Capability.WEATHER: {
@@ -106,7 +121,15 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "radius": ("radius", "distance", "around_radius", "radius_meters"),
     },
     Capability.HOTEL: {
-        "city": ("city", "location", "destination", "city_name", "cityName", "城市"),
+        "city": (
+            "city",
+            "location",
+            "destination",
+            "dest_name",
+            "city_name",
+            "cityName",
+            "城市",
+        ),
         "check_in": ("check_in", "checkIn", "checkin", "check_in_date", "arrival_date", "入住日期"),
         "check_out": (
             "check_out",
@@ -166,8 +189,8 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=8.0,
-        max_results=50,
+        timeout_seconds=20.0,
+        max_results=500,
         result_items_key="candidates",
         cache_ttl_seconds=180,
         max_retries=0,
@@ -198,13 +221,21 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
                     },
                     "additionalProperties": False,
                 },
+                "origin_city": {
+                    "type": "string",
+                    "description": "公共交通规划起点城市；非公交路径可不传。",
+                },
+                "destination_city": {
+                    "type": "string",
+                    "description": "公共交通规划终点城市；非公交路径可不传。",
+                },
                 "mode": {"type": "string", "enum": ["bus", "walk", "bike", "driving"]},
             },
             "required": ["origin", "destination", "mode"],
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=5.0,
+        timeout_seconds=15.0,
         max_results=10,
         result_items_key="candidates",
         cache_ttl_seconds=600,
@@ -225,7 +256,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=5.0,
+        timeout_seconds=15.0,
         max_results=7,
         result_items_key="evidence",
         cache_ttl_seconds=1800,
@@ -246,7 +277,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=5.0,
+        timeout_seconds=15.0,
         max_results=20,
         result_items_key="candidates",
         cache_ttl_seconds=3600,
@@ -268,7 +299,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=8.0,
+        timeout_seconds=30.0,
         max_results=20,
         result_items_key="candidates",
         cache_ttl_seconds=600,
@@ -289,7 +320,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=8.0,
+        timeout_seconds=30.0,
         max_results=20,
         result_items_key="candidates",
         cache_ttl_seconds=600,
@@ -309,7 +340,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
-        timeout_seconds=10.0,
+        timeout_seconds=20.0,
         max_results=5,
         result_items_key="candidates",
         cache_ttl_seconds=3600,
@@ -706,8 +737,12 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
     text = f"{tool_name} {description}".casefold()
     name = tool_name.casefold()
 
+    if server_name == SERVER_TRIP and name == "search_attractions":
+        return Capability.POI
     if any(token in name for token in ("weather", "forecast", "tianqi", "天气")):
         return Capability.WEATHER
+    if any(token in name for token in ("train", "12306", "车次", "余票", "train_no")):
+        return Capability.TRAIN
     if any(
         token in name
         for token in ("direction", "route", "routing", "navigation", "navi", "路径", "导航")
@@ -720,8 +755,6 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
         for token in ("ticket", "门票", "attraction", "scenic", "sku", "product")
     ):
         return Capability.TICKET
-    if any(token in name for token in ("train", "12306", "车次", "余票", "train_no")):
-        return Capability.TRAIN
     if any(
         token in name
         for token in ("poi", "place", "around_search", "text_search", "search_detail", "景点")
@@ -802,6 +835,17 @@ def _tool_priority(capability: Capability, tool_name: str) -> int:
     tokens = preferred_tokens.get(capability, ())
     matched = sum(1 for token in tokens if token in name)
     return -matched
+
+
+def _binding_sort_key(
+    capability: Capability,
+    binding: MCPToolBinding,
+) -> tuple[int, int, int]:
+    return (
+        _server_priority(capability, binding.server_name),
+        _tool_priority(capability, binding.tool_name),
+        binding.order,
+    )
 
 
 async def _invoke_mcp_tool(tool: Any, arguments: Mapping[str, Any]) -> Any:
@@ -1072,6 +1116,8 @@ class MCPToolAdapter:
         self._server_names = list(server_names) if server_names is not None else None
         self._now = now if callable(now) else utc_now
         self.discovery: MCPDiscoveryResult | None = None
+        self._discovery_lock: asyncio.Lock | None = None
+        self._discovery_lock_loop: asyncio.AbstractEventLoop | None = None
 
     def _resolve_server_names(self) -> list[str | None]:
         if self._server_names is not None:
@@ -1095,9 +1141,20 @@ class MCPToolAdapter:
         return cast(Sequence[Any], await get_tools())
 
     async def discover(self, *, force: bool = False) -> MCPDiscoveryResult:
+        """Discover tools once, sharing a single cold start across parallel calls."""
+
         if self.discovery is not None and not force:
             return self.discovery
+        loop = asyncio.get_running_loop()
+        if self._discovery_lock is None or self._discovery_lock_loop is not loop:
+            self._discovery_lock = asyncio.Lock()
+            self._discovery_lock_loop = loop
+        async with self._discovery_lock:
+            if self.discovery is not None and not force:
+                return self.discovery
+            return await self._discover_uncached()
 
+    async def _discover_uncached(self) -> MCPDiscoveryResult:
         tools_by_server: dict[str, list[MCPToolInfo]] = {}
         bindings: dict[Capability, list[MCPToolBinding]] = {
             capability: [] for capability in CANONICAL_TOOL_BY_CAPABILITY
@@ -1169,13 +1226,7 @@ class MCPToolAdapter:
         for capability in CANONICAL_TOOL_BY_CAPABILITY:
             if not bindings[capability]:
                 warnings.append(f"未发现可用于 {capability.value} 的 MCP 工具")
-            bindings[capability].sort(
-                key=lambda binding: (
-                    _server_priority(capability, binding.server_name),
-                    _tool_priority(capability, binding.tool_name),
-                    binding.order,
-                )
-            )
+            bindings[capability].sort(key=partial(_binding_sort_key, capability))
 
         self.discovery = MCPDiscoveryResult(
             tools_by_server=tools_by_server,
@@ -1241,6 +1292,10 @@ class MCPToolAdapter:
 
         spec = _CANONICAL_SPECS[capability]
         query = build_query(capability, params)
+        city_param = params.get("city")
+        if not isinstance(city_param, str):
+            city_param = params.get("destination")
+        resolved_city = city_param.strip() if isinstance(city_param, str) else None
         fetched_at = self._now()
         ttl = spec.cache_ttl_seconds if spec.cache_ttl_seconds > 0 else None
         attempts: list[dict[str, Any]] = []
@@ -1286,6 +1341,7 @@ class MCPToolAdapter:
                     status=EvidenceStatus.LIVE,
                     warnings=warnings,
                     fallback_from=fallback_from,
+                    city=resolved_city,
                 )
                 return normalized.model_dump(mode="json")
             except Exception as exc:  # noqa: BLE001 - classify and fall back by binding order

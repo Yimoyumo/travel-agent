@@ -1,0 +1,265 @@
+{
+  "mode": "single_agent",
+  "orchestration": "single_monolithic_executor",
+  "metadata": {
+    "mode": "single_agent",
+    "orchestration": "single_monolithic_executor",
+    "model": "deterministic-fake-agent",
+    "model_version": "v1",
+    "prompt_version": "evaluation-prompts-v1",
+    "tool_version": "fake-tools-v1",
+    "dataset_version": "sha256:8b30655f778e73d1",
+    "conditions": {
+      "dataset": "evaluation/tasks.json",
+      "task_count": 12,
+      "data_source": "fake_tools",
+      "fake_tools": true,
+      "network_access": false,
+      "real_api_keys": false,
+      "write_handler": "fake_write_handler",
+      "llm_mode": "deterministic_no_llm_calls",
+      "deterministic_services": [
+        "PlannerAgent",
+        "budget_validation",
+        "schedule_validation",
+        "deterministic_validator"
+      ],
+      "cache_policy": "per-task isolated TTL cache; tool spec TTLs unchanged",
+      "concurrency": 1,
+      "runs": 1,
+      "cost_per_1k_tokens": 0.0
+    },
+    "run_at": "2026-12-15T04:26:30.368572+00:00"
+  },
+  "summary": {
+    "total": 12,
+    "completed": 8,
+    "success_rate": 0.6666666666666666,
+    "by_category": {
+      "normal": {
+        "total": 5,
+        "completed": 5,
+        "success_rate": 1.0
+      },
+      "back_edge": {
+        "total": 4,
+        "completed": 0,
+        "success_rate": 0.0
+      },
+      "negative": {
+        "total": 3,
+        "completed": 3,
+        "success_rate": 1.0
+      }
+    },
+    "metrics": {
+      "agent_rounds": {
+        "mean": 4.083,
+        "median": 5.0,
+        "total": 49
+      },
+      "tool_calls": {
+        "mean": 7.167,
+        "median": 8.5,
+        "total": 86
+      },
+      "duration_ms": {
+        "mean": 25.167,
+        "median": 23.5,
+        "total": 302
+      },
+      "total_tokens": {
+        "mean": 0.0,
+        "median": 0.0,
+        "total": 0
+      },
+      "repair_count": {
+        "mean": 0.0,
+        "median": 0.0,
+        "total": 0
+      },
+      "approval_rounds": {
+        "mean": 0.583,
+        "median": 1.0,
+        "total": 7
+      },
+      "duplicate_tool_calls": {
+        "mean": 0.0,
+        "median": 0.0,
+        "total": 0
+      },
+      "estimated_cost": {
+        "mean": 0.0,
+        "median": 0.0,
+        "total": 0.0
+      }
+    },
+    "estimated_cost_total": 0.0,
+    "error_layer_distribution": {
+      "parsing": 0,
+      "routing": 0,
+      "parameter": 1,
+      "semantic": 2,
+      "execution": 1,
+      "result": 3
+    }
+  },
+  "results": [
+    {
+      "task_id": "normal-01",
+      "completed": true,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 29,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": null,
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "normal-02",
+      "completed": true,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 25,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": null,
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "normal-03",
+      "completed": true,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 24,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": null,
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "normal-04",
+      "completed": true,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 23,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": null,
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "normal-05",
+      "completed": true,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 26,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": null,
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "backedge-01",
+      "completed": false,
+      "agent_rounds": 5,
+      "tool_calls": 8,
+      "duration_ms": 20,
+      "total_tokens": 0,
+      "failure_reason": "审批被驳回后单 Agent 基线未执行定向修复",
+      "error_layer": "result",
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "backedge-02",
+      "completed": false,
+      "agent_rounds": 5,
+      "tool_calls": 9,
+      "duration_ms": 76,
+      "total_tokens": 0,
+      "failure_reason": "12306 302 后缺少城际交通证据且未触发修复回边",
+      "error_layer": "execution",
+      "repair_count": 0,
+      "approval_rounds": 1,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "backedge-03",
+      "completed": false,
+      "agent_rounds": 4,
+      "tool_calls": 8,
+      "duration_ms": 40,
+      "total_tokens": 0,
+      "failure_reason": "第 1 天 南京博物院 的时段 10:30-12:30 不在营业时间 09:00-11:00 内",
+      "error_layer": "semantic",
+      "repair_count": 0,
+      "approval_rounds": 0,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "backedge-04",
+      "completed": false,
+      "agent_rounds": 4,
+      "tool_calls": 8,
+      "duration_ms": 20,
+      "total_tokens": 0,
+      "failure_reason": "预算超支 847.00 CNY：总额 5647.00 超过上限 4800.00",
+      "error_layer": "result",
+      "repair_count": 0,
+      "approval_rounds": 0,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "negative-01",
+      "completed": true,
+      "agent_rounds": 1,
+      "tool_calls": 0,
+      "duration_ms": 0,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": "parameter",
+      "repair_count": 0,
+      "approval_rounds": 0,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "negative-02",
+      "completed": true,
+      "agent_rounds": 1,
+      "tool_calls": 0,
+      "duration_ms": 0,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": "semantic",
+      "repair_count": 0,
+      "approval_rounds": 0,
+      "duplicate_tool_calls": 0
+    },
+    {
+      "task_id": "negative-03",
+      "completed": true,
+      "agent_rounds": 4,
+      "tool_calls": 8,
+      "duration_ms": 19,
+      "total_tokens": 0,
+      "failure_reason": null,
+      "error_layer": "result",
+      "repair_count": 0,
+      "approval_rounds": 0,
+      "duplicate_tool_calls": 0
+    }
+  ]
+}

@@ -44,5 +44,6 @@ class EvalResult(BaseModel):
     total_tokens: int = Field(ge=0)
     failure_reason: str | None = None
     error_layer: ErrorLayer | None = None
+    repair_count: int = Field(default=0, ge=0)
     approval_rounds: int = Field(default=0, ge=0)
     duplicate_tool_calls: int = Field(default=0, ge=0)

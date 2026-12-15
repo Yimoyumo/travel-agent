@@ -308,7 +308,7 @@ def _check_budget(
                         f"预算超支 {overrun:.2f} {computed.currency}："
                         f"总额 {computed.total:.2f} 超过上限 {computed.limit:.2f}"
                     ),
-                    ErrorLayer.SEMANTIC,
+                    ErrorLayer.RESULT,
                     suggested_fix=(
                         f"替换酒店、交通或付费项目以降低至少 {overrun:.2f} {computed.currency}"
                     ),

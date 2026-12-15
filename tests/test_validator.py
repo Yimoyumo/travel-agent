@@ -3,6 +3,7 @@
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from travel_agent.agents.validator import ValidatorAgent
 from travel_agent.domain import (
     Budget,
     BudgetCategory,
@@ -22,6 +23,7 @@ from travel_agent.domain import (
     ItineraryItem,
     ItineraryItemType,
     LinkType,
+    TravelRequest,
     ValidationStatus,
 )
 from travel_agent.services.validator import (
@@ -242,7 +244,7 @@ def test_budget_overrun_and_mismatch_are_hard_errors() -> None:
     assert "budget_status_mismatch" in codes
     assert report.status is ValidationStatus.NEEDS_REPAIR
     overrun = next(i for i in report.hard_errors if i.code == "budget_overrun")
-    assert overrun.layer is ErrorLayer.SEMANTIC
+    assert overrun.layer is ErrorLayer.RESULT
     assert overrun.suggested_fix is not None
     assert "20.00" in overrun.message
     assert any("降低" in action for action in report.suggested_actions)
@@ -543,3 +545,137 @@ def test_date_range_mismatch_and_empty_itinerary() -> None:
     )
     assert empty_report.status is ValidationStatus.BLOCKED
     assert "empty_itinerary" in {issue.code for issue in empty_report.hard_errors}
+
+
+def _single_day_constraints() -> Constraints:
+    return _constraints().model_copy(
+        update={
+            "date_range": DateRange(
+                start_date=date(2026, 12, 20),
+                end_date=date(2026, 12, 20),
+            )
+        }
+    )
+
+
+def _single_day_request() -> TravelRequest:
+    return TravelRequest(
+        request_id="req-validator-gate",
+        raw_input="从上海去杭州一日游",
+        constraints=_single_day_constraints(),
+    )
+
+
+def _single_day_itinerary(
+    items: list[ItineraryItem] | None = None,
+    *,
+    budget: Budget | None = None,
+) -> Itinerary:
+    return _itinerary(items, budget=budget).model_copy(
+        update={
+            "date_range": DateRange(
+                start_date=date(2026, 12, 20),
+                end_date=date(2026, 12, 20),
+            )
+        }
+    )
+
+
+def test_validator_agent_flags_missing_intercity_transport_with_gap() -> None:
+    agent = ValidatorAgent()
+    request = _single_day_request()
+
+    report = agent.validate(
+        _single_day_itinerary(),
+        evidence=_base_evidence(),
+        candidates=[],
+        request=request,
+        now=NOW,
+    )
+    missing = [
+        issue for issue in report.hard_errors if issue.code == "missing_transport_evidence"
+    ]
+    assert len(missing) == 1
+    assert missing[0].layer is ErrorLayer.RESULT
+    gap = next(
+        gap for gap in report.evidence_gaps if gap.code == "missing_transport_evidence"
+    )
+    assert gap.capability is Capability.TRAIN
+    assert gap.suggested_action is not None
+    assert report.status is ValidationStatus.NEEDS_REPAIR
+
+    with_train = [
+        *_base_evidence(),
+        _evidence("ev-train", Capability.TRAIN, data={"name": "G7301", "price": 73}),
+    ]
+    passed = agent.validate(
+        _single_day_itinerary(),
+        evidence=with_train,
+        candidates=[],
+        request=request,
+        now=NOW,
+    )
+    assert "missing_transport_evidence" not in {i.code for i in passed.hard_errors}
+    assert passed.status is ValidationStatus.PASS
+
+
+def test_validator_agent_adds_capability_gaps_for_opening_hours_and_budget() -> None:
+    agent = ValidatorAgent()
+    request = _single_day_request()
+    train = _evidence("ev-train", Capability.TRAIN, data={"name": "G7301", "price": 73})
+    closed_window_evidence = [
+        _evidence(
+            "ev-poi",
+            Capability.POI,
+            ttl=86400,
+            data={"name": "西湖", "opening_hours": "13:00-15:00"},
+            source_url="https://www.amap.com/poi/1",
+            action_url="https://uri.amap.com/marker?poi=1",
+        ),
+        *_base_evidence()[1:],
+        train,
+    ]
+    opening_report = agent.validate(
+        _single_day_itinerary(),
+        evidence=closed_window_evidence,
+        candidates=[],
+        request=request,
+        now=NOW,
+    )
+    opening_issue = next(
+        issue
+        for issue in opening_report.hard_errors
+        if issue.code == "opening_hours_conflict"
+    )
+    assert opening_issue.layer is ErrorLayer.SEMANTIC
+    opening_gap = next(
+        gap
+        for gap in opening_report.evidence_gaps
+        if gap.code == "opening_hours_conflict"
+    )
+    assert opening_gap.capability is Capability.POI
+    assert opening_gap.item_id == "item-poi"
+
+    budget_report = agent.validate(
+        _single_day_itinerary(budget=_budget(total=70.0, per_person=35.0, limit=50.0)),
+        evidence=[*_base_evidence(), train],
+        candidates=[],
+        request=request.model_copy(
+            update={
+                "constraints": request.constraints.model_copy(
+                    update={"budget_range": BudgetRange(min_amount=0, max_amount=50)}
+                )
+            }
+        ),
+        now=NOW,
+    )
+    overrun = next(
+        issue for issue in budget_report.hard_errors if issue.code == "budget_overrun"
+    )
+    assert overrun.layer is ErrorLayer.RESULT
+    budget_gap = next(
+        gap
+        for gap in budget_report.evidence_gaps
+        if gap.code == "budget_overrun"
+    )
+    assert budget_gap.capability is Capability.HOTEL

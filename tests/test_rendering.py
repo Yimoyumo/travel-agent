@@ -1,0 +1,401 @@
+"""Rendering tests for delivery package provenance, statuses and links."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
+
+import pytest
+
+from travel_agent.domain.enums import (
+    BookingStatus,
+    BudgetCategory,
+    Capability,
+    EvidenceStatus,
+    InformationStatus,
+    ItineraryItemType,
+    LinkType,
+)
+from travel_agent.domain.models import (
+    Budget,
+    BudgetLine,
+    DateRange,
+    Evidence,
+    Itinerary,
+    ItineraryDay,
+    ItineraryItem,
+)
+from travel_agent.rendering import (
+    CORE_PACKAGE_FILES,
+    render_booking_checklist_markdown,
+    render_budget_markdown,
+    render_evidence_json,
+    render_itinerary_html,
+    render_itinerary_markdown,
+    render_manifest_json,
+    render_package,
+    render_trip_json,
+)
+
+CST = timezone(timedelta(hours=8))
+
+
+def make_evidence() -> list[Evidence]:
+    return [
+        Evidence(
+            evidence_id="ev-train-1",
+            provider="12306",
+            capability=Capability.TRAIN,
+            query="上海 到 杭州 2026-12-20",
+            fetched_at=datetime(2026, 12, 15, 9, 0, tzinfo=UTC),
+            ttl=900,
+            status=EvidenceStatus.LIVE,
+            title="G7301 车次",
+            source_url="https://example.com/train/g7301",
+            action_url="https://example.com/book/g7301",
+            link_type=LinkType.BOOKING,
+            data={"train_no": "G7301", "price": 73},
+        ),
+        Evidence(
+            evidence_id="ev-poi-1",
+            provider="amap",
+            capability=Capability.POI,
+            query="杭州 西湖",
+            fetched_at=datetime(2026, 12, 15, 8, 30, tzinfo=UTC),
+            ttl=86400,
+            status=EvidenceStatus.CACHED,
+            title="西湖",
+            source_url="https://example.com/poi/xihu",
+            link_type=LinkType.MAP,
+            data={"name": "西湖"},
+        ),
+    ]
+
+
+def make_itinerary() -> Itinerary:
+    day_one = ItineraryDay(
+        day=1,
+        date=date(2026, 12, 20),
+        title="第 1 天：杭州",
+        items=[
+            ItineraryItem(
+                item_id="transport-1",
+                kind=ItineraryItemType.TRANSPORT,
+                title="G7301 上海→杭州",
+                start_at=datetime(2026, 12, 20, 7, 30, tzinfo=CST),
+                end_at=datetime(2026, 12, 20, 9, 30, tzinfo=CST),
+                city="杭州",
+                location="杭州东站",
+                provider="12306",
+                external_id="g7301",
+                evidence_ids=["ev-train-1"],
+                information_status=InformationStatus.LIVE_VERIFIED,
+                booking_status=BookingStatus.REQUIRES_EXTERNAL_BOOKING,
+                cost=73.0,
+                source_url="https://example.com/train/g7301",
+                action_url="https://example.com/book/g7301",
+                link_type=LinkType.BOOKING,
+                notes=["二等座查询价"],
+            ),
+            ItineraryItem(
+                item_id="poi-1",
+                kind=ItineraryItemType.ATTRACTION,
+                title="西湖",
+                start_at=datetime(2026, 12, 20, 10, 30, tzinfo=CST),
+                end_at=datetime(2026, 12, 20, 12, 30, tzinfo=CST),
+                city="杭州",
+                provider="amap",
+                external_id="poi-1",
+                evidence_ids=["ev-poi-1"],
+                information_status=InformationStatus.CACHED_FRESH,
+                booking_status=BookingStatus.NOT_BOOKED,
+                cost=0.0,
+                source_url="https://example.com/poi/xihu",
+                link_type=LinkType.MAP,
+            ),
+        ],
+        notes=["雨天备选室内安排需自行确认"],
+    )
+    day_two = ItineraryDay(
+        day=2,
+        date=date(2026, 12, 21),
+        title="第 2 天：杭州",
+        items=[
+            ItineraryItem(
+                item_id="hotel-1",
+                kind=ItineraryItemType.HOTEL,
+                title="西湖酒店",
+                start_at=datetime(2026, 12, 21, 15, 0, tzinfo=CST),
+                city="杭州",
+                provider="fliggy",
+                external_id="hotel-1",
+                evidence_ids=["ev-hotel-1"],
+                information_status=InformationStatus.ESTIMATED,
+                booking_status=BookingStatus.NOT_BOOKED,
+                cost=400.0,
+                action_url="https://example.com/hotel/hotel-1",
+                link_type=LinkType.BOOKING,
+            ),
+            ItineraryItem(
+                item_id="free-1",
+                kind=ItineraryItemType.FREE_TIME,
+                title="杭州自由活动",
+                start_at=datetime(2026, 12, 21, 9, 30, tzinfo=CST),
+                end_at=datetime(2026, 12, 21, 11, 30, tzinfo=CST),
+                city="杭州",
+                information_status=InformationStatus.USER_PROVIDED,
+            ),
+        ],
+    )
+    budget = Budget(
+        currency="CNY",
+        lines=[
+            BudgetLine(
+                category=BudgetCategory.TRANSPORTATION,
+                label="G7301 上海→杭州",
+                amount=73.0,
+                quantity=1,
+                source_item_id="transport-1",
+                information_status=InformationStatus.LIVE_VERIFIED,
+            ),
+            BudgetLine(
+                category=BudgetCategory.ACCOMMODATION,
+                label="西湖酒店",
+                amount=400.0,
+                quantity=1,
+                source_item_id="hotel-1",
+                information_status=InformationStatus.ESTIMATED,
+            ),
+        ],
+        total=473.0,
+        per_person=236.5,
+        limit=1000.0,
+        within_budget=True,
+        notes=["按 2 人分摊"],
+    )
+    return Itinerary(
+        trip_id="trip-render-001",
+        revision=2,
+        title="杭州 2 日行程",
+        origin="上海",
+        destinations=["杭州"],
+        date_range=DateRange(start_date=date(2026, 12, 20), end_date=date(2026, 12, 21)),
+        days=[day_one, day_two],
+        budget=budget,
+        assumptions=["价格为查询时点展示价"],
+        risks=["酒店证据为估算，出行前需复核"],
+        pending_confirmations=["西湖预约规则待确认"],
+        change_reason="调整酒店",
+        generated_at=datetime(2026, 12, 15, 10, 0, tzinfo=UTC),
+    )
+
+
+def test_render_package_creates_core_files() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    files = render_package(itinerary, evidence, formats=["md", "json"])
+
+    assert set(files) == set(CORE_PACKAGE_FILES)
+    assert all(content.endswith("\n") for content in files.values())
+    assert files["itinerary.md"].startswith("# 杭州 2 日行程")
+    assert files["budget.md"].startswith("# 预算汇总")
+    assert files["booking-checklist.md"].startswith("# 待预订清单")
+
+
+def test_trip_and_evidence_json_are_pure_model_facts() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    trip_payload: Any = json.loads(render_trip_json(itinerary))
+    evidence_payload: Any = json.loads(render_evidence_json(evidence))
+
+    assert trip_payload == itinerary.model_dump(mode="json")
+    assert evidence_payload == [item.model_dump(mode="json") for item in evidence]
+    assert trip_payload["trip_id"] == "trip-render-001"
+    assert evidence_payload[0]["evidence_id"] == "ev-train-1"
+
+
+def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+
+    for expected in (
+        "杭州 2 日行程",
+        "trip-render-001",
+        "版本: 2",
+        "2026-12-20 ~ 2026-12-21",
+        "G7301 上海→杭州",
+        "07:30–09:30",
+        "live_verified",
+        "cached_fresh",
+        "estimated",
+        "user_provided",
+        "requires_external_booking",
+        "not_booked",
+        "https://example.com/train/g7301",
+        "https://example.com/book/g7301",
+        "https://example.com/poi/xihu",
+        "https://example.com/hotel/hotel-1",
+        "ev-train-1",
+        "ev-poi-1",
+        "12306",
+        "amap",
+        "booking",
+        "map",
+        "CNY 473.00",
+        "CNY 236.50",
+        "价格为查询时点展示价",
+        "酒店证据为估算，出行前需复核",
+        "西湖预约规则待确认",
+        "修改原因: 调整酒店",
+    ):
+        assert expected in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+
+
+def test_budget_markdown_renders_lines_and_totals() -> None:
+    itinerary = make_itinerary()
+
+    markdown = render_budget_markdown(itinerary)
+
+    assert "预算明细" in markdown
+    assert "G7301 上海→杭州" in markdown
+    assert "西湖酒店" in markdown
+    assert "CNY 473.00" in markdown
+    assert "CNY 1000.00" in markdown
+    assert "live_verified" in markdown
+    assert "estimated" in markdown
+    assert "按 2 人分摊" in markdown
+
+
+def test_booking_checklist_uses_booking_status_and_links() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    markdown = render_booking_checklist_markdown(itinerary, evidence)
+
+    assert "G7301 上海→杭州" in markdown
+    assert "西湖酒店" in markdown
+    assert "requires_external_booking" in markdown
+    assert "not_booked" in markdown
+    assert "https://example.com/book/g7301" in markdown
+    assert "https://example.com/hotel/hotel-1" in markdown
+    assert "杭州自由活动" not in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+
+
+def test_manifest_lists_hashes_and_sizes_for_rendered_files() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    files = render_package(itinerary, evidence, formats=["md", "json"])
+    manifest: Any = json.loads(files["manifest.json"])
+
+    assert manifest["trip_id"] == itinerary.trip_id
+    assert manifest["revision"] == itinerary.revision
+    assert manifest["content_hash"].startswith("sha256:")
+    assert manifest["evidence_count"] == len(evidence)
+    entries = {entry["path"]: entry for entry in manifest["files"]}
+    assert set(entries) == set(files) - {"manifest.json"}
+    for name, entry in entries.items():
+        encoded = files[name].encode("utf-8")
+        assert entry["sha256"] == f"sha256:{hashlib.sha256(encoded).hexdigest()}"
+        assert entry["size_bytes"] == len(encoded)
+
+
+def test_manifest_can_be_rendered_standalone() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    manifest: Any = json.loads(render_manifest_json(itinerary, evidence))
+
+    assert manifest["trip_id"] == itinerary.trip_id
+    assert {entry["path"] for entry in manifest["files"]} == {
+        "itinerary.md",
+        "trip.json",
+        "evidence.json",
+        "budget.md",
+        "booking-checklist.md",
+    }
+
+
+def test_formats_filter_optional_files() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    md_only = render_package(itinerary, evidence, formats=["md"])
+    assert set(md_only) == {
+        "itinerary.md",
+        "budget.md",
+        "booking-checklist.md",
+        "manifest.json",
+    }
+
+    json_only = render_package(itinerary, evidence, formats=["json"])
+    assert set(json_only) == {"trip.json", "evidence.json", "manifest.json"}
+
+    with_html = render_package(itinerary, evidence, formats=["md", "json", "html"])
+    assert "itinerary.html" in with_html
+    manifest: Any = json.loads(with_html["manifest.json"])
+    assert any(entry["path"] == "itinerary.html" for entry in manifest["files"])
+
+    with pytest.raises(ValueError, match="unsupported format"):
+        render_package(itinerary, evidence, formats=["pdf"])
+
+
+def test_html_rendering_escapes_facts_and_keeps_links() -> None:
+    itinerary = make_itinerary().model_copy(update={"title": "杭州 <script>alert(1)</script>"})
+    evidence = make_evidence()
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in output
+    assert "<script>alert(1)</script>" not in output
+    assert "https://example.com/book/g7301" in output
+    assert "live_verified" in output
+    assert "not_booked" in output
+    assert "已确认" not in output
+    assert "已预订" not in output
+
+
+def test_minimal_itinerary_does_not_invent_links_or_statuses() -> None:
+    itinerary = Itinerary(
+        trip_id="trip-minimal",
+        revision=1,
+        budget=Budget(),
+        days=[
+            ItineraryDay(
+                day=1,
+                date=date(2026, 12, 20),
+                items=[
+                    ItineraryItem(
+                        item_id="free-min",
+                        kind=ItineraryItemType.FREE_TIME,
+                        title="自由活动",
+                        start_at=datetime(2026, 12, 20, 9, 0, tzinfo=CST),
+                        information_status=InformationStatus.USER_PROVIDED,
+                    )
+                ],
+            )
+        ],
+    )
+
+    markdown = render_itinerary_markdown(itinerary)
+    checklist = render_booking_checklist_markdown(itinerary)
+    budget = render_budget_markdown(itinerary)
+
+    assert "http://" not in markdown
+    assert "https://" not in markdown
+    assert "无待预订项" in checklist
+    assert "无预算明细" in budget
+    assert "user_provided" in markdown
+    assert "not_booked" in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown

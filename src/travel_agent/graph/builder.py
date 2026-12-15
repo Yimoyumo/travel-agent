@@ -824,6 +824,10 @@ class TravelGraphBuilder:
             metadata={
                 "request_id": request.request_id,
                 "revision": params.revision,
+                "itinerary": itinerary.model_dump(mode="json"),
+                "evidence": [
+                    item.model_dump(mode="json") for item in state.get("evidence", [])
+                ],
             },
         )
         result: ToolResult = run_coroutine_sync(

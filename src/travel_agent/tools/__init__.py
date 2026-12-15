@@ -35,6 +35,14 @@ from travel_agent.tools.normalizers import (
     normalize_result,
 )
 from travel_agent.tools.registry import RegisteredTool, ToolRegistry
+from travel_agent.tools.write_itinerary import (
+    SAVE_ITINERARY_PARAMETERS_SCHEMA,
+    SAVE_ITINERARY_TOOL_NAME,
+    create_write_itinerary_handler,
+    create_write_tool_spec,
+    register_write_tool,
+    resolve_output_dir,
+)
 
 __all__ = [
     "ApprovalVerifier",
@@ -47,7 +55,9 @@ __all__ = [
     "NormalizedMCPResult",
     "RateLimit",
     "RegisteredTool",
+    "SAVE_ITINERARY_PARAMETERS_SCHEMA",
     "SERVER_NAMES",
+    "SAVE_ITINERARY_TOOL_NAME",
     "SideEffectLevel",
     "ToolContext",
     "ToolError",
@@ -63,8 +73,12 @@ __all__ = [
     "check_schema_compatibility",
     "classify_mcp_error",
     "create_mcp_client",
+    "create_write_itinerary_handler",
+    "create_write_tool_spec",
     "make_fake_tool",
     "map_canonical_params",
     "normalize_mcp_result",
     "normalize_result",
+    "register_write_tool",
+    "resolve_output_dir",
 ]

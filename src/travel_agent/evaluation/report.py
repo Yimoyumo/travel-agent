@@ -33,7 +33,7 @@ METRIC_FIELDS: tuple[tuple[str, str], ...] = (
     ("repair_count", "修复次数"),
     ("approval_rounds", "审批轮次"),
     ("duplicate_tool_calls", "重复工具调用"),
-    ("estimated_cost", "估算成本(CNY)"),
+    ("estimated_cost", "估算成本(USD)"),
 )
 
 ReportFormat = Literal["json", "markdown"]

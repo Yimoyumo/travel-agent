@@ -13,6 +13,18 @@
 
 功能模块正在按独立 Git 功能分支开发。
 
+## MCP 数据源
+
+项目优先使用现成 MCP，不手写供应商 HTTP 接口：
+
+- 12306：托管 Streamable HTTP MCP
+- 高德：官方 Streamable HTTP MCP
+- Tavily：官方远程 MCP
+- 飞猪：FlyAI MCP Server（stdio，需要 Node.js/npx）
+- Trip.com：`china-travel-mcp`（stdio，需要 uvx）
+
+具体端点和环境变量见 `.env.example`。
+
 ## 快速开始
 
 ```bash

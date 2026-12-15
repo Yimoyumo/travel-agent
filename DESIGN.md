@@ -183,14 +183,14 @@ flowchart TB
 
 工具范围：
 
-| 品类 | 工具 |
+| 品类 | MCP / 工具来源 |
 |---|---|
 | 城际交通 | 12306-train-mcp 托管端点 |
-| 市内交通 | 高德路径规划 |
-| 景点 / POI | 高德 POI + Tavily |
-| 天气 | 高德天气 |
-| 酒店 / 门票 | 飞猪 AI，失败时切换 Trip.com |
-| 攻略 | Tavily |
+| 市内交通 | 高德官方 MCP：路径规划工具 |
+| 景点 / POI | 高德官方 MCP：POI 工具 + Tavily MCP |
+| 天气 | 高德官方 MCP：天气工具 |
+| 酒店 / 门票 | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp` |
+| 攻略 | Tavily 官方远程 MCP |
 
 限制：
 
@@ -328,16 +328,23 @@ Evidence
 
 ## 8. 数据源与降级
 
-| 品类 | 首选 | 降级 |
-|---|---|---|
-| 城际交通 | 12306 MCP：`https://mcp.pianam.cn/train-mcp/mcp` | 新鲜缓存、官方查询链接、标记待确认 |
-| 市内交通 | 高德路径规划 | 直线距离估算并标记 |
-| 天气 | 高德天气 | 新鲜缓存；无数据则不输出天气结论 |
-| 景点 / POI | 高德 POI | Tavily 补充，标记来源 |
-| 酒店 / 门票 | 飞猪 AI | Trip.com 联盟链接 |
-| 攻略 | Tavily | 仅使用结构化数据，标记攻略缺失 |
+| 品类 | 首选 MCP | 连接方式 | 降级 |
+|---|---|---|---|
+| 城际交通 | 12306-train-mcp | Streamable HTTP：`https://mcp.pianam.cn/train-mcp/mcp` | 新鲜缓存、官方查询链接、标记待确认 |
+| 市内交通 | 高德官方 MCP | Streamable HTTP：`https://mcp.amap.com/mcp?key=...` | 直线距离估算并标记 |
+| 天气 | 高德官方 MCP | 同上，调用天气工具 | 新鲜缓存；无数据则不输出天气结论 |
+| 景点 / POI | 高德官方 MCP | 同上，调用 POI 工具 | Tavily MCP 补充，标记来源 |
+| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：`npx -y https://github.com/ptbsare/flyai-mcp-server` | `china-travel-mcp`（Trip.com） |
+| 攻略 | Tavily 官方 MCP | Streamable HTTP：`https://mcp.tavily.com/mcp/` | 仅使用结构化数据，标记攻略缺失 |
 
-注意：12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控。
+实现约束：
+
+- 使用 `langchain-mcp-adapters` 的 `MultiServerMCPClient` 统一连接 HTTP 与 stdio MCP。
+- 启动时发现 MCP 工具和输入 Schema，按能力映射到项目规范工具名。
+- 不手写高德、飞猪、Trip.com、Tavily 的 HTTP 接口。
+- MCP 返回结果由项目 Normalizer 转为 `Evidence` 和 `Candidate`。
+- 第三方 MCP 包固定版本或锁定来源，避免运行时随意升级。
+- 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控。
 
 ## 9. 独立校验与确定性门槛
 
@@ -448,12 +455,11 @@ travel-agent/
 │   │   └── builder.py
 │   ├── tools/
 │   │   ├── base.py
+│   │   ├── registry.py
 │   │   ├── gateway.py
-│   │   ├── train12306.py
-│   │   ├── amap.py
-│   │   ├── fliggy.py
-│   │   ├── trip.py
-│   │   ├── tavily.py
+│   │   ├── mcp_connections.py
+│   │   ├── mcp_adapter.py
+│   │   ├── normalizers.py
 │   │   └── write_itinerary.py
 │   ├── services/
 │   │   ├── evidence.py
@@ -481,8 +487,8 @@ travel-agent/
 1. 搭建 Python 项目、配置、日志和测试骨架。
 2. 定义 8 个顶层状态字段、Reducer、证据、候选、行程、预算、校验报告和审批 Schema。
 3. 实现 Fake Tools，先打通 Planner → Research → Validator → 用户审批流程。
-4. 接入 12306 和高德 MCP，补齐真实读工具。
-5. 接入飞猪、Trip.com 和 Tavily。
+4. 实现 `MultiServerMCPClient` 连接管理、工具发现和 Schema 映射。
+5. 接入 12306、高德、飞猪、Trip.com、Tavily MCP，并实现结果 Normalizer。
 6. 实现确定性预算、排程和校验服务，并接入 Validator Agent。
 7. 实现 SQLite 持久化 Checkpointer，验证跨进程暂停与恢复。
 8. 实现 `save-itinerary` 写工具、权限校验、幂等键和 JSONL 审计日志。
@@ -505,7 +511,7 @@ travel-agent/
 
 ## 15. 工具规格
 
-实现时每个工具必须在工具注册表中提供完整参数 JSON Schema。下表为第一版设计规格摘要。
+项目对外暴露的是规范化工具名，内部通过 MCP Adapter 映射到具体 MCP Server 工具。每个规范工具仍必须在工具注册表中提供完整参数 JSON Schema、副作用等级、超时和截断上限；MCP 侧 Schema 由启动时的工具发现获得并做契约校验。下表为第一版设计规格摘要。
 
 | 工具名 | 参数 JSON Schema 要点 | 副作用等级 | 超时 | 结果截断上限 |
 |---|---|---|---|---|

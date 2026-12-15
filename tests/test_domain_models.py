@@ -37,6 +37,7 @@ from travel_agent.domain import (
     ItineraryDay,
     ItineraryItem,
     ItineraryItemType,
+    LinkType,
     Metrics,
     NodeTrace,
     OverwritePolicy,
@@ -104,7 +105,7 @@ def _evidence(
         title="西湖",
         source_url="https://example.com/poi/1",
         action_url="https://example.com/map/1",
-        link_type="map",
+        link_type=LinkType.MAP,
         raw_hash="sha256:abc",
     )
 
@@ -247,7 +248,7 @@ def test_approval_request_response_and_state() -> None:
         output_dir="output/trip-2026-001",
         formats=["md", "json"],
         content_hash="sha256:deadbeef",
-        overwrite_policy="reject_if_exists",
+        overwrite_policy=OverwritePolicy.REJECT_IF_EXISTS,
     )
     request = ApprovalRequest(params=params, round=1)
     assert request.action == "save-itinerary"

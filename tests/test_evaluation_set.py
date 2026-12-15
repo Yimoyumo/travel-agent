@@ -86,7 +86,14 @@ def test_error_layers_are_valid_or_null() -> None:
 
 
 def test_error_layer_enum_has_six_layers() -> None:
-    assert [layer.value for layer in ErrorLayer] == ["解析", "路由", "参数", "语义", "执行", "结果"]
+    assert [layer.value for layer in ErrorLayer] == [
+        "parsing",
+        "routing",
+        "parameter",
+        "semantic",
+        "execution",
+        "result",
+    ]
 
 
 def test_invalid_task_is_rejected() -> None:
@@ -120,7 +127,7 @@ def test_eval_result_accepts_metrics_and_error_layer() -> None:
         duplicate_tool_calls=0,
     )
     assert result.error_layer is ErrorLayer.EXECUTION
-    assert result.model_dump()["error_layer"] == "执行"
+    assert result.model_dump()["error_layer"] == "execution"
     assert EvalResult.model_validate_json(result.model_dump_json()) == result
 
 

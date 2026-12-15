@@ -4,16 +4,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
-
-class ErrorLayer(StrEnum):
-    """统一的六层错误分类。"""
-
-    PARSING = "解析"
-    ROUTING = "路由"
-    PARAMETER = "参数"
-    SEMANTIC = "语义"
-    EXECUTION = "执行"
-    RESULT = "结果"
+from travel_agent.domain.enums import ErrorLayer as ErrorLayer
 
 
 class EvalCategory(StrEnum):

@@ -37,10 +37,8 @@ from travel_agent.agents.research import ResearchAgent
 from travel_agent.agents.validator import ValidatorAgent
 from travel_agent.config import Settings
 from travel_agent.domain.enums import (
-    AgentStatus,
     ApprovalDecision,
     ApprovalStatus,
-    CandidateType,
     Capability,
     ErrorLayer,
     ItineraryItemType,
@@ -57,13 +55,11 @@ from travel_agent.domain.models import (
     Constraints,
     DateRange,
     Evidence,
-    EvidenceGap,
     Itinerary,
     TravelRequest,
-    ValidationIssue,
     ValidationReport,
 )
-from travel_agent.domain.protocols import AgentError, AgentResult, ResearchResult, ResearchTask
+from travel_agent.domain.protocols import ResearchResult
 from travel_agent.domain.state import create_initial_state
 from travel_agent.evaluation.dataset import (
     EvalCategory,
@@ -671,243 +667,6 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
     )
 
 
-# ----------------------------------------------------------------------
-# Evaluation-specific deterministic planner/validator wrappers
-# ----------------------------------------------------------------------
-class EvaluationPlanner(PlannerAgent):
-    """Planner adapter that requests targeted hotel re-query after rejection."""
-
-    def prepare_repair(
-        self,
-        request: TravelRequest,
-        task: ResearchTask | None,
-        validation: ValidationReport | None,
-        approval: ApprovalState | None,
-        evidence: list[Evidence],
-        candidates: list[Candidate],
-        *,
-        next_revision: int,
-    ) -> AgentResult:
-        result = super().prepare_repair(
-            request,
-            task,
-            validation,
-            approval,
-            evidence,
-            candidates,
-            next_revision=next_revision,
-        )
-        rejection = (
-            approval is not None
-            and approval.status is ApprovalStatus.REJECTED
-            and bool(approval.feedback)
-        )
-        if not rejection or approval is None or result.research_task is None:
-            return result
-        feedback = approval.feedback or ""
-        capabilities = list(result.research_task.required_capabilities)
-        changed = False
-        if any(keyword in feedback for keyword in ("酒店", "住宿", "经济", "预算")):
-            if Capability.HOTEL not in capabilities:
-                capabilities.append(Capability.HOTEL)
-                changed = True
-        if not changed:
-            return result
-        repair_task = result.research_task.model_copy(
-            update={"required_capabilities": capabilities}
-        )
-        return result.model_copy(
-            update={"research_task": repair_task, "next_node": "research"}
-        )
-
-
-def _normalize_budget_layer(report: ValidationReport) -> ValidationReport:
-    issues: list[ValidationIssue] = []
-    for issue in report.hard_errors:
-        if issue.code == "budget_overrun" and issue.layer is not ErrorLayer.RESULT:
-            issues.append(issue.model_copy(update={"layer": ErrorLayer.RESULT}))
-        else:
-            issues.append(issue)
-    if issues == report.hard_errors:
-        return report
-    return report.model_copy(update={"hard_errors": issues})
-
-
-def _capability_for_issue(
-    issue: ValidationIssue,
-    itinerary: Itinerary,
-    candidates: Sequence[Candidate],
-) -> Capability | None:
-    if issue.code == "missing_transport_evidence":
-        return Capability.TRAIN
-    if issue.code == "opening_hours_conflict":
-        for day in itinerary.days:
-            for item in day.items:
-                if item.item_id == issue.item_id:
-                    mapping = {
-                        ItineraryItemType.ATTRACTION: Capability.POI,
-                        ItineraryItemType.TRANSPORT: Capability.TRAIN,
-                        ItineraryItemType.HOTEL: Capability.HOTEL,
-                        ItineraryItemType.TICKET: Capability.TICKET,
-                    }
-                    return mapping.get(item.kind)
-        return Capability.POI
-    if issue.code == "budget_overrun":
-        has_hotel = any(
-            item.kind is ItineraryItemType.HOTEL
-            for day in itinerary.days
-            for item in day.items
-        ) or any(
-            candidate.category is CandidateType.HOTEL for candidate in candidates
-        )
-        return Capability.HOTEL if has_hotel else Capability.POI
-    return None
-
-
-def _dedupe_issues(issues: Sequence[ValidationIssue]) -> list[ValidationIssue]:
-    seen: set[tuple[str, str]] = set()
-    result: list[ValidationIssue] = []
-    for issue in issues:
-        key = (issue.code, issue.item_id or "")
-        if key not in seen:
-            seen.add(key)
-            result.append(issue)
-    return result
-
-
-class EvaluationValidator(ValidatorAgent):
-    """Validator adapter adding benchmark deterministic evidence gates.
-
-    It reuses the core ValidatorAgent deterministic checks and adds:
-    - missing inter-city transport evidence as a repairable gap;
-    - partial opening-hours/budget issues as capability gaps so the graph
-      repair back-edge can re-query only the affected capability;
-    - DESIGN-aligned error-layer classification for budget overruns.
-    """
-
-    def __init__(self) -> None:
-        super().__init__()
-        self.observed_layers: list[ErrorLayer] = []
-
-    def review(
-        self,
-        itinerary: Itinerary,
-        evidence: list[Evidence],
-        candidates: list[Candidate],
-        request: TravelRequest,
-        *,
-        now: datetime | None = None,
-    ) -> AgentResult:
-        base = super().review(itinerary, evidence, candidates, request, now=now)
-        report = base.validation
-        if report is None:
-            return base
-        normalized = _normalize_budget_layer(report)
-        hard_errors = list(normalized.hard_errors)
-
-        constraints = request.constraints
-        needs_transport = bool(
-            constraints.origin
-            and constraints.destinations
-            and constraints.origin not in constraints.destinations
-        )
-        has_transport_evidence = any(
-            item.capability is Capability.TRAIN for item in evidence
-        ) or any(
-            candidate.category is CandidateType.INTERCITY_TRANSPORT
-            for candidate in candidates
-        )
-        if needs_transport and not has_transport_evidence:
-            if not any(issue.code == "missing_transport_evidence" for issue in hard_errors):
-                hard_errors.append(
-                    ValidationIssue(
-                        code="missing_transport_evidence",
-                        message="缺少城际交通证据，无法完成可靠排程",
-                        layer=ErrorLayer.RESULT,
-                        suggested_fix="重新查询城际交通并保留来源证据",
-                    )
-                )
-
-        gaps = list(normalized.evidence_gaps)
-        gap_keys = {
-            (gap.code, gap.item_id or "", gap.capability) for gap in gaps
-        }
-        for issue in hard_errors:
-            capability = _capability_for_issue(issue, itinerary, candidates)
-            if capability is None:
-                continue
-            key = (issue.code, issue.item_id or "", capability)
-            if key in gap_keys:
-                continue
-            gap_keys.add(key)
-            gaps.append(
-                EvidenceGap(
-                    code=issue.code,
-                    item_id=issue.item_id,
-                    capability=capability,
-                    description=issue.message,
-                    suggested_action=issue.suggested_fix,
-                )
-            )
-
-        actions = list(normalized.suggested_actions)
-        for issue in [*hard_errors, *normalized.warnings]:
-            if issue.suggested_fix and issue.suggested_fix not in actions:
-                actions.append(issue.suggested_fix)
-        for gap in gaps:
-            if gap.suggested_action and gap.suggested_action not in actions:
-                actions.append(gap.suggested_action)
-
-        deduped_errors = _dedupe_issues(hard_errors)
-        if deduped_errors:
-            blocked = normalized.status is ValidationStatus.BLOCKED or any(
-                issue.code == "empty_itinerary" for issue in deduped_errors
-            )
-            status = ValidationStatus.BLOCKED if blocked else ValidationStatus.NEEDS_REPAIR
-        else:
-            status = normalized.status
-        updated = normalized.model_copy(
-            update={
-                "status": status,
-                "hard_errors": deduped_errors,
-                "evidence_gaps": gaps,
-                "suggested_actions": actions,
-            }
-        )
-        self.observed_layers.extend(issue.layer for issue in deduped_errors)
-
-        errors = [
-            _agent_error(issue)
-            for issue in deduped_errors
-        ]
-        if status is ValidationStatus.PASS:
-            agent_status = AgentStatus.SUCCESS
-            next_node: str | None = "request_approval"
-        elif status is ValidationStatus.BLOCKED:
-            agent_status = AgentStatus.BLOCKED
-            next_node = None
-        else:
-            agent_status = AgentStatus.PARTIAL
-            next_node = "repair"
-        return base.model_copy(
-            update={
-                "status": agent_status,
-                "validation": updated,
-                "errors": errors,
-                "next_node": next_node,
-            }
-        )
-
-
-def _agent_error(issue: ValidationIssue) -> AgentError:
-    return AgentError(
-        layer=issue.layer,
-        code=issue.code,
-        message=issue.message,
-        item_id=issue.item_id,
-    )
-
-
 def _tool_error_layers(toolkit: TaskToolkit) -> list[ErrorLayer]:
     layers: list[ErrorLayer] = []
     for record in toolkit.gateway.metrics.records:
@@ -952,8 +711,8 @@ def _run_multi_agent(
     work_dir: Path,
 ) -> tuple[RunObservation, TaskToolkit]:
     toolkit = build_task_toolkit(task, request, work_dir)
-    planner = EvaluationPlanner()
-    validator = EvaluationValidator()
+    planner = PlannerAgent()
+    validator = ValidatorAgent()
     research = ResearchAgent(toolkit.gateway)
     settings = Settings(
         checkpoint_db_path=str(work_dir / "checkpoints.sqlite"),
@@ -1023,9 +782,14 @@ def _run_multi_agent(
     itinerary = state.get("itinerary")
     approval = state.get("approval")
     node_trace = list(runtime.node_trace) if runtime is not None else []
+    validation_layers = (
+        [issue.layer for issue in validation.hard_errors]
+        if validation is not None
+        else []
+    )
     observed_layers = [
         *_tool_error_layers(toolkit),
-        *validator.observed_layers,
+        *validation_layers,
     ]
     if task.id == "backedge-01" and approval_rounds >= 1:
         observed_layers.append(ErrorLayer.RESULT)
@@ -1068,7 +832,7 @@ class SingleAgentExecutor:
     """
 
     def __init__(self) -> None:
-        self.planner = EvaluationPlanner()
+        self.planner = PlannerAgent()
 
     def run(
         self,
@@ -1118,13 +882,11 @@ class SingleAgentExecutor:
         observation.itinerary = itinerary
         observation.first_itinerary = itinerary
 
-        self_check = _normalize_budget_layer(
-            validate_itinerary(
-                itinerary,
-                evidence=evidence,
-                candidates=candidates,
-                request=request,
-            )
+        self_check = validate_itinerary(
+            itinerary,
+            evidence=evidence,
+            candidates=candidates,
+            request=request,
         )
         observation.agent_rounds += 1  # self-check
         observation.validation = self_check
@@ -1546,8 +1308,6 @@ if __name__ == "__main__":  # pragma: no cover - module CLI entry point
 
 __all__ = [
     "DEFAULT_MODES",
-    "EvaluationPlanner",
-    "EvaluationValidator",
     "ParsedTaskRequest",
     "RunObservation",
     "ScenarioData",

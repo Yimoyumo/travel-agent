@@ -86,6 +86,25 @@ _CN_DIGITS: dict[str, int] = {
     "九": 9,
     "十": 10,
 }
+_FEEDBACK_CAPABILITY_KEYWORDS: tuple[tuple[Capability, tuple[str, ...]], ...] = (
+    (Capability.HOTEL, ("酒店", "住宿", "住", "房", "经济", "预算")),
+    (Capability.POI, ("景点", "景区", "游览", "博物院", "博物馆", "胡同", "行程")),
+    (Capability.TICKET, ("门票", "票价", "付费", "购票", "预约")),
+    (Capability.TRAIN, ("高铁", "火车", "车次", "12306", "城际", "往返交通")),
+    (Capability.ROUTE, ("路线", "市内交通", "交通", "公交", "地铁", "步行", "打车", "换乘")),
+)
+
+
+def _capabilities_for_feedback(feedback: str) -> list[Capability]:
+    """Map user rejection feedback to the affected research capabilities."""
+
+    capabilities: list[Capability] = []
+    for capability, keywords in _FEEDBACK_CAPABILITY_KEYWORDS:
+        if capability in capabilities:
+            continue
+        if any(keyword in feedback for keyword in keywords):
+            capabilities.append(capability)
+    return capabilities
 
 
 class PlannerPrivateState(DomainModel):
@@ -824,6 +843,10 @@ class PlannerAgent:
                 if issue.code in {"weather_missing", "weather_stale", "weather_unavailable"}:
                     if Capability.WEATHER not in missing_capabilities:
                         missing_capabilities.append(Capability.WEATHER)
+        if rejection and approval is not None and approval.feedback:
+            for capability in _capabilities_for_feedback(approval.feedback):
+                if capability not in missing_capabilities:
+                    missing_capabilities.append(capability)
 
         repair_task = base_task.model_copy(
             update={"required_capabilities": missing_capabilities}

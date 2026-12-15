@@ -12,7 +12,10 @@ from pydantic import Field
 from travel_agent.domain.enums import (
     AgentRole,
     AgentStatus,
+    CandidateType,
+    Capability,
     ErrorLayer,
+    ItineraryItemType,
     ValidationStatus,
 )
 from travel_agent.domain.models import (
@@ -106,9 +109,44 @@ class ValidatorAgent:
 
         hard_errors = _dedupe_issues([*deterministic.hard_errors, *private.semantic_hard_errors])
         warnings = _dedupe_issues([*deterministic.warnings, *private.semantic_warnings])
+        if request is not None and _missing_intercity_transport(
+            request,
+            evidence,
+            candidates,
+        ):
+            if not any(issue.code == "missing_transport_evidence" for issue in hard_errors):
+                hard_errors.append(
+                    ValidationIssue(
+                        code="missing_transport_evidence",
+                        message="缺少城际交通证据，无法完成可靠排程",
+                        layer=ErrorLayer.RESULT,
+                        suggested_fix="重新查询城际交通并保留来源证据",
+                    )
+                )
+        hard_errors = _dedupe_issues(hard_errors)
         hard_keys = {issue.key for issue in hard_errors}
         warnings = [issue for issue in warnings if issue.key not in hard_keys]
-        gaps = _dedupe_gaps(deterministic.evidence_gaps)
+
+        gaps = list(_dedupe_gaps(deterministic.evidence_gaps))
+        gap_keys = {(gap.code, gap.item_id or "", gap.capability) for gap in gaps}
+        for issue in hard_errors:
+            capability = _capability_for_issue(issue, itinerary, candidates)
+            if capability is None:
+                continue
+            key = (issue.code, issue.item_id or "", capability)
+            if key in gap_keys:
+                continue
+            gap_keys.add(key)
+            gaps.append(
+                EvidenceGap(
+                    code=issue.code,
+                    item_id=issue.item_id,
+                    capability=capability,
+                    description=issue.message,
+                    suggested_action=issue.suggested_fix,
+                )
+            )
+        gaps = _dedupe_gaps(gaps)
 
         if hard_errors:
             blocked = deterministic.status is ValidationStatus.BLOCKED or any(
@@ -293,6 +331,67 @@ class ValidatorAgent:
             return output, [f"model semantic findings: {len(output.findings)}"]
         except Exception as exc:
             return SemanticReviewOutput(), [f"语义模型审查不可用，已回退确定性审查: {exc}"]
+
+
+def _missing_intercity_transport(
+    request: TravelRequest,
+    evidence: Sequence[Evidence],
+    candidates: Sequence[Candidate],
+) -> bool:
+    constraints = request.constraints
+    if not (
+        constraints.origin
+        and constraints.destinations
+        and constraints.origin not in constraints.destinations
+    ):
+        return False
+    if any(item.capability is Capability.TRAIN for item in evidence):
+        return False
+    return not any(
+        candidate.category is CandidateType.INTERCITY_TRANSPORT
+        for candidate in candidates
+    )
+
+
+def _capability_for_item_kind(kind: ItineraryItemType) -> Capability | None:
+    mapping = {
+        ItineraryItemType.ATTRACTION: Capability.POI,
+        ItineraryItemType.TRANSPORT: Capability.TRAIN,
+        ItineraryItemType.HOTEL: Capability.HOTEL,
+        ItineraryItemType.TICKET: Capability.TICKET,
+    }
+    return mapping.get(kind)
+
+
+def _capability_for_issue(
+    issue: ValidationIssue,
+    itinerary: Itinerary,
+    candidates: Sequence[Candidate],
+) -> Capability | None:
+    if issue.code == "missing_transport_evidence":
+        return Capability.TRAIN
+    if issue.code == "opening_hours_conflict":
+        for day in itinerary.days:
+            for item in day.items:
+                if item.item_id == issue.item_id:
+                    return _capability_for_item_kind(item.kind)
+        return Capability.POI
+    if issue.code == "budget_overrun":
+        has_hotel = any(
+            item.kind is ItineraryItemType.HOTEL
+            for day in itinerary.days
+            for item in day.items
+        ) or any(candidate.category is CandidateType.HOTEL for candidate in candidates)
+        if has_hotel:
+            return Capability.HOTEL
+        items = [item for day in itinerary.days for item in day.items]
+        if items:
+            top = max(items, key=lambda item: item.cost)
+            mapped = _capability_for_item_kind(top.kind)
+            if mapped is not None:
+                return mapped
+        return Capability.POI
+    return None
 
 
 def _dedupe_issues(issues: Sequence[ValidationIssue]) -> list[ValidationIssue]:

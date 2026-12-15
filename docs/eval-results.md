@@ -8,7 +8,7 @@
 - 提示词版本：`evaluation-prompts-v1`
 - 工具版本：`fake-tools-v1`
 - 评估集版本：`sha256:8b30655f778e73d1`
-- 运行时间：`2026-12-15T04:26:11.616456+00:00`
+- 运行时间：`2026-12-15T04:31:30.603408+00:00`
 - 数据源：`fake_tools`（Fake Tools=True，网络=False，真实 Key=False）
 - 写工具：`fake_write_handler`，LLM 模式：`deterministic_no_llm_calls`
 - 缓存策略：per-task isolated TTL cache; tool spec TTLs unchanged
@@ -35,8 +35,8 @@
 | 指标 | 平均值 | 中位数 | 合计 |
 |---|---:|---:|---:|
 | Agent 轮数 (`agent_rounds`) | 5.17 | 4 | 62 |
-| 工具调用次数 (`tool_calls`) | 7.83 | 9 | 94 |
-| 耗时(ms) (`duration_ms`) | 85.92 | 90 | 1031 |
+| 工具调用次数 (`tool_calls`) | 8.08 | 9 | 97 |
+| 耗时(ms) (`duration_ms`) | 80 | 83.50 | 960 |
 | 总 token (`total_tokens`) | 0 | 0 | 0 |
 | 修复次数 (`repair_count`) | 0.42 | 0 | 5 |
 | 审批轮次 (`approval_rounds`) | 0.83 | 1 | 10 |
@@ -59,17 +59,17 @@
 | 任务 | 完成 | 轮数 | 工具调用 | 耗时(ms) | token | 修复 | 审批 | 重复调用 | 错误层 | 失败原因 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
 | normal-01 | 是 | 4 | 9 | 89 | 0 | 0 | 1 | 0 | - |  |
-| normal-02 | 是 | 4 | 9 | 91 | 0 | 0 | 1 | 0 | - |  |
-| normal-03 | 是 | 4 | 9 | 84 | 0 | 0 | 1 | 0 | - |  |
-| normal-04 | 是 | 4 | 9 | 75 | 0 | 0 | 1 | 0 | - |  |
-| normal-05 | 是 | 4 | 9 | 87 | 0 | 0 | 1 | 0 | - |  |
-| backedge-01 | 是 | 8 | 10 | 137 | 0 | 1 | 2 | 0 | result |  |
-| backedge-02 | 是 | 8 | 10 | 165 | 0 | 1 | 1 | 0 | execution |  |
-| backedge-03 | 是 | 8 | 10 | 102 | 0 | 1 | 1 | 0 | semantic |  |
-| backedge-04 | 是 | 8 | 10 | 108 | 0 | 1 | 1 | 0 | result |  |
+| normal-02 | 是 | 4 | 9 | 80 | 0 | 0 | 1 | 0 | - |  |
+| normal-03 | 是 | 4 | 9 | 87 | 0 | 0 | 1 | 0 | - |  |
+| normal-04 | 是 | 4 | 9 | 76 | 0 | 0 | 1 | 0 | - |  |
+| normal-05 | 是 | 4 | 9 | 78 | 0 | 0 | 1 | 0 | - |  |
+| backedge-01 | 是 | 8 | 13 | 123 | 0 | 1 | 2 | 0 | result |  |
+| backedge-02 | 是 | 8 | 10 | 156 | 0 | 1 | 1 | 0 | execution |  |
+| backedge-03 | 是 | 8 | 10 | 101 | 0 | 1 | 1 | 0 | semantic |  |
+| backedge-04 | 是 | 8 | 10 | 99 | 0 | 1 | 1 | 0 | result |  |
 | negative-01 | 是 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | parameter |  |
 | negative-02 | 是 | 1 | 0 | 0 | 0 | 0 | 0 | 0 | semantic |  |
-| negative-03 | 是 | 8 | 9 | 93 | 0 | 1 | 0 | 0 | result |  |
+| negative-03 | 是 | 8 | 9 | 71 | 0 | 1 | 0 | 0 | result |  |
 
 ## 说明
 

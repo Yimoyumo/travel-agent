@@ -29,7 +29,7 @@
       "runs": 1,
       "cost_per_1k_tokens": 0.0
     },
-    "run_at": "2026-12-15T04:26:30.368572+00:00"
+    "run_at": "2026-12-15T04:31:32.694298+00:00"
   },
   "summary": {
     "total": 12,
@@ -64,9 +64,9 @@
         "total": 86
       },
       "duration_ms": {
-        "mean": 25.167,
-        "median": 23.5,
-        "total": 302
+        "mean": 25.917,
+        "median": 23.0,
+        "total": 311
       },
       "total_tokens": {
         "mean": 0.0,
@@ -110,7 +110,7 @@
       "completed": true,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 29,
+      "duration_ms": 37,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": null,
@@ -123,7 +123,7 @@
       "completed": true,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 25,
+      "duration_ms": 28,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": null,
@@ -136,7 +136,7 @@
       "completed": true,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 24,
+      "duration_ms": 25,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": null,
@@ -149,7 +149,7 @@
       "completed": true,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 23,
+      "duration_ms": 24,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": null,
@@ -162,7 +162,7 @@
       "completed": true,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 26,
+      "duration_ms": 22,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": null,
@@ -188,7 +188,7 @@
       "completed": false,
       "agent_rounds": 5,
       "tool_calls": 9,
-      "duration_ms": 76,
+      "duration_ms": 79,
       "total_tokens": 0,
       "failure_reason": "12306 302 后缺少城际交通证据且未触发修复回边",
       "error_layer": "execution",
@@ -201,7 +201,7 @@
       "completed": false,
       "agent_rounds": 4,
       "tool_calls": 8,
-      "duration_ms": 40,
+      "duration_ms": 33,
       "total_tokens": 0,
       "failure_reason": "第 1 天 南京博物院 的时段 10:30-12:30 不在营业时间 09:00-11:00 内",
       "error_layer": "semantic",
@@ -214,7 +214,7 @@
       "completed": false,
       "agent_rounds": 4,
       "tool_calls": 8,
-      "duration_ms": 20,
+      "duration_ms": 22,
       "total_tokens": 0,
       "failure_reason": "预算超支 847.00 CNY：总额 5647.00 超过上限 4800.00",
       "error_layer": "result",
@@ -253,7 +253,7 @@
       "completed": true,
       "agent_rounds": 4,
       "tool_calls": 8,
-      "duration_ms": 19,
+      "duration_ms": 21,
       "total_tokens": 0,
       "failure_reason": null,
       "error_layer": "result",

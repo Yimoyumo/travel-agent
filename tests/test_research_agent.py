@@ -9,6 +9,8 @@ from graph_support import make_complete_request
 
 from travel_agent.agents import PlannerAgent, ResearchAgent
 from travel_agent.domain import (
+    ApprovalState,
+    ApprovalStatus,
     Capability,
     DateRange,
     EvidenceStatus,
@@ -428,3 +430,40 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.ROUTE,
         Capability.TICKET,
     }
+
+
+def test_planner_prepare_repair_targets_feedback_capabilities() -> None:
+    planner = PlannerAgent()
+    request = make_complete_request()
+
+    cases = {
+        "酒店太贵，换一家": [Capability.HOTEL],
+        "景点安排太赶，换一个": [Capability.POI],
+        "门票太贵，去掉付费项目": [Capability.TICKET],
+        "高铁车次时间不合适": [Capability.TRAIN],
+        "市内路线不合理": [Capability.ROUTE],
+        "酒店预算占比太高，请换成更经济的酒店并去掉一个付费景点": [
+            Capability.HOTEL,
+            Capability.POI,
+            Capability.TICKET,
+        ],
+    }
+    for feedback, expected in cases.items():
+        approval = ApprovalState(
+            status=ApprovalStatus.REJECTED,
+            feedback=feedback,
+            round=1,
+            max_rounds=2,
+        )
+        result = planner.prepare_repair(
+            request,
+            None,
+            None,
+            approval,
+            [],
+            [],
+            next_revision=2,
+        )
+        assert result.research_task is not None
+        assert result.research_task.required_capabilities == expected
+        assert result.next_node == "research"

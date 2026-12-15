@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from pathlib import Path
+from types import TracebackType
 from typing import Any, Protocol
 
 from pydantic import Field
@@ -121,10 +124,134 @@ class InMemoryIdempotencyStore:
         return len(self._records)
 
 
+class SqliteIdempotencyStore:
+    """SQLite-backed idempotency store that survives process restarts.
+
+    Records are stored as JSON documents in one table keyed by idempotency key.
+    Multiple store instances may point at the same database file; each instance
+    keeps a thread-safe connection and can be closed/reopened explicitly.
+    """
+
+    def __init__(
+        self,
+        path: str | Path = "data/idempotency.sqlite",
+        *,
+        ttl_seconds: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        if ttl_seconds is not None and ttl_seconds <= 0:
+            raise ValueError("ttl_seconds must be positive when provided")
+        self.path = str(path)
+        if self.path != ":memory:":
+            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        self._ttl_seconds = ttl_seconds
+        self._clock = clock
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(self.path, check_same_thread=False)
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS idempotency_records (
+                    key TEXT PRIMARY KEY,
+                    tool_name TEXT NOT NULL,
+                    params_hash TEXT NOT NULL,
+                    record_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    expires_at REAL
+                )
+                """
+            )
+
+    def get(self, key: str) -> IdempotencyRecord | None:
+        now = float(self._clock())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT record_json, expires_at FROM idempotency_records WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return None
+            record_json, expires_at = row
+            if expires_at is not None and float(expires_at) <= now:
+                with self._conn:
+                    self._conn.execute(
+                        "DELETE FROM idempotency_records WHERE key = ?",
+                        (key,),
+                    )
+                return None
+            return IdempotencyRecord.model_validate_json(str(record_json))
+
+    def put(self, record: IdempotencyRecord) -> None:
+        record_json = record.model_dump_json()
+        expires_at = (
+            None
+            if self._ttl_seconds is None
+            else float(self._clock()) + self._ttl_seconds
+        )
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT INTO idempotency_records
+                    (key, tool_name, params_hash, record_json, created_at, expires_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    tool_name = excluded.tool_name,
+                    params_hash = excluded.params_hash,
+                    record_json = excluded.record_json,
+                    created_at = excluded.created_at,
+                    expires_at = excluded.expires_at
+                """,
+                (
+                    record.key,
+                    record.tool_name,
+                    record.params_hash,
+                    record_json,
+                    record.created_at.isoformat(),
+                    expires_at,
+                ),
+            )
+
+    def delete(self, key: str) -> bool:
+        with self._lock, self._conn:
+            cursor = self._conn.execute(
+                "DELETE FROM idempotency_records WHERE key = ?",
+                (key,),
+            )
+            return cursor.rowcount > 0
+
+    def clear(self) -> None:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM idempotency_records")
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def __enter__(self) -> SqliteIdempotencyStore:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        del exc_type, exc, traceback
+        self.close()
+
+    def __len__(self) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM idempotency_records"
+            ).fetchone()
+            return int(row[0]) if row is not None else 0
+
+
 __all__ = [
     "IdempotencyRecord",
     "IdempotencyStore",
     "InMemoryIdempotencyStore",
+    "SqliteIdempotencyStore",
     "canonical_json",
     "canonical_json_params",
     "compute_idempotency_key",

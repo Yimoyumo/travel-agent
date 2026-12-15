@@ -345,7 +345,10 @@ async def test_write_tool_requires_scope_and_approval_id() -> None:
         max_retries=0,
     )
     registry.register(tool.spec, tool)
-    gateway = _gateway(registry)
+    gateway = _gateway(
+        registry,
+        approval_verifier=lambda approval_id, tool_name, params: approval_id == "approval-1",
+    )
     params = {"trip_id": "trip-1", "revision": 1}
 
     denied_scope = await gateway.execute("save-itinerary", params, ToolContext())
@@ -396,6 +399,44 @@ async def test_write_tool_requires_scope_and_approval_id() -> None:
     ]
     assert len(execute_events) == 1
     assert execute_events[0].approval_id == "approval-1"
+
+
+async def test_write_tool_fails_closed_without_explicit_approval_verifier() -> None:
+    registry = ToolRegistry()
+    tool = make_fake_tool(
+        name="save-itinerary",
+        side_effect=SideEffectLevel.WRITE,
+        properties={"trip_id": {"type": "string"}},
+        required=["trip_id"],
+        default_response={"saved": True},
+        max_retries=0,
+    )
+    registry.register(tool.spec, tool)
+    gateway = _gateway(registry)
+    forged_context = ToolContext(
+        trip_id="trip-1",
+        thread_id="thread-1",
+        node="save_itinerary",
+        scopes=["travel:read", "itinerary:write"],
+        approval_id="approval-forged-123",
+    )
+
+    result = await gateway.execute(
+        "save-itinerary",
+        {"trip_id": "trip-1"},
+        forged_context,
+    )
+
+    assert result.success is False
+    assert result.error is not None
+    assert result.error.layer is ErrorLayer.ROUTING
+    assert result.error.code == "approval_required"
+    assert tool.call_count == 0
+    events = gateway.audit.events
+    assert [event.event for event in events] == ["blocked"]
+    assert events[0].approval_id == "approval-forged-123"
+    assert events[0].result_status == "blocked"
+    assert events[0].error_layer is ErrorLayer.ROUTING
 
 
 async def test_write_tool_custom_approval_verifier_can_reject() -> None:

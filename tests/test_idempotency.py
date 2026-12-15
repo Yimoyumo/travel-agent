@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+from pathlib import Path
 from typing import Any
 
 from travel_agent.services.idempotency import (
     IdempotencyRecord,
     InMemoryIdempotencyStore,
+    SqliteIdempotencyStore,
     canonical_json_params,
     compute_idempotency_key,
     compute_params_hash,
@@ -97,7 +99,10 @@ async def test_write_tool_duplicate_call_replays_first_result() -> None:
         max_retries=0,
     )
     registry.register(tool.spec, tool)
-    gateway = ToolGateway(registry)
+    gateway = ToolGateway(
+        registry,
+        approval_verifier=lambda approval_id, tool_name, params: approval_id == "approval-1",
+    )
     context = ToolContext(
         trip_id="trip-1",
         thread_id="thread-1",
@@ -156,7 +161,11 @@ async def test_failed_write_is_not_replayed() -> None:
         max_retries=0,
     )
     registry.register(tool.spec, tool)
-    gateway = ToolGateway(registry, max_retries=0)
+    gateway = ToolGateway(
+        registry,
+        max_retries=0,
+        approval_verifier=lambda approval_id, tool_name, params: approval_id == "approval-1",
+    )
     context = ToolContext(
         scopes=["itinerary:write"],
         approval_id="approval-1",
@@ -173,3 +182,104 @@ async def test_failed_write_is_not_replayed() -> None:
     assert second.idempotent_replay is False
     assert second.data == {"saved": True}
     assert tool.call_count == 2
+
+
+def test_sqlite_idempotency_store_persists_and_supports_crud(tmp_path: Path) -> None:
+    db_path = tmp_path / "state" / "idempotency.sqlite"
+    record = IdempotencyRecord(
+        key="key-1",
+        tool_name="save-itinerary",
+        params_hash="sha256:abc",
+        result_data={"files": ["itinerary.md", "trip.json"], "revision": 2},
+        result_status="success",
+        latency_ms=17,
+    )
+    store = SqliteIdempotencyStore(db_path)
+    store.put(record)
+
+    loaded = store.get("key-1")
+    assert loaded is not None
+    assert loaded.result_data == {"files": ["itinerary.md", "trip.json"], "revision": 2}
+    assert loaded.result_status == "success"
+    assert loaded.latency_ms == 17
+    assert len(store) == 1
+    store.close()
+
+    reopened = SqliteIdempotencyStore(db_path)
+    persisted = reopened.get("key-1")
+    assert persisted is not None
+    assert persisted.result_data == record.result_data
+    assert persisted.created_at == record.created_at
+    assert reopened.delete("key-1") is True
+    assert reopened.get("key-1") is None
+    assert reopened.delete("missing") is False
+
+    reopened.put(record)
+    assert reopened.get("key-1") is not None
+    reopened.clear()
+    assert reopened.get("key-1") is None
+    assert len(reopened) == 0
+    reopened.close()
+
+
+async def test_sqlite_idempotency_replays_after_gateway_restart(tmp_path: Path) -> None:
+    calls = 0
+
+    def handler(params: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+        del context
+        nonlocal calls
+        calls += 1
+        return {"call": calls, "trip_id": params["trip_id"]}
+
+    registry = ToolRegistry()
+    tool = make_fake_tool(
+        name="save-itinerary",
+        side_effect=SideEffectLevel.WRITE,
+        properties={"trip_id": {"type": "string"}, "revision": {"type": "integer"}},
+        required=["trip_id", "revision"],
+        responses=[handler],
+        max_retries=0,
+    )
+    registry.register(tool.spec, tool)
+    db_path = tmp_path / "idempotency.sqlite"
+    context = ToolContext(
+        trip_id="trip-1",
+        thread_id="thread-1",
+        node="save_itinerary",
+        scopes=["itinerary:write"],
+        approval_id="approval-1",
+    )
+    def verifier(approval_id: str, tool_name: str, params: dict[str, Any]) -> bool:
+        del tool_name, params
+        return approval_id == "approval-1"
+
+    params = {"trip_id": "trip-1", "revision": 1}
+
+    first_store = SqliteIdempotencyStore(db_path)
+    first_gateway = ToolGateway(
+        registry,
+        idempotency_store=first_store,
+        approval_verifier=verifier,
+    )
+    first = await first_gateway.execute("save-itinerary", params, context)
+    first_store.close()
+
+    second_store = SqliteIdempotencyStore(db_path)
+    second_gateway = ToolGateway(
+        registry,
+        idempotency_store=second_store,
+        approval_verifier=verifier,
+    )
+    second = await second_gateway.execute("save-itinerary", params, context)
+    second_store.close()
+
+    assert first.success is True
+    assert first.idempotent_replay is False
+    assert second.success is True
+    assert second.idempotent_replay is True
+    assert second.data == first.data == {"call": 1, "trip_id": "trip-1"}
+    assert calls == 1
+    assert tool.call_count == 1
+    assert any(
+        event.event == "idempotent_replay" for event in second_gateway.audit.events
+    )

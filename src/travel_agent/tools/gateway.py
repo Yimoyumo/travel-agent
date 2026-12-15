@@ -71,8 +71,10 @@ def _default_approval_verifier(
     tool_name: str,
     params: dict[str, Any],
 ) -> bool:
-    del tool_name, params
-    return bool(approval_id.strip())
+    """Fail closed: without an explicitly injected verifier no approval is valid."""
+
+    del approval_id, tool_name, params
+    return False
 
 
 class ToolGateway:

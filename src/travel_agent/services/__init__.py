@@ -1,5 +1,6 @@
-"""Deterministic planning services: evidence, budget, scheduler and validation."""
+"""Deterministic planning, tool security and observability services."""
 
+from travel_agent.services.audit import AuditEvent, AuditLogger
 from travel_agent.services.budget import (
     apply_budget,
     budget_difference,
@@ -9,6 +10,7 @@ from travel_agent.services.budget import (
     is_over_budget,
     recalculate_budget,
 )
+from travel_agent.services.cache import CacheEntry, TTLCache
 from travel_agent.services.evidence import (
     DEFAULT_SOURCE_PRIORITY,
     EvidenceConflict,
@@ -25,6 +27,18 @@ from travel_agent.services.evidence import (
     merge_evidence_by_source_priority,
     source_priority,
 )
+from travel_agent.services.idempotency import (
+    IdempotencyRecord,
+    IdempotencyStore,
+    InMemoryIdempotencyStore,
+    SqliteIdempotencyStore,
+    canonical_json,
+    canonical_json_params,
+    compute_idempotency_key,
+    compute_params_hash,
+    compute_value_hash,
+)
+from travel_agent.services.metrics import CallRecord, CallType, MetricsRecorder
 from travel_agent.services.scheduler import (
     CHINA_TZ,
     ScheduleOptions,
@@ -53,9 +67,20 @@ __all__ = [
     "CHINA_TZ",
     "DEFAULT_ALLOWED_LINK_DOMAINS",
     "DEFAULT_SOURCE_PRIORITY",
+    "AuditEvent",
+    "AuditLogger",
+    "CacheEntry",
+    "CallRecord",
+    "CallType",
     "EvidenceConflict",
+    "IdempotencyRecord",
+    "IdempotencyStore",
+    "InMemoryIdempotencyStore",
+    "MetricsRecorder",
     "ScheduleOptions",
     "ScheduleReport",
+    "SqliteIdempotencyStore",
+    "TTLCache",
     "ValidationOptions",
     "apply_budget",
     "budget_difference",
@@ -64,6 +89,8 @@ __all__ = [
     "build_schedule",
     "calculate_budget",
     "calculate_itinerary_budget",
+    "canonical_json",
+    "canonical_json_params",
     "check_candidate_evidence",
     "check_dates",
     "check_daily_intensity",
@@ -71,6 +98,9 @@ __all__ = [
     "check_overlaps",
     "check_schedule",
     "check_transport_buffers",
+    "compute_idempotency_key",
+    "compute_params_hash",
+    "compute_value_hash",
     "detect_conflicts",
     "evidence_age_seconds",
     "evidence_subject",

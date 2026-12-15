@@ -79,7 +79,7 @@ graph.add_conditional_edges(
 
 ### 3.2 三个 Agent
 
-- **Planner Agent**（`src/travel_agent/agents/planner.py`）：`enrich_request/clarify` 提取并补齐出发地、目的地、日期、人数、预算；`plan_research` 生成包含能力、工具预算与时效要求的 `ResearchTask`；`generate_itinerary` 只选择有证据引用且未过期/未下架的候选，调用确定性预算与排程服务；`prepare_repair` 将反馈或校验缺口映射到受影响能力。
+- **Planner Agent**（`src/travel_agent/agents/planner.py`）：`enrich_request/clarify` 先用确定性正则提取出发地、目的地、日期、人数、预算；注入模型时再通过 LangChain structured output 补齐缺失字段，模型失败自动回退。`plan_research` 生成包含能力、工具预算与时效要求的 `ResearchTask`；`generate_itinerary` 只选择有证据引用且未过期/未下架的候选，调用确定性预算与排程服务；`prepare_repair` 将反馈或校验缺口映射到受影响能力。
 - **Research Agent**（`src/travel_agent/agents/research.py`）：按 `required_capabilities` 分两阶段执行。第一阶段并行查询 `TRAIN/POI/WEATHER/HOTEL/WEB`；第二阶段基于 POI 候选并行查询 `ROUTE/TICKET`，调用次数受 `task.tool_budget` 与 `_MAX_POIS_FOR_SECOND_PHASE = 2` 限制。结果统一归一化为 `Evidence` 和 `Candidate`；缓存命中会降级为 `EvidenceStatus.CACHED` / `InformationStatus.CACHED_FRESH`。
 - **Validator Agent**（`src/travel_agent/agents/validator.py`）：结合确定性校验 `validate_itinerary` 与独立语义审查；可选 LLM 审查失败时回退确定性审查；额外检查跨城交通证据缺失并生成 `EvidenceGap`，供 Planner 定向补查。
 
@@ -97,7 +97,7 @@ graph.add_conditional_edges(
 
 ### 3.5 测试覆盖
 
-`tests/` 共 169 个测试函数，覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、研究 Agent、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API 以及评估运行器。检查命令为：
+`tests/` 共 178 个测试函数，覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、研究 Agent、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API、可选 LLM 结构化抽取与指标以及评估运行器。检查命令为：
 
 ```bash
 uv run ruff check .
@@ -160,7 +160,7 @@ uv run pytest -q
 | 修复次数 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0.42 / 0 / 5 | 仅改进版执行回边修复 |
 | 审批轮次 均值 / 中位数 / 合计 | 0.58 / 1 / 7 | 0.83 / 1 / 10 | 均值 +0.25，合计 +3 |
 | 重复工具调用 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 两版均未重复执行 |
-| 估算成本(CNY) 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 确定性无 LLM 调用 |
+| 估算成本(USD) 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 确定性无 LLM 调用 |
 
 错误层分布（两版观测到的首个错误层计数相同）：
 
@@ -236,7 +236,7 @@ uv run pytest -q
 
 ### 结论
 
-1. **功能闭环已实现**：澄清、两阶段并行查数、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包写入和 FastAPI 接口均已落地，并由 169 个测试覆盖。
+1. **功能闭环已实现**：澄清、两阶段并行查数、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包写入和 FastAPI 接口均已落地，并由 178 个测试覆盖。
 2. **对照实验显示编排改进有效**：在同一 12 题评估集、同一 Fake Tools、同一确定性服务下，三 Agent 版本完成率 12/12（100.0%），单 Agent 基线 8/12（66.7%）；差异全部来自 4 个回边任务（back_edge 0/4 → 4/4）。
 3. **代价可观测**：改进版平均多 1.09 轮 Agent、0.92 次工具调用和 54.08 ms 耗时，修复次数合计 5，审批轮次合计 10；两版重复工具调用均为 0，未出现无限循环或重复写。
 4. **安全边界符合设计**：未批准不执行 `save-itinerary`，审批参数与 `content_hash` 绑定，未授权/参数不匹配均 fail-closed；负例中自动订票和绕过审批被拒绝。
@@ -245,7 +245,7 @@ uv run pytest -q
 
 - 当前评估使用 `deterministic-fake-agent` + Fake Tools，无真实 LLM 调用、无网络、无真实 API Key，因此 token/成本为 0，耗时不代表生产环境 MCP 延迟；只运行 1 轮，未体现真实模型随机波动。
 - 真实 MCP 适配器、工具发现、Schema 映射和错误分类已实现并有单元测试，但本次评估数字不代表真实供应商接口的可用性与延迟。
-- 行程生成与修复目前采用确定性规则（含可选模型审查钩子），在更开放、多约束或模糊需求下的行程质量和自然语言解释能力仍需真实模型实验验证。
+- 行程生成与修复核心采用确定性规则；Planner 的结构化需求抽取和 Validator 的语义审查已可在配置 Key 后启用 LLM，但真实模型下的抽取质量、行程解释和成本仍需进一步实验验证。
 - 评估集规模为 12 题，尚未覆盖多城市、多日复杂换乘、真实价格波动和并发用户等场景。
 
 ### 后续计划

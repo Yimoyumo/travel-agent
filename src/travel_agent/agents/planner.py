@@ -210,7 +210,6 @@ def _candidate_clock(candidate: Candidate, key: str) -> time | None:
 class PlannerPrivateState(DomainModel):
     """Planner-only scratch state; never written into ParentState."""
 
-    extracted_fields: list[str] = Field(default_factory=list)
     draft_itinerary: Itinerary | None = None
     repair_notes: list[str] = Field(default_factory=list)
     clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
@@ -540,7 +539,7 @@ class PlannerAgent:
         """
 
         constraints = request.constraints
-        private = PlannerPrivateState()
+        extracted_fields: list[str] = []
         updates: dict[str, Any] = {}
         text = request.raw_input
 
@@ -548,34 +547,34 @@ class PlannerAgent:
             match = _ORIGIN_RE.search(text)
             if match is not None:
                 updates["origin"] = match.group(1).strip()
-                private.extracted_fields.append("origin")
+                extracted_fields.append("origin")
         if not constraints.destinations:
             match = _DESTINATION_RE.search(text)
             if match is not None:
                 destination = match.group(1).strip()
                 if destination:
                     updates["destinations"] = [destination]
-                    private.extracted_fields.append("destinations")
+                    extracted_fields.append("destinations")
         if constraints.date_range is None:
             parsed_range = _parse_date_range_from_text(text)
             if parsed_range is not None:
                 updates["date_range"] = parsed_range
-                private.extracted_fields.append("date_range")
+                extracted_fields.append("date_range")
         if constraints.travelers is None:
             match = _TRAVELERS_RE.search(text)
             if match is not None:
                 updates["travelers"] = int(match.group(1))
-                private.extracted_fields.append("travelers")
+                extracted_fields.append("travelers")
             else:
                 cn_match = _CN_TRAVELERS_RE.search(text)
                 if cn_match is not None:
                     updates["travelers"] = _CN_DIGITS[cn_match.group(1)]
-                    private.extracted_fields.append("travelers")
+                    extracted_fields.append("travelers")
         if constraints.budget_range is None:
             parsed_budget = _parse_budget_range_from_text(text)
             if parsed_budget is not None:
                 updates["budget_range"] = parsed_budget
-                private.extracted_fields.append("budget_range")
+                extracted_fields.append("budget_range")
         if constraints.trip_days is None:
             days_match = _TRIP_DAYS_RE.search(text)
             if days_match is not None:
@@ -585,29 +584,29 @@ class PlannerAgent:
                     or constraints.date_range.days == parsed_days
                 ):
                     updates["trip_days"] = parsed_days
-                    private.extracted_fields.append("trip_days")
+                    extracted_fields.append("trip_days")
         if constraints.intercity_transport is None:
             parsed_intercity = _infer_intercity_from_text(text)
             if parsed_intercity is not None:
                 updates["intercity_transport"] = parsed_intercity
-                private.extracted_fields.append("intercity_transport")
+                extracted_fields.append("intercity_transport")
         if constraints.local_transport is None:
             parsed_local = _infer_local_transport_from_text(text)
             if parsed_local is not None:
                 updates["local_transport"] = parsed_local
-                private.extracted_fields.append("local_transport")
+                extracted_fields.append("local_transport")
         if constraints.pace is None:
             parsed_pace = _parse_pace_answer(text)
             if parsed_pace is not None:
                 updates["pace"] = parsed_pace
-                private.extracted_fields.append("pace")
+                extracted_fields.append("pace")
         if not constraints.interests:
             interest_match = _INTERESTS_RE.search(text)
             if interest_match is not None:
                 parsed_interests = _parse_interests_answer(interest_match.group(1))
                 if parsed_interests:
                     updates["interests"] = parsed_interests
-                    private.extracted_fields.append("interests")
+                    extracted_fields.append("interests")
 
         if self.model is not None:
             extracted = self._extract_constraints_with_model(text)
@@ -618,8 +617,8 @@ class PlannerAgent:
                     extracted,
                 )
                 updates.update(model_updates)
-                private.extracted_fields.extend(
-                    field for field in model_updates if field not in private.extracted_fields
+                extracted_fields.extend(
+                    field for field in model_updates if field not in extracted_fields
                 )
 
         if not updates:

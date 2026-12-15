@@ -9,10 +9,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypeVar, cast
 
+from langchain_core.language_models.chat_models import BaseChatModel
 from langgraph.types import Command
 from pydantic import BaseModel
 
-from travel_agent.agents.planner import trip_id_for_request
+from travel_agent.agents import model_factory as model_factory_module
+from travel_agent.agents.model_factory import create_chat_model
+from travel_agent.agents.planner import PlannerAgent, trip_id_for_request
+from travel_agent.agents.validator import ValidatorAgent
 from travel_agent.api.schemas import (
     CreateTripRequest,
     InterruptView,
@@ -48,6 +52,7 @@ from travel_agent.services.idempotency import (
     SqliteIdempotencyStore,
     compute_params_hash,
 )
+from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import (
     ApprovalVerifier,
     ToolContext,
@@ -78,6 +83,8 @@ from travel_agent.tools.write_itinerary import (
 )
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
+
+_DEFAULT_CREATE_CHAT_MODEL = create_chat_model
 
 _CAPABILITY_SERVERS: dict[Capability, tuple[str, ...]] = {
     Capability.TRAIN: (SERVER_TRAIN,),
@@ -129,6 +136,7 @@ class TravelService:
         approval_db_path: str | Path | None = None,
         idempotency_db_path: str | Path | None = None,
         audit_log_path: str | Path | None = None,
+        metrics: MetricsRecorder | None = None,
     ) -> None:
         self.settings = settings if settings is not None else default_settings
         self.output_dir = str(
@@ -151,6 +159,14 @@ class TravelService:
         self._owned_idempotency_store: SqliteIdempotencyStore | None = None
         self.tool_availability: dict[str, dict[str, Any]] = {}
         self.mcp_adapter: MCPToolAdapter | None = None
+        if metrics is not None:
+            self.metrics = metrics
+            if gateway is not None:
+                gateway.metrics = metrics
+        elif gateway is not None:
+            self.metrics = gateway.metrics
+        else:
+            self.metrics = MetricsRecorder()
         if gateway is not None:
             self.registry = gateway.registry
             self.gateway = gateway
@@ -182,8 +198,18 @@ class TravelService:
                 resolved_registry,
                 idempotency_store=resolved_idempotency,
                 audit_logger=resolved_audit,
+                metrics=self.metrics,
                 approval_verifier=self.verify_approval,
             )
+
+        self.chat_model: BaseChatModel | None = None
+        if self.settings.llm_api_key.strip():
+            factory = create_chat_model
+            if factory is _DEFAULT_CREATE_CHAT_MODEL:
+                factory = model_factory_module.create_chat_model
+            self.chat_model = factory(self.settings)
+        self.planner = PlannerAgent(model=self.chat_model, metrics=self.metrics)
+        self.validator = ValidatorAgent(model=self.chat_model, metrics=self.metrics)
 
         self._owns_graph_builder = graph is None and graph_builder is None
         if graph is not None:
@@ -192,9 +218,21 @@ class TravelService:
         else:
             if graph_builder is not None:
                 self.graph_builder = graph_builder
+                if (
+                    isinstance(self.graph_builder.planner, PlannerAgent)
+                    and self.graph_builder.planner.model is None
+                ):
+                    self.graph_builder.planner = self.planner
+                if (
+                    isinstance(self.graph_builder.validator, ValidatorAgent)
+                    and self.graph_builder.validator.model is None
+                ):
+                    self.graph_builder.validator = self.validator
             else:
                 self.graph_builder = TravelGraphBuilder(
                     gateway=self.gateway,
+                    planner=self.planner,
+                    validator=self.validator,
                     settings=self.settings,
                     output_dir=self.output_dir,
                     checkpoint_path=self.settings.checkpoint_db_path,

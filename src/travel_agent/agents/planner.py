@@ -9,8 +9,9 @@ from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
-from pydantic import Field
+from pydantic import ConfigDict, Field, model_validator
 
+from travel_agent.agents.structured import invoke_structured_output
 from travel_agent.domain.enums import (
     AgentRole,
     AgentStatus,
@@ -52,6 +53,7 @@ from travel_agent.domain.protocols import (
 from travel_agent.services.budget import calculate_budget
 from travel_agent.services.evidence import is_stale
 from travel_agent.services.idempotency import canonical_json
+from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.services.scheduler import CHINA_TZ, repair_schedule
 
 _ISO_RANGE_RE = re.compile(
@@ -86,6 +88,30 @@ _CN_DIGITS: dict[str, int] = {
     "九": 9,
     "十": 10,
 }
+
+
+class ExtractedConstraints(DomainModel):
+    """Structured constraint extraction requested from an optional chat model."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    origin: str | None = None
+    destinations: list[str] = Field(default_factory=list)
+    date_range: DateRange | None = None
+    travelers: int | None = Field(default=None, ge=1)
+    budget_range: BudgetRange | None = None
+    interests: list[str] = Field(default_factory=list)
+    pace: Pace | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _accept_budget_alias(cls, value: Any) -> Any:
+        if isinstance(value, dict) and "budget" in value:
+            data = dict(value)
+            budget = data.pop("budget")
+            data.setdefault("budget_range", budget)
+            return data
+        return value
 
 
 class PlannerPrivateState(DomainModel):
@@ -239,14 +265,27 @@ def _parse_destinations_answer(value: Any) -> list[str]:
 class PlannerAgent:
     """Deterministic Planner with optional structured-LLM enrichment hooks."""
 
-    def __init__(self, model: BaseChatModel | None = None) -> None:
+    def __init__(
+        self,
+        model: BaseChatModel | None = None,
+        *,
+        metrics: MetricsRecorder | None = None,
+    ) -> None:
         self.model = model
+        self.metrics = metrics
+        self._extraction_cache: dict[str, ExtractedConstraints | None] = {}
 
     # ------------------------------------------------------------------
     # Clarification
     # ------------------------------------------------------------------
     def enrich_request(self, request: TravelRequest) -> TravelRequest:
-        """Extract missing constraints from the raw user input."""
+        """Extract missing constraints from the raw user input.
+
+        Deterministic regex parsing runs first and remains authoritative. When a
+        chat model is injected it may fill any fields still missing (including
+        interests and pace); model failures silently fall back to the regex
+        result.
+        """
 
         constraints = request.constraints
         private = PlannerPrivateState()
@@ -285,12 +324,111 @@ class PlannerAgent:
             if parsed_budget is not None:
                 updates["budget_range"] = parsed_budget
                 private.extracted_fields.append("budget_range")
+
+        if self.model is not None:
+            extracted = self._extract_constraints_with_model(text)
+            if extracted is not None:
+                model_updates = self._missing_fields_from_extraction(
+                    constraints,
+                    updates,
+                    extracted,
+                )
+                updates.update(model_updates)
+                private.extracted_fields.extend(
+                    field for field in model_updates if field not in private.extracted_fields
+                )
+
         if not updates:
             return request
 
         merged = {**constraints.model_dump(), **updates}
         new_constraints = Constraints.model_validate(merged)
         return request.model_copy(update={"constraints": new_constraints})
+
+    def _extract_constraints_with_model(self, text: str) -> ExtractedConstraints | None:
+        if self.model is None:
+            return None
+        if text in self._extraction_cache:
+            return self._extraction_cache[text]
+        prompt = (
+            "从用户的中文或英文旅行请求中抽取结构化约束。只返回明确或高置信度信息，"
+            "无法确定的字段留空，不要编造。字段包括 origin、destinations、date_range、"
+            "travelers、budget_range、interests、pace（relaxed/balanced/packed）。\n"
+            f"用户请求: {text}"
+        )
+        extracted, _ = invoke_structured_output(
+            self.model,
+            ExtractedConstraints,
+            prompt,
+            name="planner.extract_constraints",
+            node="planner",
+            metrics=self.metrics,
+            metadata={"raw_input_length": len(text)},
+        )
+        self._extraction_cache[text] = extracted
+        return extracted
+
+    @staticmethod
+    def _missing_fields_from_extraction(
+        constraints: Constraints,
+        deterministic_updates: dict[str, Any],
+        extracted: ExtractedConstraints,
+    ) -> dict[str, Any]:
+        missing: dict[str, Any] = {}
+        if (
+            not constraints.origin
+            and "origin" not in deterministic_updates
+            and extracted.origin
+        ):
+            origin = extracted.origin.strip()
+            if origin:
+                missing["origin"] = origin
+        if (
+            not constraints.destinations
+            and "destinations" not in deterministic_updates
+            and extracted.destinations
+        ):
+            destinations = [
+                item.strip() for item in extracted.destinations if item and item.strip()
+            ]
+            if destinations:
+                missing["destinations"] = list(dict.fromkeys(destinations))
+        if (
+            constraints.date_range is None
+            and "date_range" not in deterministic_updates
+            and extracted.date_range is not None
+        ):
+            missing["date_range"] = extracted.date_range
+        if (
+            constraints.travelers is None
+            and "travelers" not in deterministic_updates
+            and extracted.travelers is not None
+        ):
+            missing["travelers"] = extracted.travelers
+        if (
+            constraints.budget_range is None
+            and "budget_range" not in deterministic_updates
+            and extracted.budget_range is not None
+        ):
+            missing["budget_range"] = extracted.budget_range
+        if (
+            not constraints.interests
+            and "interests" not in deterministic_updates
+            and extracted.interests
+        ):
+            interests = [
+                item.strip() for item in extracted.interests if item and item.strip()
+            ]
+            if interests:
+                missing["interests"] = list(dict.fromkeys(interests))
+        if (
+            "pace" not in deterministic_updates
+            and constraints.pace is Pace.BALANCED
+            and extracted.pace is not None
+            and extracted.pace is not Pace.BALANCED
+        ):
+            missing["pace"] = extracted.pace
+        return missing
 
     def clarify(self, request: TravelRequest) -> AgentResult:
         """Return a structured clarification request when key constraints are missing."""
@@ -929,6 +1067,7 @@ class PlannerAgent:
 
 
 __all__ = [
+    "ExtractedConstraints",
     "PlannerAgent",
     "PlannerPrivateState",
     "build_save_itinerary_params",

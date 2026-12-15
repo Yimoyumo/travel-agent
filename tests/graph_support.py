@@ -85,8 +85,24 @@ def make_fake_tools(
         required=["city", "keyword"],
         responses=poi_responses,
         default_response=[
-            {"id": "poi-1", "name": "西湖", "price": 60, "city": "杭州", "summary": "经典湖景"},
-            {"id": "poi-2", "name": "灵隐寺", "price": 45, "city": "杭州", "summary": "古刹"},
+            {
+                "id": "poi-1",
+                "name": "西湖",
+                "price": 60,
+                "city": "杭州",
+                "lng": 120.15,
+                "lat": 30.28,
+                "summary": "经典湖景",
+            },
+            {
+                "id": "poi-2",
+                "name": "灵隐寺",
+                "price": 45,
+                "city": "杭州",
+                "lng": 120.13,
+                "lat": 30.24,
+                "summary": "古刹",
+            },
         ],
         cache_ttl_seconds=poi_cache_ttl,
         max_retries=0,
@@ -121,6 +137,50 @@ def make_fake_tools(
         ],
         max_retries=0,
     )
+    route_point_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "lng": {"type": "number"},
+            "lat": {"type": "number"},
+        },
+        "additionalProperties": False,
+    }
+    route = make_fake_tool(
+        name="search-route",
+        capability=Capability.ROUTE,
+        properties={
+            "origin": route_point_schema,
+            "destination": route_point_schema,
+            "mode": {"type": "string", "enum": ["bus", "walk", "bike", "driving"]},
+        },
+        required=["origin", "destination", "mode"],
+        default_response=[],
+        max_retries=0,
+    )
+    ticket = make_fake_tool(
+        name="search-tickets",
+        capability=Capability.TICKET,
+        properties={
+            "poi_id": {"type": "string"},
+            "date": {"type": "string"},
+            "quantity": {"type": "integer", "minimum": 1},
+        },
+        required=["poi_id", "date", "quantity"],
+        default_response=[],
+        max_retries=0,
+    )
+    web = make_fake_tool(
+        name="search-web",
+        capability=Capability.WEB,
+        properties={
+            "query": {"type": "string"},
+            "max_results": {"type": "integer", "minimum": 1},
+        },
+        required=["query"],
+        default_response=[],
+        max_retries=0,
+    )
     write = make_fake_tool(
         name="save-itinerary",
         side_effect=SideEffectLevel.WRITE,
@@ -136,6 +196,9 @@ def make_fake_tools(
         "search-pois": poi,
         "search-weather": weather,
         "search-hotels": hotel,
+        "search-route": route,
+        "search-tickets": ticket,
+        "search-web": web,
         "save-itinerary": write,
     }
 

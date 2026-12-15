@@ -1,8 +1,10 @@
-"""Research Agent: plan-bounded parallel tool calls through the ToolGateway."""
+"""Research Agent: two-phase, plan-bounded parallel tool calls via ToolGateway."""
 
 from __future__ import annotations
 
 import asyncio
+import math
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -29,6 +31,7 @@ from travel_agent.services.idempotency import (
 )
 from travel_agent.tools.base import ToolContext, ToolSpec
 from travel_agent.tools.gateway import ToolGateway
+from travel_agent.tools.normalizers import NormalizedMCPResult
 
 
 class ResearchPrivateState(DomainModel):
@@ -74,9 +77,17 @@ _DEFAULT_TTL: dict[Capability, int] = {
     Capability.WEB: 86400,
 }
 
+_SECOND_PHASE_CAPABILITIES: frozenset[Capability] = frozenset(
+    {Capability.ROUTE, Capability.TICKET}
+)
+_ENVELOPE_KEYS: frozenset[str] = frozenset(
+    {"provider", "capability", "evidence", "candidates"}
+)
+_MAX_POIS_FOR_SECOND_PHASE = 2
+
 
 class ResearchAgent:
-    """Execute a ResearchTask with parallel gateway calls and normalization."""
+    """Execute a ResearchTask with two-phase parallel gateway calls."""
 
     def __init__(self, gateway: ToolGateway) -> None:
         self.gateway = gateway
@@ -88,67 +99,143 @@ class ResearchAgent:
     ) -> ResearchResult:
         private = ResearchPrivateState()
         tool_context = context or ToolContext(scopes=["travel:read"], node="research")
-        calls, missing_capabilities = self._plan_calls(task)
+        requested = list(dict.fromkeys(task.required_capabilities))
+        first_phase_caps = [
+            capability
+            for capability in requested
+            if capability not in _SECOND_PHASE_CAPABILITIES
+        ]
+        second_phase_caps = [
+            capability
+            for capability in requested
+            if capability in _SECOND_PHASE_CAPABILITIES
+        ]
 
-        if len(calls) > task.tool_budget:
-            private.warnings.append(
-                f"查询计划共 {len(calls)} 次调用，已按工具预算裁剪为 {task.tool_budget} 次"
-            )
-            calls = calls[: task.tool_budget]
-        private.planned_calls = len(calls)
-
-        failures: list[Capability] = list(missing_capabilities)
-        failed_capabilities: list[Capability] = list(missing_capabilities)
-        for capability in missing_capabilities:
-            private.warnings.append(f"能力 {capability.value} 没有已注册的只读工具")
-
-        if calls:
-            results = await asyncio.gather(
-                *(
-                    self.gateway.execute(call.tool_name, call.params, tool_context)
-                    for call in calls
-                )
-            )
-        else:
-            results = []
-
+        failures: list[Capability] = []
+        failed_capabilities: list[Capability] = []
         evidence_by_id: dict[str, Evidence] = {}
         candidates_by_key: dict[tuple[str, str], Candidate] = {}
+        poi_candidates: list[Candidate] = []
         success_count = 0
 
-        for call, result in zip(calls, results, strict=True):
+        first_calls, missing_first = self._plan_calls_for_capabilities(
+            first_phase_caps,
+            task,
+        )
+        for capability in missing_first:
+            self._record_failure(
+                capability,
+                failures,
+                failed_capabilities,
+                private,
+                f"能力 {capability.value} 没有已注册的只读工具",
+            )
+
+        if len(first_calls) > task.tool_budget:
+            private.warnings.append(
+                f"第一阶段查询共 {len(first_calls)} 次调用，已按工具预算裁剪为 "
+                f"{task.tool_budget} 次"
+            )
+            first_calls = first_calls[: task.tool_budget]
+        remaining_budget = max(0, task.tool_budget - len(first_calls))
+
+        def consume(call: _PlannedCall, result: Any) -> None:
+            nonlocal success_count
             private.executed_calls += 1
             private.tool_trace.append(
-                f"{call.tool_name}:{call.capability.value}:{'ok' if result.success else 'error'}"
+                f"{call.tool_name}:{call.capability.value}:"
+                f"{'ok' if result.success else 'error'}"
             )
             if not result.success:
-                failures.append(call.capability)
-                if call.capability not in failed_capabilities:
-                    failed_capabilities.append(call.capability)
                 error = result.error
                 code = error.code if error is not None else "unknown_error"
                 message = error.message if error is not None else "工具调用失败"
-                private.warnings.append(f"{call.tool_name} 查询失败 [{code}]: {message}")
-                continue
+                self._record_failure(
+                    call.capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"{call.tool_name} 查询失败 [{code}]: {message}",
+                )
+                return
+
+            query_text = canonical_json_params(call.params)
+            try:
+                normalized_evidence, normalized_candidates, result_warnings = (
+                    self._normalize_result(
+                        call,
+                        result.data,
+                        result.cache_hit,
+                        query_text,
+                    )
+                )
+            except Exception as exc:  # pragma: no cover - defensive result boundary
+                self._record_failure(
+                    call.capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"{call.tool_name} 结果归一化失败: {exc}",
+                )
+                return
 
             success_count += 1
-            query_text = canonical_json_params(call.params)
-            normalized_evidence, normalized_candidates = self._normalize_result(
-                call,
-                result.data,
-                result.cache_hit,
-                query_text,
-            )
+            private.warnings.extend(result_warnings)
             for item in normalized_evidence:
                 evidence_by_id[item.evidence_id] = item
             for candidate in normalized_candidates:
                 candidates_by_key[candidate.key] = candidate
+                if (
+                    call.capability is Capability.POI
+                    and candidate.key not in {
+                        existing.key for existing in poi_candidates
+                    }
+                ):
+                    poi_candidates.append(candidate)
+
+        if first_calls:
+            first_results = await asyncio.gather(
+                *(
+                    self.gateway.execute(call.tool_name, call.params, tool_context)
+                    for call in first_calls
+                )
+            )
+        else:
+            first_results = []
+        for call, result in zip(first_calls, first_results, strict=True):
+            consume(call, result)
+
+        second_calls = self._plan_second_phase_calls(
+            second_phase_caps,
+            task,
+            poi_candidates,
+            failures,
+            failed_capabilities,
+            private,
+        )
+        if len(second_calls) > remaining_budget:
+            private.warnings.append(
+                f"第二阶段查询共 {len(second_calls)} 次调用，已按剩余工具预算裁剪为 "
+                f"{remaining_budget} 次"
+            )
+            second_calls = second_calls[:remaining_budget]
+
+        if second_calls:
+            second_results = await asyncio.gather(
+                *(
+                    self.gateway.execute(call.tool_name, call.params, tool_context)
+                    for call in second_calls
+                )
+            )
+        else:
+            second_results = []
+        for call, result in zip(second_calls, second_results, strict=True):
+            consume(call, result)
+
+        private.planned_calls = len(first_calls) + len(second_calls)
 
         if failures:
-            if success_count == 0:
-                status = ResearchStatus.FAILED
-            else:
-                status = ResearchStatus.PARTIAL
+            status = ResearchStatus.FAILED if success_count == 0 else ResearchStatus.PARTIAL
         else:
             status = ResearchStatus.SUCCESS
 
@@ -162,10 +249,28 @@ class ResearchAgent:
             fetched_at=utc_now(),
         )
 
-    def _plan_calls(self, task: ResearchTask) -> tuple[list[_PlannedCall], list[Capability]]:
+    def _record_failure(
+        self,
+        capability: Capability,
+        failures: list[Capability],
+        failed_capabilities: list[Capability],
+        private: ResearchPrivateState,
+        warning: str,
+    ) -> None:
+        failures.append(capability)
+        if capability not in failed_capabilities:
+            failed_capabilities.append(capability)
+        if warning not in private.warnings:
+            private.warnings.append(warning)
+
+    def _plan_calls_for_capabilities(
+        self,
+        capabilities: Sequence[Capability],
+        task: ResearchTask,
+    ) -> tuple[list[_PlannedCall], list[Capability]]:
         calls: list[_PlannedCall] = []
         missing: list[Capability] = []
-        for capability in task.required_capabilities:
+        for capability in capabilities:
             registered = self.gateway.registry.find_by_capability(capability)
             if not registered:
                 if capability not in missing:
@@ -182,6 +287,99 @@ class ResearchAgent:
                     )
                 )
         return calls, missing
+
+    def _plan_second_phase_calls(
+        self,
+        capabilities: Sequence[Capability],
+        task: ResearchTask,
+        poi_candidates: Sequence[Candidate],
+        failures: list[Capability],
+        failed_capabilities: list[Capability],
+        private: ResearchPrivateState,
+    ) -> list[_PlannedCall]:
+        if not capabilities:
+            return []
+        selected_pois = list(poi_candidates[:_MAX_POIS_FOR_SECOND_PHASE])
+        calls: list[_PlannedCall] = []
+        for capability in capabilities:
+            registered = self.gateway.registry.find_by_capability(capability)
+            if not registered:
+                self._record_failure(
+                    capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"能力 {capability.value} 没有已注册的只读工具",
+                )
+                continue
+            tool = registered[0]
+            if capability is Capability.TICKET:
+                if not selected_pois:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        "没有 POI 候选，跳过 TICKET 查询",
+                    )
+                    continue
+                for poi in selected_pois:
+                    params = {
+                        "poi_id": poi.external_id,
+                        "date": task.date_range.start_date.isoformat(),
+                        "quantity": task.travelers,
+                    }
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+            if capability is Capability.ROUTE:
+                located: list[tuple[Candidate, tuple[float, float]]] = []
+                for poi in selected_pois:
+                    coordinates = _candidate_coordinates(poi)
+                    if coordinates is not None:
+                        located.append((poi, coordinates))
+                if len(located) < 2:
+                    missing_names = ", ".join(poi.name for poi in selected_pois) or "无"
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 ROUTE 查询: {missing_names}",
+                    )
+                    continue
+                for (origin, origin_coord), (destination, destination_coord) in zip(
+                    located,
+                    located[1:],
+                    strict=False,
+                ):
+                    params = {
+                        "origin": {
+                            "name": origin.name,
+                            "lng": origin_coord[0],
+                            "lat": origin_coord[1],
+                        },
+                        "destination": {
+                            "name": destination.name,
+                            "lng": destination_coord[0],
+                            "lat": destination_coord[1],
+                        },
+                        "mode": "driving",
+                    }
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+        return calls
 
     def _desired_params(self, capability: Capability, task: ResearchTask) -> list[dict[str, Any]]:
         destinations = list(task.destinations)
@@ -215,30 +413,52 @@ class ResearchAgent:
                 }
                 for city in destinations
             ]
-        if capability is Capability.ROUTE:
-            return [
-                {
-                    "origin": {"name": task.origin},
-                    "destination": {"name": city},
-                    "mode": "driving",
-                }
-                for city in destinations
-            ]
-        if capability is Capability.TICKET:
-            return [
-                {
-                    "poi_id": city,
-                    "date": start,
-                    "quantity": travelers,
-                }
-                for city in destinations
-            ]
         if capability is Capability.WEB:
             query = " ".join(destinations) + " 旅游攻略"
             return [{"query": query, "max_results": 5}]
         return []
 
     def _normalize_result(
+        self,
+        call: _PlannedCall,
+        data: Any,
+        cache_hit: bool,
+        query_text: str,
+    ) -> tuple[list[Evidence], list[Candidate], list[str]]:
+        envelope = _parse_mcp_envelope(data)
+        if envelope is not None:
+            return self._consume_mcp_envelope(envelope, cache_hit)
+        legacy = self._normalize_legacy_result(call, data, cache_hit, query_text)
+        return legacy[0], legacy[1], []
+
+    def _consume_mcp_envelope(
+        self,
+        envelope: NormalizedMCPResult,
+        cache_hit: bool,
+    ) -> tuple[list[Evidence], list[Candidate], list[str]]:
+        evidence_items = [item.model_copy(deep=True) for item in envelope.evidence]
+        candidate_items = [item.model_copy(deep=True) for item in envelope.candidates]
+        if cache_hit:
+            evidence_items = [
+                item.model_copy(update={"status": EvidenceStatus.CACHED})
+                for item in evidence_items
+            ]
+            candidate_items = [
+                item.model_copy(
+                    update={"information_status": InformationStatus.CACHED_FRESH}
+                )
+                for item in candidate_items
+            ]
+        warnings = list(envelope.warnings)
+        if envelope.fallback_from is not None and not any(
+            envelope.fallback_from in warning for warning in warnings
+        ):
+            warnings.append(
+                f"fallback_from={envelope.fallback_from} -> provider={envelope.provider}"
+            )
+        return evidence_items, candidate_items, warnings
+
+    def _normalize_legacy_result(
         self,
         call: _PlannedCall,
         data: Any,
@@ -306,6 +526,75 @@ class ResearchAgent:
             )
             candidate_items.append(candidate)
         return evidence_items, candidate_items
+
+
+def _parse_mcp_envelope(data: Any) -> NormalizedMCPResult | None:
+    if isinstance(data, NormalizedMCPResult):
+        return data
+    if not isinstance(data, Mapping):
+        return None
+    if not _ENVELOPE_KEYS.issubset(set(data)):
+        return None
+    return NormalizedMCPResult.model_validate(dict(data))
+
+
+def _candidate_coordinates(candidate: Candidate) -> tuple[float, float] | None:
+    return _coordinates_from_mapping(candidate.data)
+
+
+def _coordinates_from_mapping(raw: Mapping[str, Any]) -> tuple[float, float] | None:
+    lng = _first_float(raw, ("lng", "lon", "longitude"))
+    lat = _first_float(raw, ("lat", "latitude"))
+    if lng is not None and lat is not None and _valid_coordinates(lng, lat):
+        return (lng, lat)
+    for key in ("location", "coordinates", "coordinate", "position"):
+        value = raw.get(key)
+        if isinstance(value, Mapping):
+            nested = _coordinates_from_mapping(value)
+            if nested is not None:
+                return nested
+        elif isinstance(value, str):
+            parts = [part.strip() for part in value.split(",")]
+            if len(parts) == 2:
+                try:
+                    pair = (float(parts[0]), float(parts[1]))
+                except ValueError:
+                    continue
+                if _valid_coordinates(*pair):
+                    return pair
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            if len(value) == 2:
+                try:
+                    pair = (float(value[0]), float(value[1]))
+                except (TypeError, ValueError):
+                    continue
+                if _valid_coordinates(*pair):
+                    return pair
+    return None
+
+
+def _first_float(raw: Mapping[str, Any], keys: Sequence[str]) -> float | None:
+    for key in keys:
+        value = raw.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value.strip())
+            except ValueError:
+                continue
+    return None
+
+
+def _valid_coordinates(lng: float, lat: float) -> bool:
+    return (
+        math.isfinite(lng)
+        and math.isfinite(lat)
+        and -180.0 <= lng <= 180.0
+        and -90.0 <= lat <= 90.0
+    )
 
 
 def _adapt_params(spec: ToolSpec, desired: dict[str, Any]) -> dict[str, Any]:

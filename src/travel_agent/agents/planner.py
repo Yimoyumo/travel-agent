@@ -492,14 +492,22 @@ class PlannerAgent:
                 next_node="clarify",
             )
 
-        capabilities: list[Capability] = [Capability.TRAIN, Capability.POI, Capability.WEATHER]
+        capabilities: list[Capability] = []
+        if constraints.origin and constraints.origin not in constraints.destinations:
+            capabilities.append(Capability.TRAIN)
+        capabilities.append(Capability.POI)
+        capabilities.append(Capability.WEATHER)
         if constraints.date_range.nights > 0:
             capabilities.append(Capability.HOTEL)
         if constraints.interests:
             capabilities.append(Capability.WEB)
+        capabilities.append(Capability.ROUTE)
+        capabilities.append(Capability.TICKET)
 
         freshness = [
             FreshnessRequirement(capability=Capability.TRAIN, max_age_seconds=900),
+            FreshnessRequirement(capability=Capability.ROUTE, max_age_seconds=600),
+            FreshnessRequirement(capability=Capability.TICKET, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.POI, max_age_seconds=86400),
             FreshnessRequirement(capability=Capability.WEATHER, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.HOTEL, max_age_seconds=3600),
@@ -513,7 +521,7 @@ class PlannerAgent:
             budget_range=constraints.budget_range,
             interests=list(constraints.interests),
             required_capabilities=capabilities,
-            tool_budget=max(12, len(constraints.destinations) * 4 + 4),
+            tool_budget=max(16, len(constraints.destinations) * 6 + 6),
             freshness_requirements=[
                 item for item in freshness if item.capability in capabilities
             ],

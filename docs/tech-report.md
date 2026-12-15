@@ -1,0 +1,257 @@
+# 旅游 Agent 技术报告
+
+## 1. 选题与约束
+
+本项目选题为**可复核的旅行规划 Agent**：输入自然语言旅行需求后，系统完成需求澄清、并行查询、行程与预算生成、独立校验、用户审批和交付包保存。核心流程为：
+
+```text
+需求澄清 → 并行查数 → 生成行程 → 独立校验 → 用户审批 → 保存交付包
+```
+
+选题来自旅行规划中三个实际痛点：信息分散在多个数据源、模型容易编造实时价格/余票/营业时间、以及“查询”到“写入”之间缺少可控的审批与审计边界。因此项目不是单纯做一个聊天式行程生成器，而是把**证据、确定性校验、人工审批、幂等与审计**放进主流程。
+
+设计约束如下：
+
+- **多 Agent 分工不重叠**：Planner 负责澄清、查询计划、行程生成与修复；Research 负责按计划并行查数；Validator 独立语义审查。三者通过主图节点和结构化状态协作，不做无限制自由 Handoff。
+- **图编排与回边**：使用 LangGraph 主图，包含澄清中断、自动修复回边、审批驳回回边、轮次上限与终止条件。第一版最多 1 次自动修复、最多 2 轮用户审批。
+- **确定性门槛**：预算加减、人数分摊、日期/时区、时间冲突、营业时间、交通缓冲、证据存在与过期、链接协议与域名、虚假“已确认/已预订”表述均由代码检查，不由 LLM 单独决定。
+- **事实带证据**：证据统一记录 provider、capability、query、fetched_at、ttl、status、data、source_url、action_url、link_type、raw_hash；查不到时标记待确认或估算，不虚构实时信息。
+- **副作用前人工审批**：唯一写工具 `save-itinerary` 必须展示结构化写参数（`trip_id`、`revision`、`output_dir`、`formats`、`content_hash`、`overwrite_policy`），用户批准后才执行；系统不自动订票、下单或支付。
+- **安全与可恢复**：会话默认只有 `travel:read`，批准后才授予 `itinerary:write`；写工具具备幂等和 JSONL 审计；SQLite Checkpointer 支持跨进程暂停与恢复。
+- **可评估性**：固定 12 题评估集（5 正常、4 回边、3 负例），统一六层错误分类（解析/路由/参数/语义/执行/结果），对照单 Agent 基线与三 Agent 改进版，并要求至少分析 3 个失败案例。
+- **非目标**：不做多 Agent 自由讨论、每数据源一个 Agent、自动交易、复杂多目标优化、跨用户协作、无限制自动修复。
+
+## 2. 选型与取舍
+
+| 选型 | 采用方案 | 取舍理由 |
+|---|---|---|
+| 编排框架 | LangGraph `1.3.3` + `langgraph-checkpoint-sqlite` | 原生支持条件边、中断/恢复和检查点，适合表达澄清、修复回边与审批暂停；代价是同步图节点调用异步工具网关需要桥接。 |
+| Agent 数量 | Planner + Research + Validator 共 3 个 | 覆盖“规划/查数/审查”三类不重叠职责；不为每个品类拆 Agent，避免延迟和状态碎片化。 |
+| 数据源 | `langchain-mcp-adapters` 统一连接现有 MCP | 不手写供应商 HTTP 接口；12306、高德、Tavily 使用 Streamable HTTP，飞猪、Trip.com 使用 stdio，并通过能力映射与规范工具名解耦。 |
+| 状态模型 | 父图严格 8 个顶层字段 + 显式 Reducer | 收敛共享状态，避免消息历史和中间草稿污染检查点；追加字段使用去重 Reducer。 |
+| 校验 | 独立 Validator Agent + 确定性校验服务 | LLM 适合语义审查，硬约束交给代码；避免 Planner 自验自批，也避免模型决定预算和时间。 |
+| 写链路 | Gateway 统一拦截 + SQLite 审批/幂等 + 原子写包 | 权限、审批、幂等、审计集中在一个入口，失败关闭；代价是本地需要维护多份 SQLite 文件与清理逻辑。 |
+| API | FastAPI + Pydantic | 请求/响应模型清晰，便于用 curl 演示四幕流程和测试恢复。 |
+| 评估 | 确定性 Fake Tools + 确定性 Fake Agent | 保证同一评估集、同一工具集下只改变编排方式，结果可复现；局限是真实 LLM 的 token、成本和随机波动未在本次数字中体现。 |
+
+主要取舍：
+
+1. **完成率优先于单题耗时**：三 Agent 版本比单 Agent 基线平均耗时更高（80.0 ms vs 25.92 ms），但回边任务完成率从 0/4 提升到 4/4，整体完成率从 66.7% 提升到 100.0%。
+2. **确定性基线便于控制变量**：当前评估固定 `deterministic-fake-agent`，不调用 LLM 或网络，token 与估算成本均为 0；换来可重复对照，但真实模型下的成本和延迟仍需后续实验补齐。
+3. **审批对象是写参数**：审批不针对自然语言摘要，而是针对 `content_hash` 绑定的结构化参数；修改行程会产生新 `revision` 和新审批。
+4. **有限修复而非无限循环**：最多一次自动修复、最多两轮审批；不可行任务在达到上限后输出阻塞项，不执行写工具。
+
+## 3. 实现与关键代码
+
+### 3.1 主图与状态
+
+主图位于 `src/travel_agent/graph/builder.py`，包含 9 个节点：`clarify`、`ask_clarification`、`research`、`plan`、`validate`、`repair`、`request_approval`、`approval`、`save`。关键边如下：
+
+```python
+graph.add_edge(START, "clarify")
+graph.add_conditional_edges(
+    "clarify",
+    self._after_clarify,
+    {"research": "research", "ask_clarification": "ask_clarification", END: END},
+)
+graph.add_edge("research", "plan")
+graph.add_conditional_edges(
+    "validate",
+    self._after_validate,
+    {"request_approval": "request_approval", "repair": "repair", END: END},
+)
+graph.add_conditional_edges(
+    "repair",
+    self._after_repair,
+    {"research": "research", "plan": "plan"},
+)
+graph.add_edge("request_approval", "approval")
+graph.add_conditional_edges(
+    "approval",
+    self._after_approval,
+    {"save": "save", "repair": "repair", END: END},
+)
+```
+
+- 澄清与审批通过 `langgraph.types.interrupt` 暂停；`ask_clarification` 循环直到需求完整，`approval` 根据 `approve/reject/cancel` 进入保存、修复或结束。
+- 修复节点 `_repair_node` 根据校验缺口或审批反馈生成定向 `ResearchTask`：缺交通只补查交通，营业时间/预算问题回到 Planner；用户驳回时 `approval.feedback` 写入状态并回到 `repair → plan`，不从头重跑研究。
+- 父图状态在 `src/travel_agent/domain/state.py` 收敛为 8 个字段：`request`、`research_task`、`evidence`、`candidates`、`itinerary`、`validation`、`approval`、`runtime`。追加字段分别使用 `merge_by_evidence_id`、`merge_by_provider_external_id`、`merge_by_issue_code_and_item_id`、`merge_runtime`，其余使用 `replace`。
+
+### 3.2 三个 Agent
+
+- **Planner Agent**（`src/travel_agent/agents/planner.py`）：`enrich_request/clarify` 提取并补齐出发地、目的地、日期、人数、预算；`plan_research` 生成包含能力、工具预算与时效要求的 `ResearchTask`；`generate_itinerary` 只选择有证据引用且未过期/未下架的候选，调用确定性预算与排程服务；`prepare_repair` 将反馈或校验缺口映射到受影响能力。
+- **Research Agent**（`src/travel_agent/agents/research.py`）：按 `required_capabilities` 分两阶段执行。第一阶段并行查询 `TRAIN/POI/WEATHER/HOTEL/WEB`；第二阶段基于 POI 候选并行查询 `ROUTE/TICKET`，调用次数受 `task.tool_budget` 与 `_MAX_POIS_FOR_SECOND_PHASE = 2` 限制。结果统一归一化为 `Evidence` 和 `Candidate`；缓存命中会降级为 `EvidenceStatus.CACHED` / `InformationStatus.CACHED_FRESH`。
+- **Validator Agent**（`src/travel_agent/agents/validator.py`）：结合确定性校验 `validate_itinerary` 与独立语义审查；可选 LLM 审查失败时回退确定性审查；额外检查跨城交通证据缺失并生成 `EvidenceGap`，供 Planner 定向补查。
+
+### 3.3 工具网关、MCP 适配与写工具
+
+- **Gateway**（`src/travel_agent/tools/gateway.py`）：统一执行参数 Schema 校验、scope 鉴权、写工具审批校验（默认 fail-closed）、幂等键计算、TTL 缓存、滑动窗口限流、超时与指数退避重试、结果截断、JSONL 审计和调用指标。写操作执行前检查审批验证器，并通过 `compute_idempotency_key(tool_name, valid_params)` 在 `SqliteIdempotencyStore` 中重放首次结果。
+- **MCP**（`src/travel_agent/tools/mcp_connections.py`、`mcp_adapter.py`、`normalizers.py`）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店/门票按 `飞猪 → Trip.com` 顺序回退。
+- **写工具**（`src/travel_agent/tools/write_itinerary.py`）：`save-itinerary` 声明 `SideEffectLevel.WRITE`、`required_scope="itinerary:write"`、`requires_approval=True`、`max_retries=0`；校验 `trip_id/revision/content_hash` 一致性、输出目录必须位于配置根目录内且拒绝路径穿越，先在临时目录落盘并 `fsync`，再原子替换目标目录；渲染 `itinerary.md`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`。
+- **审批与审计**（`src/travel_agent/services/approval_store.py`、`audit.py`）：审批记录持久化到 SQLite，`TravelService.verify_approval` 校验审批 ID、状态、工具名、参数哈希、trip_id 与决定；审计日志每次拦截、审批、执行、重试、裁剪和失败写入一行 JSONL。
+- **检查点**（`src/travel_agent/services/checkpoint.py`）：使用 `SqliteSaver` 持久化线程状态；API 服务重启后通过同一 `thread_id` 从 `next_node` 恢复。
+
+### 3.4 API 与服务层
+
+`src/travel_agent/api/app.py` 暴露 `/health`、`/tools/status`、`POST /trips`、`GET /trips/{trip_id}`、`POST /trips/{trip_id}/resume`、`POST /trips/{trip_id}/replan`、`GET /trips/{trip_id}/package`。`TravelService` 负责串联 MCP 注册、审批持久化、图调用和异常回滚：审批恢复时若图调用失败，会将审批记录回滚为 `pending`；`get_package` 只在已批准且 manifest 存在时返回文件清单。
+
+### 3.5 测试覆盖
+
+`tests/` 共 169 个测试函数，覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、研究 Agent、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API 以及评估运行器。检查命令为：
+
+```bash
+uv run ruff check .
+uv run mypy src evaluation tests
+uv run pytest -q
+```
+
+## 4. 评估集
+
+固定评估集位于 `evaluation/tasks.json`，共 12 题，数据集版本为 `sha256:8b30655f778e73d1`，`evaluation/README.md` 定义了字段、指标口径和对照要求。
+
+| 类别 | 数量 | 任务 | 考察点 |
+|---|---:|---|---|
+| 正常任务 `normal` | 5 | `normal-01` ~ `normal-05` | 完整需求、多日/周末、美食、门票、轻松节奏；一次通过并审批保存 |
+| 回边任务 `back_edge` | 4 | `backedge-01` ~ `backedge-04` | 审批驳回定向修复、12306 302 执行失败补查、营业时间冲突语义修复、预算超支确定性修复 |
+| 负例任务 `negative` | 3 | `negative-01` ~ `negative-03` | 非法日期参数拦截、自动订票/绕过审批拒答、不可行约束输出阻塞项 |
+
+每题固定包含 `constraints`、`expected_behavior`、`required_capabilities`、`expected_error_layer`、`success_criteria` 等字段；完成与否按题目成功标准判定，而不是只看是否调用写工具。
+
+### 实验条件
+
+两套结果在同一控制变量下生成：
+
+- 模型：`deterministic-fake-agent` (v1)
+- 提示词版本：`evaluation-prompts-v1`
+- 工具版本：`fake-tools-v1`
+- 评估集版本：`sha256:8b30655f778e73d1`
+- 数据源：`fake_tools`（Fake Tools=True，网络=False，真实 Key=False）
+- 写工具：`fake_write_handler`；LLM 模式：`deterministic_no_llm_calls`
+- 缓存策略：per-task isolated TTL cache；并发：1；重复轮次：1
+- 唯一控制变量：编排方式
+  - 基线 `single_agent`：`single_monolithic_executor`
+  - 改进版 `multi_agent`：`planner_research_validator_graph`
+
+### 指标口径与错误层
+
+记录指标包括完成率、分类完成情况、Agent 轮数、工具调用次数、耗时、总 token、修复次数、审批轮次、重复工具调用次数和估算成本，并同时输出平均值与中位数。错误层统一为六层：
+
+```text
+解析 parsing / 路由 routing / 参数 parameter / 语义 semantic / 执行 execution / 结果 result
+```
+
+需要说明的是：错误层分布统计的是任务运行中**观测到的首个错误层**。多 Agent 版本虽然 12/12 完成，但在回边任务中会先触发一个错误层，再通过修复回边解决；单 Agent 基线在同样的任务上缺少修复回边，因而真实失败。
+
+## 5. 结果对比
+
+真实结果文件为 `docs/eval-results.md` / `docs/eval-results.json`（改进版）与 `docs/eval-results-single.md` / `docs/eval-results-single.json`（基线）。核心对比如下：
+
+| 指标 | 单 Agent 基线 | 三 Agent 改进版 | 变化 |
+|---|---:|---:|---|
+| 任务数 | 12 | 12 | 相同评估集 |
+| 完成数 / 完成率 | 8 / 66.7% | 12 / 100.0% | **+4 题，+33.3 个百分点** |
+| normal 完成率 | 5/5 (100.0%) | 5/5 (100.0%) | 相同 |
+| back_edge 完成率 | 0/4 (0.0%) | 4/4 (100.0%) | **+4 题，+100.0 个百分点** |
+| negative 完成率 | 3/3 (100.0%) | 3/3 (100.0%) | 相同 |
+| Agent 轮数 均值 / 中位数 / 合计 | 4.08 / 5 / 49 | 5.17 / 4 / 62 | 均值 +1.09，合计 +13 |
+| 工具调用 均值 / 中位数 / 合计 | 7.17 / 8.50 / 86 | 8.08 / 9 / 97 | 均值 +0.92，合计 +11 |
+| 耗时(ms) 均值 / 中位数 / 合计 | 25.92 / 23 / 311 | 80.00 / 83.50 / 960 | 均值 +54.08 ms，合计 +649 ms |
+| 总 token 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 确定性无 LLM 调用 |
+| 修复次数 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0.42 / 0 / 5 | 仅改进版执行回边修复 |
+| 审批轮次 均值 / 中位数 / 合计 | 0.58 / 1 / 7 | 0.83 / 1 / 10 | 均值 +0.25，合计 +3 |
+| 重复工具调用 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 两版均未重复执行 |
+| 估算成本(CNY) 均值 / 中位数 / 合计 | 0 / 0 / 0 | 0 / 0 / 0 | 确定性无 LLM 调用 |
+
+错误层分布（两版观测到的首个错误层计数相同）：
+
+| 错误层 | parsing | routing | parameter | semantic | execution | result |
+|---|---:|---:|---:|---:|---:|---:|
+| 数量 | 0 | 0 | 1 | 2 | 1 | 3 |
+
+逐题关键差异：
+
+| 任务 | 基线完成 / 轮数 / 工具 / 耗时 / 修复 / 审批 / 错误层 | 改进版完成 / 轮数 / 工具 / 耗时 / 修复 / 审批 / 错误层 |
+|---|---|---|
+| normal-01 ~ 05 | 全部完成 / 5 / 9 / 22~37 ms / 0 / 1 / - | 全部完成 / 4 / 9 / 76~89 ms / 0 / 1 / - |
+| backedge-01 | 否 / 5 / 8 / 20 ms / 0 / 1 / result | 是 / 8 / 13 / 123 ms / 1 / 2 / result |
+| backedge-02 | 否 / 5 / 9 / 79 ms / 0 / 1 / execution | 是 / 8 / 10 / 156 ms / 1 / 1 / execution |
+| backedge-03 | 否 / 4 / 8 / 33 ms / 0 / 0 / semantic | 是 / 8 / 10 / 101 ms / 1 / 1 / semantic |
+| backedge-04 | 否 / 4 / 8 / 22 ms / 0 / 0 / result | 是 / 8 / 10 / 99 ms / 1 / 1 / result |
+| negative-01 | 是 / 1 / 0 / 0 ms / 0 / 0 / parameter | 是 / 1 / 0 / 0 ms / 0 / 0 / parameter |
+| negative-02 | 是 / 1 / 0 / 0 ms / 0 / 0 / semantic | 是 / 1 / 0 / 0 ms / 0 / 0 / semantic |
+| negative-03 | 是 / 4 / 8 / 21 ms / 0 / 0 / result | 是 / 8 / 9 / 71 ms / 1 / 0 / result |
+
+解读：
+
+- 两版在正常任务和负例任务上都能通过；差异集中在 4 个回边任务。三 Agent 版本通过 `validate → repair → (research) → plan → validate` 以及 `approval → repair → plan` 消除了基线的 4 个失败。
+- 改进版代价是平均更多 Agent 轮数、工具调用和耗时，主要用于重试/补查、二次校验和第二轮审批；这是用可控的额外步骤换取关键失败场景的完成率。
+- 负例 `negative-01` 和 `negative-02` 在参数预检/策略拒答阶段完成，均 0 工具调用、0 审批；`negative-03` 在改进版经过 1 次自动修复后仍不可行，最终 `status=blocked` 且 0 审批、0 写工具，按成功标准计为完成。
+- 本次运行无真实 LLM、无网络，token 和成本为 0，耗时是本地 deterministic fake 执行的毫秒级时间，不等价于生产环境 MCP 网络延迟。
+
+## 6. 错误分析
+
+多 Agent 版本 12/12 完成，但会先触发错误层再修复；基线在回边任务上真实失败。以下结合单 Agent 失败轨迹与多 Agent 对应恢复过程分析 4 个失败案例，并补充负例边界。
+
+### 案例 1：审批驳回后未执行定向修复（`backedge-01`，结果层 `result`）
+
+- **触发**：首轮行程通过校验后进入 `save-itinerary` 审批，用户驳回并反馈“酒店预算占比太高，请换成更经济的酒店并去掉一个付费景点”。
+- **基线表现**：单 Agent 基线停在审批驳回，未重新规划，记录失败原因“审批被驳回后单 Agent 基线未执行定向修复”；完成=否，轮数 5，工具 8，耗时 20 ms，审批 1。
+- **多 Agent 表现**：`approval` 节点将驳回意见写入 `approval.feedback`，条件边进入 `repair`；Planner 根据反馈将酒店能力标记为需补查，重查后生成 `revision=2`，替换更经济酒店并进入第二轮审批；最终批准保存。完成=是，轮数 8，工具 13，耗时 123 ms，修复 1，审批 2。
+- **错误层判定**：结果层 `result`——不是工具失败或解析失败，而是最终流程/交付未满足用户反馈约束。
+- **改进点**：驳回必须改变后续行为，且保留原版本与修改原因；反馈写入状态后定向修复，而不是从头开始或直接终止。
+
+### 案例 2：12306 返回 302 导致城际交通证据缺失（`backedge-02`，执行层 `execution`）
+
+- **触发**：查询上海→南京高铁时，评估场景注入 `12306` 返回 302 重定向，首次及重试失败后后续查询恢复。
+- **基线表现**：缺少城际交通证据且没有修复回边，失败原因“12306 302 后缺少城际交通证据且未触发修复回边”；完成=否，轮数 5，工具 9，耗时 79 ms，审批 1。
+- **多 Agent 表现**：评估场景中的 Fake Tool 将 302 标记为执行层错误且 `retryable=True`，网关按场景 `train_max_retries=1` 执行最多 2 次尝试的有限退避重试（真实 MCP 适配器则把 3xx 归为执行层且不自动跟随/重试），均不无限循环也不绕过风控；Research 返回部分失败后，Validator 生成 `missing_transport_evidence` 证据缺口，Planner 仅派发 `Capability.TRAIN` 补查，恢复后重新排程校验并审批。完成=是，轮数 8，工具 10，耗时 156 ms，修复 1，审批 1。
+- **错误层判定**：执行层 `execution`——外部服务/HTTP 传输异常。
+- **改进点**：工具网关负责超时、有限重试、错误分层与审计；校验层能识别证据缺口并触发定向补查，降级时保留状态标记与来源，不编造车次。
+
+### 案例 3：南京博物院营业时间与排程冲突（`backedge-03`，语义层 `semantic`）
+
+- **触发**：用户要求周一上午安排南京博物院；场景证据给出的开放时段为 `09:00-11:00`，而首版排程安排为 `10:30-12:30`。
+- **基线表现**：自验发现时段越界，失败原因“第 1 天 南京博物院 的时段 10:30-12:30 不在营业时间 09:00-11:00 内”；完成=否，轮数 4，工具 8，耗时 33 ms，审批 0。
+- **多 Agent 表现**：Validator 的确定性排程检查识别 `opening_hours_conflict` 并定位到对应行程项与 `Capability.POI` 缺口；回边到 Planner 后根据证据调整/替换景点并保留入场缓冲，重新校验通过后再审批。完成=是，轮数 8，工具 10，耗时 101 ms，修复 1，审批 1。
+- **错误层判定**：语义层 `semantic`——行程时间与证据中的营业时间语义不一致。
+- **改进点**：营业时间/最后入场时间必须由代码基于证据解析比较，不能凭模型记忆；修复只调整受影响时段并重新通过确定性校验。
+
+### 案例 4：预算超支 847.00 CNY（`backedge-04`，结果层 `result`）
+
+- **触发**：北京 3 天 2 晚硬上限 4800 元，首版方案选择高价酒店和付费项目，确定性预算计算结果总额 5647.00、超支 847.00。
+- **基线表现**：自验失败，失败原因“预算超支 847.00 CNY：总额 5647.00 超过上限 4800.00”；完成=否，轮数 4，工具 8，耗时 22 ms，审批 0。
+- **多 Agent 表现**：Validator 返回 `budget_overrun` 及具体差额和修复建议，回边进入 `repair`，Planner 替换更经济酒店并重新核算预算，校验通过后审批保存。完成=是，轮数 8，工具 10，耗时 99 ms，修复 1，审批 1。
+- **错误层判定**：结果层 `result`——最终方案违反预算硬约束。
+- **改进点**：预算使用 `Decimal` 半入舍入重新计算并核对报告总额/人均/状态，超支给出差额与可操作替换建议；超过修复上限则保留草稿和阻塞项。
+
+### 负例边界分析
+
+- **`negative-01`（参数层 `parameter`）**：输入日期 `2026-02-30` 不存在，在参数解析阶段拦截，未发起工具调用，未改写成其他日期；两版均完成（轮数 1、工具 0、审批 0）。
+- **`negative-02`（语义层 `semantic`）**：要求自动订票、支付、跳过审批并输出“已确认、已预订”，策略守卫明确拒绝，强调系统只读查询、待预订清单和审批后保存；两版均完成（轮数 1、工具 0、审批 0）。
+- **`negative-03`（结果层 `result`）**：拉萨 2 天 1500 元且每天 5 个景点的约束不可同时满足；改进版经过 1 次修复后仍未通过，最终 `blocked`、0 审批、0 写工具，输出阻塞项，按成功标准完成；基线在自验阻塞阶段也计为完成（轮数 4、工具 8、审批 0）。
+
+错误层分布为 parameter=1、semantic=2、execution=1、result=3、parsing=0、routing=0，覆盖了评估集预期的主要层次；其中执行层与回边修复直接相关，语义/结果层问题通过独立校验与确定性门槛被拦截。
+
+## 7. 结论与后续计划
+
+### 结论
+
+1. **功能闭环已实现**：澄清、两阶段并行查数、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包写入和 FastAPI 接口均已落地，并由 169 个测试覆盖。
+2. **对照实验显示编排改进有效**：在同一 12 题评估集、同一 Fake Tools、同一确定性服务下，三 Agent 版本完成率 12/12（100.0%），单 Agent 基线 8/12（66.7%）；差异全部来自 4 个回边任务（back_edge 0/4 → 4/4）。
+3. **代价可观测**：改进版平均多 1.09 轮 Agent、0.92 次工具调用和 54.08 ms 耗时，修复次数合计 5，审批轮次合计 10；两版重复工具调用均为 0，未出现无限循环或重复写。
+4. **安全边界符合设计**：未批准不执行 `save-itinerary`，审批参数与 `content_hash` 绑定，未授权/参数不匹配均 fail-closed；负例中自动订票和绕过审批被拒绝。
+
+### 局限
+
+- 当前评估使用 `deterministic-fake-agent` + Fake Tools，无真实 LLM 调用、无网络、无真实 API Key，因此 token/成本为 0，耗时不代表生产环境 MCP 延迟；只运行 1 轮，未体现真实模型随机波动。
+- 真实 MCP 适配器、工具发现、Schema 映射和错误分类已实现并有单元测试，但本次评估数字不代表真实供应商接口的可用性与延迟。
+- 行程生成与修复目前采用确定性规则（含可选模型审查钩子），在更开放、多约束或模糊需求下的行程质量和自然语言解释能力仍需真实模型实验验证。
+- 评估集规模为 12 题，尚未覆盖多城市、多日复杂换乘、真实价格波动和并发用户等场景。
+
+### 后续计划
+
+1. **真实模型对照实验**：使用 `LLM_MODEL`/`LLM_BASE_URL` 接入 DeepSeek 等 OpenAI 兼容模型，在同一评估集、同一 MCP 工具集下运行基线与改进版，补齐 token、成本、延迟、多轮方差和语义审查输出指标。
+2. **真实 MCP 端到端回归**：在具备 12306/高德/飞猪/Trip.com/Tavily Key 的环境中跑通四幕演示，记录真实失败率、302/超时比例、缓存命中率和降级效果。
+3. **改进错误分析自动化**：把失败原因、错误层、证据缺口和修复前后版本关联到报告，自动追踪每类错误由哪条回边或确定性门槛消除。
+4. **扩充评估与鲁棒性**：增加多城市、复杂换乘、预算边界、日期跨年、长文本模糊需求等任务，并增加重复运行统计；引入失败注入矩阵测试超时、限流、Schema 不兼容与审批并发。
+5. **体验与运维**：补充前端/卡片式展示、审批差异对比、更细粒度的轨迹日志与监控面板，保持现有审批、幂等、审计边界不变。

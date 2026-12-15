@@ -165,6 +165,13 @@ flowchart TB
 - 在校验通过后提交 `save-itinerary` 审批，并将驳回意见写入状态后定向修复。
 - 输出用户可理解的行程说明。
 
+模块划分：
+
+- `planner.py`：澄清、LLM 约束抽取和查询计划编排，并保持既有公开导入路径。
+- `planner_parsing.py`：正则常量、`ExtractedConstraints` 与各字段的确定性解析辅助函数。
+- `planner_common.py`：Planner 私有状态、反馈能力映射、行程哈希与 `trip_id` 等共享定义。
+- `planner_itinerary.py`：以 mixin 形式提供行程生成、修复计划与候选选择逻辑。
+
 限制：
 
 - 不直接调用供应商工具。
@@ -462,6 +469,9 @@ travel-agent/
 ├── src/travel_agent/
 │   ├── agents/
 │   │   ├── planner.py
+│   │   ├── planner_parsing.py
+│   │   ├── planner_common.py
+│   │   ├── planner_itinerary.py
 │   │   ├── research.py
 │   │   ├── validator.py
 │   │   └── protocols.py

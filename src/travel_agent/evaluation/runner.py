@@ -41,7 +41,9 @@ from travel_agent.domain.enums import (
     ApprovalStatus,
     Capability,
     ErrorLayer,
+    IntercityTransportPreference,
     ItineraryItemType,
+    LocalTransportPreference,
     Pace,
     ValidationStatus,
     WorkflowStatus,
@@ -253,6 +255,26 @@ def parse_task_request(task: EvalTask) -> ParsedTaskRequest:
     travelers = max(1, int(travelers_match.group(1)))
     budget = float(budget_match.group(1)) if budget_match is not None else 5000.0
     pace = Pace.RELAXED if "轻松" in text else Pace.BALANCED
+    if any(keyword in text for keyword in ("高铁", "火车", "动车")):
+        intercity_transport = IntercityTransportPreference.TRAIN
+    elif any(keyword in text for keyword in ("飞机", "航班")):
+        intercity_transport = IntercityTransportPreference.FLIGHT
+    elif "大巴" in text:
+        intercity_transport = IntercityTransportPreference.BUS
+    elif any(keyword in text for keyword in ("自驾", "开车")):
+        intercity_transport = IntercityTransportPreference.CAR
+    else:
+        intercity_transport = IntercityTransportPreference.FLEXIBLE
+    if any(keyword in text for keyword in ("公共交通", "公交", "地铁")):
+        local_transport = LocalTransportPreference.PUBLIC_TRANSIT
+    elif any(keyword in text for keyword in ("步行", "走路")):
+        local_transport = LocalTransportPreference.WALKING
+    elif any(keyword in text for keyword in ("骑行", "自行车", "单车")):
+        local_transport = LocalTransportPreference.CYCLING
+    elif any(keyword in text for keyword in ("自驾", "打车", "开车")):
+        local_transport = LocalTransportPreference.DRIVING
+    else:
+        local_transport = LocalTransportPreference.FLEXIBLE
     request = TravelRequest(
         request_id=f"req-eval-{task.id}",
         raw_input=text,
@@ -261,7 +283,10 @@ def parse_task_request(task: EvalTask) -> ParsedTaskRequest:
             destinations=[destination],
             date_range=DateRange(start_date=start, end_date=end),
             travelers=travelers,
+            trip_days=days,
             budget_range=BudgetRange(min_amount=0.0, max_amount=budget),
+            intercity_transport=intercity_transport,
+            local_transport=local_transport,
             interests=_extract_interests(text),
             pace=pace,
         ),

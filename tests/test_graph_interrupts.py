@@ -62,6 +62,12 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
             "origin",
             "date_range",
             "travelers",
+            "budget_range",
+            "intercity_transport",
+            "local_transport",
+            "trip_days",
+            "pace",
+            "interests",
         }
         assert all(question["prompt"] for question in questions)
 
@@ -80,6 +86,12 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
                 "origin": "上海",
                 "date_range": "2026-12-20 至 2026-12-24",
                 "travelers": "2",
+                "budget_range": "跳过",
+                "intercity_transport": "都可以",
+                "local_transport": "跳过",
+                "trip_days": "跳过",
+                "pace": "跳过",
+                "interests": "跳过",
             },
         )
         second_pause = graph.invoke(Command(resume=answer_payload), config)
@@ -102,7 +114,17 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
         answered_fields = {
             answer.field for answer in values["request"].clarification_answers
         }
-        assert answered_fields == {"origin", "date_range", "travelers"}
+        assert answered_fields == {
+            "origin",
+            "date_range",
+            "travelers",
+            "budget_range",
+            "intercity_transport",
+            "local_transport",
+            "trip_days",
+            "pace",
+            "interests",
+        }
         assert values["validation"].status is ValidationStatus.PASS
         assert values["approval"].status is ApprovalStatus.PENDING
         assert values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
@@ -146,6 +168,12 @@ def test_clarification_can_pause_more_than_once_until_complete(tmp_path: Path) -
         assert {question["field"] for question in remaining_questions} == {
             "date_range",
             "travelers",
+            "budget_range",
+            "intercity_transport",
+            "local_transport",
+            "trip_days",
+            "pace",
+            "interests",
         }
         paused_values = graph.get_state(config).values
         assert paused_values["request"].constraints.origin == "上海"
@@ -158,6 +186,12 @@ def test_clarification_can_pause_more_than_once_until_complete(tmp_path: Path) -
             {
                 "date_range": "2026-12-20..2026-12-24",
                 "travelers": "2",
+                "budget_range": "5000",
+                "intercity_transport": "火车",
+                "local_transport": "公交",
+                "trip_days": "5天",
+                "pace": "轻松",
+                "interests": "美食、博物馆",
             },
         )
         third_pause = graph.invoke(Command(resume=remaining_payload), config)

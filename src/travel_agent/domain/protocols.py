@@ -12,6 +12,8 @@ from travel_agent.domain.enums import (
     AgentStatus,
     Capability,
     ErrorLayer,
+    IntercityTransportPreference,
+    LocalTransportPreference,
     ResearchStatus,
 )
 from travel_agent.domain.models import (
@@ -46,6 +48,10 @@ class ResearchTask(DomainModel):
     origin: str = Field(min_length=1)
     travelers: int = Field(default=1, ge=1)
     budget_range: BudgetRange | None = None
+    intercity_transport: IntercityTransportPreference = (
+        IntercityTransportPreference.FLEXIBLE
+    )
+    local_transport: LocalTransportPreference = LocalTransportPreference.FLEXIBLE
     interests: list[str] = Field(default_factory=list)
     required_capabilities: list[Capability] = Field(default_factory=list)
     tool_budget: int = Field(default=20, ge=1)

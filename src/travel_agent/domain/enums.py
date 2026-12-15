@@ -166,6 +166,26 @@ class Pace(StrEnum):
     PACKED = "packed"
 
 
+class IntercityTransportPreference(StrEnum):
+    """Preferred transport mode between cities."""
+
+    TRAIN = "train"
+    FLIGHT = "flight"
+    CAR = "car"
+    BUS = "bus"
+    FLEXIBLE = "flexible"
+
+
+class LocalTransportPreference(StrEnum):
+    """Preferred transport mode within a city."""
+
+    PUBLIC_TRANSIT = "public_transit"
+    WALKING = "walking"
+    CYCLING = "cycling"
+    DRIVING = "driving"
+    FLEXIBLE = "flexible"
+
+
 class AgentRole(StrEnum):
     """Roles participating in the structured agent protocol."""
 

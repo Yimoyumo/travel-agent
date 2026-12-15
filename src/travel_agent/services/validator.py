@@ -773,7 +773,7 @@ def validate_itinerary(
             travelers = effective_constraints.travelers
         if effective_constraints.budget_range is not None:
             effective_limit = effective_constraints.budget_range.max_amount
-        effective_pace = pace or effective_constraints.pace
+        effective_pace = pace or effective_constraints.pace or Pace.BALANCED
         if effective_constraints.date_range is not None:
             effective_date_range = effective_constraints.date_range
 

@@ -16,6 +16,9 @@ from travel_agent.domain import (
     Capability,
     Constraints,
     DateRange,
+    IntercityTransportPreference,
+    LocalTransportPreference,
+    Pace,
     TravelRequest,
 )
 from travel_agent.graph.builder import TravelGraphBuilder
@@ -241,8 +244,12 @@ def make_complete_request(*, request_id: str = "req-graph-001") -> TravelRequest
                 end_date=date(2026, 12, 24),
             ),
             travelers=2,
+            trip_days=5,
             budget_range=BudgetRange(min_amount=2000, max_amount=5000),
+            intercity_transport=IntercityTransportPreference.TRAIN,
+            local_transport=LocalTransportPreference.PUBLIC_TRANSIT,
             interests=["美食", "博物馆"],
+            pace=Pace.BALANCED,
         ),
     )
 

@@ -18,8 +18,10 @@ from travel_agent.domain.enums import (
     ErrorLayer,
     EvidenceStatus,
     InformationStatus,
+    IntercityTransportPreference,
     ItineraryItemType,
     LinkType,
+    LocalTransportPreference,
     OverwritePolicy,
     Pace,
     ValidationStatus,
@@ -65,6 +67,12 @@ class DateRange(DomainModel):
     def nights(self) -> int:
         return (self.end_date - self.start_date).days
 
+    @property
+    def days(self) -> int:
+        """Number of calendar days in the inclusive range."""
+
+        return self.nights + 1
+
 
 class BudgetRange(DomainModel):
     """User budget range for the whole trip."""
@@ -105,10 +113,25 @@ class Constraints(DomainModel):
     destinations: list[str] = Field(default_factory=list)
     date_range: DateRange | None = None
     travelers: int | None = Field(default=None, ge=1)
+    trip_days: int | None = Field(default=None, ge=1)
     budget_range: BudgetRange | None = None
+    intercity_transport: IntercityTransportPreference | None = None
+    local_transport: LocalTransportPreference | None = None
     interests: list[str] = Field(default_factory=list)
-    pace: Pace = Pace.BALANCED
+    pace: Pace | None = None
     preferences: list[str] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def validate_trip_days_consistency(self) -> Constraints:
+        if (
+            self.trip_days is not None
+            and self.date_range is not None
+            and self.trip_days != self.date_range.days
+        ):
+            raise ValueError(
+                "trip_days must match date_range.days when both are provided"
+            )
+        return self
 
     @property
     def is_complete(self) -> bool:

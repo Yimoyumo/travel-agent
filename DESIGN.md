@@ -279,6 +279,15 @@ flowchart TD
 - `runtime.next_node`、`runtime.last_step`、`runtime.progress` 必须进入检查点快照。
 - Agent 私有消息历史和中间草稿放在各自 Subgraph 私有状态中，不直接进入父图共享状态。
 
+需求澄清字段与默认策略：
+
+- 必填字段：`origin`、`destinations`、`date_range`、`travelers`。
+- 可选澄清字段：`budget_range`、`intercity_transport`（`train` / `flight` / `car` / `bus` / `flexible`）、`local_transport`（`public_transit` / `walking` / `cycling` / `driving` / `flexible`）、`trip_days`、`pace`（`relaxed` / `balanced` / `packed`）、`interests`。
+- `DateRange.days` 按含首尾日期计算；`constraints.trip_days` 与 `constraints.date_range.days` 同时存在时必须一致，否则触发模型校验错误。
+- 日期范围已完整时不再重复询问 `trip_days`；用户已明确回答（包括回答“跳过/不确定/都可以”）的可选字段不重复询问。
+- 跳过可选字段时使用合理默认值并记录到 `clarification_answers`，同时写入 `default_assumptions`：预算默认 5000 CNY 以内，城际与市内交通默认 `flexible`，节奏默认 `balanced`，兴趣默认 `["景点"]`，天数优先取日期范围天数，否则默认 3 天。
+- `runtime.next_node=ask_clarification` 必须优先于 `constraints.is_complete` 决定图路由，避免可选澄清问题被跳过并直接结束流程。
+
 ## 7. Agent 通信协议
 
 ### 7.1 ResearchTask
@@ -290,6 +299,8 @@ ResearchTask
 ├── origin
 ├── travelers
 ├── budget_range
+├── intercity_transport
+├── local_transport
 ├── interests[]
 ├── required_capabilities[]
 ├── tool_budget
@@ -404,6 +415,7 @@ Evidence
 - 每次调整生成新的 `revision`，保留历史版本和修改原因。
 - 用户批准代表同意保存文件，不代表已订票、已预订或已支付。
 - 第一版最多进行两轮审批，避免无限调整。
+- 进入审批前必须完成需求澄清；澄清阶段对预算、交通偏好、天数、节奏和兴趣的跳过默认值写入 `clarification_answers` 与 `request.default_assumptions`，并在行程预览和交付包中显式保留，审批过程中不得隐式更改。
 
 ## 11. 输出交付包
 

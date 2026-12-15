@@ -16,6 +16,7 @@ from travel_agent.domain.enums import (
     EvidenceStatus,
     InformationStatus,
     LinkType,
+    LocalTransportPreference,
     ResearchStatus,
 )
 from travel_agent.domain.models import (
@@ -84,6 +85,13 @@ _ENVELOPE_KEYS: frozenset[str] = frozenset(
     {"provider", "capability", "evidence", "candidates"}
 )
 _MAX_POIS_FOR_SECOND_PHASE = 2
+_ROUTE_MODES: dict[LocalTransportPreference, str] = {
+    LocalTransportPreference.PUBLIC_TRANSIT: "bus",
+    LocalTransportPreference.WALKING: "walk",
+    LocalTransportPreference.CYCLING: "bike",
+    LocalTransportPreference.DRIVING: "driving",
+    LocalTransportPreference.FLEXIBLE: "driving",
+}
 
 
 class ResearchAgent:
@@ -369,7 +377,10 @@ class ResearchAgent:
                             "lng": destination_coord[0],
                             "lat": destination_coord[1],
                         },
-                        "mode": "driving",
+                        "mode": _ROUTE_MODES.get(
+                            task.local_transport,
+                            "driving",
+                        ),
                     }
                     calls.append(
                         _PlannedCall(

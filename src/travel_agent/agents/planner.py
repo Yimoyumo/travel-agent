@@ -21,7 +21,9 @@ from travel_agent.domain.enums import (
     Capability,
     EvidenceStatus,
     InformationStatus,
+    IntercityTransportPreference,
     ItineraryItemType,
+    LocalTransportPreference,
     OverwritePolicy,
     Pace,
     ValidationStatus,
@@ -75,7 +77,12 @@ _CN_TRAVELERS_RE = re.compile(r"([一两二三四五六七八九十])\s*个?人"
 _BUDGET_RE = re.compile(
     r"预算\s*(?:约|大概|在)?\s*(\d+(?:\.\d+)?)(?:\s*[-~至到]\s*(\d+(?:\.\d+)?))?"
 )
+_TRIP_DAYS_RE = re.compile(r"(\d+|[零一二两三四五六七八九十]+)\s*天")
+_INTERESTS_RE = re.compile(
+    r"(?:喜欢(?:看|逛|吃)?|偏好|兴趣(?:是|为)?|想看|想逛)[:：\s]*([^，。,；;！!？?\n]+)"
+)
 _CN_DIGITS: dict[str, int] = {
+    "零": 0,
     "一": 1,
     "两": 2,
     "二": 2,
@@ -88,6 +95,59 @@ _CN_DIGITS: dict[str, int] = {
     "九": 9,
     "十": 10,
 }
+_SKIP_MARKERS: tuple[str, ...] = (
+    "跳过",
+    "不确定",
+    "不知道",
+    "不清楚",
+    "都可以",
+    "都行",
+    "均可",
+    "随便",
+    "无所谓",
+    "不限",
+    "你定",
+    "默认",
+    "灵活",
+    "skip",
+    "unknown",
+    "any",
+    "flexible",
+    "no preference",
+)
+_OPTIONAL_CLARIFICATION_FIELDS = frozenset(
+    {
+        "budget_range",
+        "intercity_transport",
+        "local_transport",
+        "trip_days",
+        "pace",
+        "interests",
+    }
+)
+_DEFAULT_BUDGET = BudgetRange(min_amount=0.0, max_amount=5000.0)
+_DEFAULT_TRIP_DAYS = 3
+_DEFAULT_INTERESTS = ["景点"]
+_INTERCITY_KEYWORDS: tuple[tuple[IntercityTransportPreference, tuple[str, ...]], ...] = (
+    (IntercityTransportPreference.TRAIN, ("高铁", "火车", "动车", "铁路", "train")),
+    (IntercityTransportPreference.FLIGHT, ("飞机", "航班", "飞过去", "航空", "flight")),
+    (IntercityTransportPreference.BUS, ("大巴", "长途汽车", "客车", "bus")),
+    (IntercityTransportPreference.CAR, ("自驾", "开车", "租车", "汽车", "car")),
+)
+_LOCAL_KEYWORDS: tuple[tuple[LocalTransportPreference, tuple[str, ...]], ...] = (
+    (
+        LocalTransportPreference.PUBLIC_TRANSIT,
+        ("公共交通", "公交", "地铁", "轨交", "public transit"),
+    ),
+    (LocalTransportPreference.WALKING, ("步行", "走路", "徒步", "walking")),
+    (LocalTransportPreference.CYCLING, ("骑行", "自行车", "单车", "骑车", "cycling")),
+    (LocalTransportPreference.DRIVING, ("自驾", "打车", "开车", "驾车", "driving")),
+)
+_PACE_KEYWORDS: tuple[tuple[Pace, tuple[str, ...]], ...] = (
+    (Pace.RELAXED, ("轻松", "悠闲", "休闲", "慢节奏", "relaxed")),
+    (Pace.PACKED, ("紧凑", "充实", "特种兵", "高强度", "packed")),
+    (Pace.BALANCED, ("适中", "均衡", "平衡", "正常节奏", "balanced")),
+)
 _FEEDBACK_CAPABILITY_KEYWORDS: tuple[tuple[Capability, tuple[str, ...]], ...] = (
     (Capability.HOTEL, ("酒店", "住宿", "住", "房", "经济", "预算")),
     (Capability.POI, ("景点", "景区", "游览", "博物院", "博物馆", "胡同", "行程")),
@@ -118,7 +178,10 @@ class ExtractedConstraints(DomainModel):
     destinations: list[str] = Field(default_factory=list)
     date_range: DateRange | None = None
     travelers: int | None = Field(default=None, ge=1)
+    trip_days: int | None = Field(default=None, ge=1)
     budget_range: BudgetRange | None = None
+    intercity_transport: IntercityTransportPreference | None = None
+    local_transport: LocalTransportPreference | None = None
     interests: list[str] = Field(default_factory=list)
     pace: Pace | None = None
 
@@ -217,6 +280,154 @@ def _parse_budget_range_from_text(text: str) -> BudgetRange | None:
         return None
 
 
+def _parse_cn_number(raw: str) -> int | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if text.isdigit():
+        value = int(text)
+        return value if value >= 1 else None
+    if any(char not in _CN_DIGITS for char in text):
+        return None
+    if "十" not in text:
+        if len(text) == 1:
+            value = _CN_DIGITS[text]
+            return value if value >= 1 else None
+        return None
+    tens_part, _, ones_part = text.partition("十")
+    if "十" in ones_part or len(tens_part) > 1 or len(ones_part) > 1:
+        return None
+    tens = _CN_DIGITS[tens_part] if tens_part else 1
+    ones = _CN_DIGITS[ones_part] if ones_part else 0
+    value = tens * 10 + ones
+    return value if value >= 1 else None
+
+
+def _parse_trip_days_answer(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 1 else None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        digit_match = re.search(r"\d+", text)
+        if digit_match is not None:
+            parsed = int(digit_match.group(0))
+            return parsed if parsed >= 1 else None
+        cn_match = re.search(r"[零一二两三四五六七八九十]+", text)
+        if cn_match is not None:
+            return _parse_cn_number(cn_match.group(0))
+    return None
+
+
+def _is_skip_answer(value: Any) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, bool):
+        return False
+    text = str(value).strip().lower()
+    if not text or text in {"无", "none", "null", "-", "—"}:
+        return True
+    return any(marker in text for marker in _SKIP_MARKERS)
+
+
+def _parse_pace_answer(value: Any) -> Pace | None:
+    if isinstance(value, Pace):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        for pace, keywords in _PACE_KEYWORDS:
+            if any(keyword in text for keyword in keywords):
+                return pace
+        try:
+            return Pace(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_intercity_answer(value: Any) -> IntercityTransportPreference | None:
+    if isinstance(value, IntercityTransportPreference):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == IntercityTransportPreference.FLEXIBLE.value:
+            return IntercityTransportPreference.FLEXIBLE
+        for preference, keywords in _INTERCITY_KEYWORDS:
+            if any(keyword in text for keyword in keywords):
+                return preference
+        try:
+            return IntercityTransportPreference(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _parse_local_transport_answer(value: Any) -> LocalTransportPreference | None:
+    if isinstance(value, LocalTransportPreference):
+        return value
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text == LocalTransportPreference.FLEXIBLE.value:
+            return LocalTransportPreference.FLEXIBLE
+        for preference, keywords in _LOCAL_KEYWORDS:
+            if any(keyword in text for keyword in keywords):
+                return preference
+        try:
+            return LocalTransportPreference(text)
+        except ValueError:
+            return None
+    return None
+
+
+def _infer_intercity_from_text(text: str) -> IntercityTransportPreference | None:
+    lowered = text.lower()
+    for preference, keywords in _INTERCITY_KEYWORDS:
+        if any(keyword in lowered for keyword in keywords):
+            return preference
+    return None
+
+
+def _infer_local_transport_from_text(text: str) -> LocalTransportPreference | None:
+    lowered = text.lower()
+    for preference, keywords in _LOCAL_KEYWORDS:
+        if any(keyword in lowered for keyword in keywords):
+            return preference
+    return None
+
+
+def _default_optional_value(
+    field_name: str,
+    constraints: Constraints,
+) -> tuple[Any, str] | None:
+    if field_name == "budget_range":
+        return _DEFAULT_BUDGET, "未提供预算，默认按 5000 CNY 以内规划。"
+    if field_name == "intercity_transport":
+        return (
+            IntercityTransportPreference.FLEXIBLE,
+            "未明确城际交通偏好，默认灵活选择交通方式。",
+        )
+    if field_name == "local_transport":
+        return (
+            LocalTransportPreference.FLEXIBLE,
+            "未明确市内交通偏好，默认灵活选择市内交通。",
+        )
+    if field_name == "trip_days":
+        days = (
+            constraints.date_range.days
+            if constraints.date_range is not None
+            else _DEFAULT_TRIP_DAYS
+        )
+        return days, f"未明确出行天数，默认按 {days} 天规划。"
+    if field_name == "pace":
+        return Pace.BALANCED, "未明确游玩节奏，默认采用适中节奏。"
+    if field_name == "interests":
+        return list(_DEFAULT_INTERESTS), "未明确兴趣偏好，默认以经典景点为主。"
+    return None
+
+
 def _parse_date_range_answer(value: Any) -> DateRange | None:
     if isinstance(value, DateRange):
         return value
@@ -281,6 +492,17 @@ def _parse_destinations_answer(value: Any) -> list[str]:
     return []
 
 
+def _parse_interests_answer(value: Any) -> list[str]:
+    if isinstance(value, str):
+        parts = [
+            part.strip()
+            for part in re.split(r"[,，、;/；\s]+|和|及|与", value)
+            if part.strip()
+        ]
+        return list(dict.fromkeys(parts))
+    return _parse_destinations_answer(value)
+
+
 class PlannerAgent:
     """Deterministic Planner with optional structured-LLM enrichment hooks."""
 
@@ -343,6 +565,38 @@ class PlannerAgent:
             if parsed_budget is not None:
                 updates["budget_range"] = parsed_budget
                 private.extracted_fields.append("budget_range")
+        if constraints.trip_days is None:
+            days_match = _TRIP_DAYS_RE.search(text)
+            if days_match is not None:
+                parsed_days = _parse_cn_number(days_match.group(1))
+                if parsed_days is not None and (
+                    constraints.date_range is None
+                    or constraints.date_range.days == parsed_days
+                ):
+                    updates["trip_days"] = parsed_days
+                    private.extracted_fields.append("trip_days")
+        if constraints.intercity_transport is None:
+            parsed_intercity = _infer_intercity_from_text(text)
+            if parsed_intercity is not None:
+                updates["intercity_transport"] = parsed_intercity
+                private.extracted_fields.append("intercity_transport")
+        if constraints.local_transport is None:
+            parsed_local = _infer_local_transport_from_text(text)
+            if parsed_local is not None:
+                updates["local_transport"] = parsed_local
+                private.extracted_fields.append("local_transport")
+        if constraints.pace is None:
+            parsed_pace = _parse_pace_answer(text)
+            if parsed_pace is not None:
+                updates["pace"] = parsed_pace
+                private.extracted_fields.append("pace")
+        if not constraints.interests:
+            interest_match = _INTERESTS_RE.search(text)
+            if interest_match is not None:
+                parsed_interests = _parse_interests_answer(interest_match.group(1))
+                if parsed_interests:
+                    updates["interests"] = parsed_interests
+                    private.extracted_fields.append("interests")
 
         if self.model is not None:
             extracted = self._extract_constraints_with_model(text)
@@ -372,7 +626,10 @@ class PlannerAgent:
         prompt = (
             "从用户的中文或英文旅行请求中抽取结构化约束。只返回明确或高置信度信息，"
             "无法确定的字段留空，不要编造。字段包括 origin、destinations、date_range、"
-            "travelers、budget_range、interests、pace（relaxed/balanced/packed）。\n"
+            "travelers、trip_days、budget_range、intercity_transport"
+            "（train/flight/car/bus/flexible）、local_transport"
+            "（public_transit/walking/cycling/driving/flexible）、interests、"
+            "pace（relaxed/balanced/packed）。\n"
             f"用户请求: {text}"
         )
         extracted, _ = invoke_structured_output(
@@ -425,11 +682,33 @@ class PlannerAgent:
         ):
             missing["travelers"] = extracted.travelers
         if (
+            constraints.trip_days is None
+            and "trip_days" not in deterministic_updates
+            and extracted.trip_days is not None
+            and (
+                constraints.date_range is None
+                or constraints.date_range.days == extracted.trip_days
+            )
+        ):
+            missing["trip_days"] = extracted.trip_days
+        if (
             constraints.budget_range is None
             and "budget_range" not in deterministic_updates
             and extracted.budget_range is not None
         ):
             missing["budget_range"] = extracted.budget_range
+        if (
+            constraints.intercity_transport is None
+            and "intercity_transport" not in deterministic_updates
+            and extracted.intercity_transport is not None
+        ):
+            missing["intercity_transport"] = extracted.intercity_transport
+        if (
+            constraints.local_transport is None
+            and "local_transport" not in deterministic_updates
+            and extracted.local_transport is not None
+        ):
+            missing["local_transport"] = extracted.local_transport
         if (
             not constraints.interests
             and "interests" not in deterministic_updates
@@ -442,18 +721,20 @@ class PlannerAgent:
                 missing["interests"] = list(dict.fromkeys(interests))
         if (
             "pace" not in deterministic_updates
-            and constraints.pace is Pace.BALANCED
+            and constraints.pace is None
             and extracted.pace is not None
-            and extracted.pace is not Pace.BALANCED
         ):
             missing["pace"] = extracted.pace
         return missing
 
     def clarify(self, request: TravelRequest) -> AgentResult:
-        """Return a structured clarification request when key constraints are missing."""
+        """Return a structured clarification request when constraints are missing."""
 
         request = self.enrich_request(request)
         constraints = request.constraints
+        answered_fields = {
+            answer.field for answer in request.clarification_answers
+        }
         questions: list[ClarificationQuestion] = []
         if not constraints.origin:
             questions.append(
@@ -485,6 +766,79 @@ class PlannerAgent:
                     question_id="q-travelers",
                     field="travelers",
                     prompt="请告诉我出行人数（例如：2）",
+                )
+            )
+        if (
+            constraints.budget_range is None
+            and "budget_range" not in answered_fields
+        ):
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-budget_range",
+                    field="budget_range",
+                    prompt="请告诉我整体预算范围（例如：5000，或回复“跳过”使用默认预算）",
+                    options=["5000", "跳过"],
+                )
+            )
+        if (
+            constraints.intercity_transport is None
+            and "intercity_transport" not in answered_fields
+        ):
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-intercity_transport",
+                    field="intercity_transport",
+                    prompt="城际交通偏好？（火车/飞机/汽车/大巴/都可以）",
+                    options=["train", "flight", "car", "bus", "flexible"],
+                )
+            )
+        if (
+            constraints.local_transport is None
+            and "local_transport" not in answered_fields
+        ):
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-local_transport",
+                    field="local_transport",
+                    prompt="市内交通偏好？（公共交通/步行/骑行/自驾/都可以）",
+                    options=[
+                        "public_transit",
+                        "walking",
+                        "cycling",
+                        "driving",
+                        "flexible",
+                    ],
+                )
+            )
+        if (
+            constraints.trip_days is None
+            and constraints.date_range is None
+            and "trip_days" not in answered_fields
+        ):
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-trip_days",
+                    field="trip_days",
+                    prompt="计划出行几天？（例如：3天，或回复“跳过”使用默认天数）",
+                    options=["3天", "跳过"],
+                )
+            )
+        if constraints.pace is None and "pace" not in answered_fields:
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-pace",
+                    field="pace",
+                    prompt="游玩节奏偏好？（轻松/适中/紧凑，或回复“跳过”使用默认节奏）",
+                    options=["relaxed", "balanced", "packed", "跳过"],
+                )
+            )
+        if not constraints.interests and "interests" not in answered_fields:
+            questions.append(
+                ClarificationQuestion(
+                    question_id="q-interests",
+                    field="interests",
+                    prompt="兴趣偏好？（例如：美食、博物馆、自然风光，或回复“跳过”）",
+                    options=["美食", "博物馆", "自然风光", "跳过"],
                 )
             )
         if questions:
@@ -554,11 +908,11 @@ class PlannerAgent:
 
         constraints_updates: dict[str, Any] = {}
         answers: list[ClarificationAnswer] = list(request.clarification_answers)
+        default_assumptions: list[str] = list(request.default_assumptions)
+        skipped_fields: set[str] = set()
         constraints = request.constraints
 
         for field_name, raw_value in field_answers.items():
-            if raw_value is None:
-                continue
             question = by_field.get(field_name) or by_id.get(field_name)
             resolved_field = question.field if question is not None else field_name
             question_id = (
@@ -566,6 +920,33 @@ class PlannerAgent:
                 if question is not None
                 else f"q-{resolved_field}"
             )
+            if (
+                resolved_field in _OPTIONAL_CLARIFICATION_FIELDS
+                and _is_skip_answer(raw_value)
+            ):
+                default_result = _default_optional_value(resolved_field, constraints)
+                if default_result is None:
+                    continue
+                default_value, assumption = default_result
+                constraints_updates[resolved_field] = default_value
+                skipped_fields.add(resolved_field)
+                if assumption and assumption not in default_assumptions:
+                    default_assumptions.append(assumption)
+                skip_text = (
+                    str(raw_value).strip()
+                    if isinstance(raw_value, str) and raw_value.strip()
+                    else "跳过"
+                )
+                answers.append(
+                    ClarificationAnswer(
+                        question_id=question_id,
+                        field=resolved_field,
+                        answer=skip_text,
+                    )
+                )
+                continue
+            if raw_value is None:
+                continue
             normalized: Any
             if resolved_field == "origin":
                 normalized = str(raw_value).strip()
@@ -583,16 +964,29 @@ class PlannerAgent:
                 normalized = _parse_travelers_answer(raw_value)
                 if normalized is None:
                     continue
+            elif resolved_field == "trip_days":
+                normalized = _parse_trip_days_answer(raw_value)
+                if normalized is None:
+                    continue
             elif resolved_field == "budget_range":
                 normalized = _parse_budget_answer(raw_value)
                 if normalized is None:
                     continue
+            elif resolved_field == "intercity_transport":
+                normalized = _parse_intercity_answer(raw_value)
+                if normalized is None:
+                    continue
+            elif resolved_field == "local_transport":
+                normalized = _parse_local_transport_answer(raw_value)
+                if normalized is None:
+                    continue
             elif resolved_field == "interests":
-                normalized = _parse_destinations_answer(raw_value)
+                normalized = _parse_interests_answer(raw_value)
+                if not normalized:
+                    continue
             elif resolved_field == "pace":
-                try:
-                    normalized = Pace(str(raw_value).strip().lower())
-                except ValueError:
+                normalized = _parse_pace_answer(raw_value)
+                if normalized is None:
                     continue
             else:
                 normalized = str(raw_value).strip()
@@ -619,17 +1013,43 @@ class PlannerAgent:
                 )
             )
 
-        if not constraints_updates and len(answers) == len(request.clarification_answers):
+        if "trip_days" in skipped_fields:
+            date_range_update = constraints_updates.get(
+                "date_range",
+                constraints.date_range,
+            )
+            if isinstance(date_range_update, DateRange):
+                constraints_updates["trip_days"] = date_range_update.days
+                days_assumption = f"未明确出行天数，默认按 {date_range_update.days} 天规划。"
+                default_assumptions = [
+                    assumption
+                    for assumption in default_assumptions
+                    if not assumption.startswith("未明确出行天数")
+                ]
+                if days_assumption not in default_assumptions:
+                    default_assumptions.append(days_assumption)
+
+        if (
+            not constraints_updates
+            and len(answers) == len(request.clarification_answers)
+            and len(default_assumptions) == len(request.default_assumptions)
+        ):
             return request
         merged_constraints = {**constraints.model_dump(), **constraints_updates}
         try:
             new_constraints = Constraints.model_validate(merged_constraints)
         except Exception:
-            return request.model_copy(update={"clarification_answers": answers})
+            return request.model_copy(
+                update={
+                    "clarification_answers": answers,
+                    "default_assumptions": default_assumptions,
+                }
+            )
         return request.model_copy(
             update={
                 "constraints": new_constraints,
                 "clarification_answers": answers,
+                "default_assumptions": default_assumptions,
             }
         )
 
@@ -676,6 +1096,10 @@ class PlannerAgent:
             origin=constraints.origin or "",
             travelers=constraints.travelers or 1,
             budget_range=constraints.budget_range,
+            intercity_transport=constraints.intercity_transport
+            or IntercityTransportPreference.FLEXIBLE,
+            local_transport=constraints.local_transport
+            or LocalTransportPreference.FLEXIBLE,
             interests=list(constraints.interests),
             required_capabilities=capabilities,
             tool_budget=max(16, len(constraints.destinations) * 6 + 6),
@@ -926,7 +1350,7 @@ class PlannerAgent:
         itinerary = repair_schedule(
             itinerary,
             evidence=evidence,
-            pace=constraints.pace,
+            pace=constraints.pace or Pace.BALANCED,
         )
         if notes:
             itinerary = itinerary.model_copy(update={"risks": [*itinerary.risks, *notes]})

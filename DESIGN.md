@@ -1,0 +1,701 @@
+# 旅游 Agent 设计文档
+
+## 1. 目标
+
+构建一个可复核的旅行规划 Agent，核心流程：
+
+```text
+需求澄清 → 并行查数 → 生成行程 → 独立校验 → 用户审批 → 保存交付包
+```
+
+第一版采用 **3 个 Agent + 确定性服务**，优先保证执行效率、流程简单和结果可复核，不追求 Agent 数量。
+
+## 2. 基本原则
+
+1. **主 Agent 统一编排**：负责需求澄清、查询计划、行程生成和修复。
+2. **检索 Agent 统一查数**：负责并行调用 12306、高德、飞猪/Trip.com、Tavily。
+3. **校验 Agent 独立审查**：负责语义一致性、证据完整性和问题定位，不直接修改行程。
+4. **确定性代码负责最终门槛**：预算、排程约束、时间冲突、状态和链接校验必须通过代码检查。
+5. **所有事实带证据**：来源、抓取时间、状态、查询参数和跳转链接。
+6. **不虚构实时信息**：查不到就标记“待确认”或“估算”。
+7. **用户审批后写入**：校验通过后展示结构化写参数，用户批准后才能保存行程交付包。
+8. **业务查询只读，不自动交易**：不自动订票、下单或支付；正式交付包写入必须经过权限校验、审批、幂等和审计。
+
+## 3. 总体架构
+
+```text
+用户 / API
+   │
+   ▼
+Planner Agent
+   ├── 需求澄清
+   ├── 生成查询计划
+   ├── 调用 Research Agent
+   ├── 生成预算与排程
+   └── 根据校验结果修复
+   │
+   ▼
+Research Agent
+   ├── 12306 城际交通
+   ├── 高德 POI / 路径 / 天气
+   ├── 飞猪或 Trip.com 酒店 / 门票
+   └── Tavily 攻略兜底
+   │
+   ▼
+证据与候选集
+   │
+   ▼
+Planner Agent: 生成行程与预算
+   │
+   ▼
+Validator Agent: 独立语义审查
+   │
+   ▼
+确定性服务
+   ├── 预算计算复核
+   ├── 排程约束检查
+   ├── 时间冲突检查
+   ├── 来源与状态检查
+   └── 链接检查
+   │
+   ▼
+用户审批
+   ├── 批准 save-itinerary
+   ├── 驳回并填写意见
+   └── 取消
+   │
+   ▼
+save-itinerary 写工具
+   ├── 权限校验
+   ├── 幂等去重
+   └── 结构化审计
+   │
+   ▼
+行程卡片与旅行交付包
+```
+
+### 3.1 为什么保留 3 个 Agent
+
+- 景点、交通、酒店、门票的差异主要由工具适配器处理，不需要每个品类一个 Agent。
+- 预算和排程需要确定性计算，拆成多个 Agent 只会增加延迟和不一致。
+- 校验需要独立视角，因此单独设置 Validator Agent，避免 Planner 自验自批。
+- Validator Agent 只做语义审查和问题定位，最终通过条件仍由确定性校验器决定。
+- 主 Agent 已经承担 Supervisor 职责，不再增加独立 Supervisor。
+
+### 3.2 多 Agent 与图编排的关系
+
+多 Agent 仍然采用 LangGraph 图编排，分为两层：
+
+1. **主图负责流程编排**
+   - 控制需求澄清、并行查数、行程生成、校验、用户审批和输出。
+   - 通过条件边控制修复循环和审批分支。
+   - 通过 `interrupt` 实现用户澄清和用户审批。
+   - 通过 Checkpointer 保存暂停、恢复和版本状态。
+
+2. **Agent 作为子图或节点执行**
+   - `Planner Agent`：主控制子图，负责任务分解、行程生成和修复决策。
+   - `Research Agent`：工具子图，内部并行调用数据源。
+   - `Validator Agent`：校验子图，执行语义审查并调用确定性校验服务。
+
+Agent 之间不进行无限制的自由 Handoff，而是通过主图节点、结构化状态和条件边协作。这样既保留多 Agent 的独立上下文，又保证整体流程简单、可控、可恢复。
+
+### 3.3 图编排设计图
+
+```mermaid
+flowchart TB
+    USER["用户 / API"] --> START([START])
+
+    subgraph PARENT["LangGraph 主图：流程编排"]
+        direction TB
+
+        START --> CLARIFY["Planner Agent<br/>需求澄清"]
+        CLARIFY --> NEED{"需求完整?"}
+        NEED -- "否" --> ASK["用户澄清 interrupt"]
+        ASK --> CLARIFY
+        NEED -- "是" --> PLAN["Planner Agent<br/>生成 ResearchTask"]
+
+        PLAN --> RESEARCH["Research Agent<br/>并行查数"]
+        RESEARCH --> GATEWAY["工具网关<br/>限流 / 缓存 / 超时 / 规范化"]
+        GATEWAY --> TOOLS["12306 / 高德 / 飞猪 / Trip.com / Tavily"]
+        TOOLS --> EVIDENCE["共享 State<br/>evidence / candidates"]
+
+        EVIDENCE --> SCHEDULE["Planner Agent<br/>预算与排程"]
+        SCHEDULE --> REVIEW["Validator Agent<br/>独立语义审查"]
+        REVIEW --> VALIDATE["确定性 Validator<br/>时间 / 预算 / 状态 / 链接"]
+        VALIDATE --> PASS{"校验通过?"}
+
+        PASS -- "否" --> REPAIR["Planner Agent<br/>定向修复"]
+        REPAIR --> RECHECK["Research Agent<br/>补查缺失项"]
+        RECHECK --> SCHEDULE
+
+        PASS -- "是" --> CONFIRM["用户审批 interrupt<br/>结构化写参数"]
+        CONFIRM -- "批准" --> SAVE["save-itinerary<br/>权限 / 幂等 / 审计"]
+        CONFIRM -- "驳回并反馈" --> REPAIR
+        CONFIRM -- "取消" --> END([END])
+        SAVE --> RENDER["输出行程卡片与交付包"]
+        RENDER --> END
+    end
+
+    CHECKPOINT[("持久化 Checkpointer<br/>SQLite / 跨进程恢复")] -. "保存与恢复" .-> PARENT
+    PRIVATE["Agent Private State<br/>消息历史 / 中间草稿 / 工具轨迹"] -. "隔离上下文" .-> PARENT
+    AUDIT[("结构化审计日志<br/>JSONL")] -. "拦截 / 执行 / 重试 / 裁剪" .-> SAVE
+```
+
+图例：
+
+- 实线箭头：主流程与条件分支。
+- 虚线箭头：状态持久化与上下文隔离。
+- `Planner Agent`、`Research Agent`、`Validator Agent`：主图中的 Agent 子图节点。
+- `interrupt` 节点：用户澄清和用户审批。
+- 确定性 `Validator`：最终硬约束门槛，不由 LLM 单独决定。
+
+## 4. Agent 职责
+
+### 4.1 Planner Agent
+
+职责：
+
+- 提取目的地、日期、出发地、人数、预算、节奏和偏好。
+- 信息不足时通过 `interrupt` 向用户批量提问。
+- 将需求转换为结构化查询计划。
+- 调用 Research Agent 获取证据和候选。
+- 选择景点、交通、酒店和门票候选。
+- 调用确定性预算与排程服务生成行程。
+- 根据校验结果进行最多一轮修复。
+- 在校验通过后提交 `save-itinerary` 审批，并将驳回意见写入状态后定向修复。
+- 输出用户可理解的行程说明。
+
+限制：
+
+- 不直接调用供应商工具。
+- 不能修改原始证据。
+- 不能自行宣布校验通过。
+- 不能编造价格、余票、车次或营业时间。
+
+### 4.2 Research Agent
+
+职责：
+
+- 接收结构化 `ResearchTask`。
+- 并行执行互不依赖的工具调用。
+- 对结果做基础规范化、去重和状态标记。
+- 返回 `ResearchResult`，包含候选、证据、警告和失败项。
+
+工具范围：
+
+| 品类 | 工具 |
+|---|---|
+| 城际交通 | 12306-train-mcp 托管端点 |
+| 市内交通 | 高德路径规划 |
+| 景点 / POI | 高德 POI + Tavily |
+| 天气 | 高德天气 |
+| 酒店 / 门票 | 飞猪 AI，失败时切换 Trip.com |
+| 攻略 | Tavily |
+
+限制：
+
+- 只执行查询计划内的工具调用。
+- 受全局工具次数、超时和配额限制。
+- 不进行最终排程和预算决策。
+- 查询失败时返回明确状态，不使用模型补造数据。
+
+### 4.3 Validator Agent
+
+职责：
+
+- 独立检查行程是否满足用户约束。
+- 检查证据是否支撑行程中的关键事实。
+- 发现时间、地理、天气、预算和状态表述上的语义问题。
+- 定位问题来源，并给出定向修复建议。
+- 调用确定性校验服务，形成最终校验报告。
+
+限制：
+
+- 不直接修改行程、预算或证据。
+- 不能把语义审查通过当作最终通过。
+- 不能编造缺失证据来消除问题。
+- 不直接调用供应商工具；需要补查时返回建议，由 Planner 决定是否派发 Research Agent。
+
+输出：
+
+```text
+ValidationReport
+├── status                 pass / needs_repair / blocked
+├── hard_errors[]
+├── warnings[]
+├── evidence_gaps[]
+├── suggested_actions[]
+└── reviewed_at
+```
+
+## 5. LangGraph 流程
+
+```mermaid
+flowchart TD
+    A[START] --> P[Planner Agent: 需求澄清]
+    P --> Q{需求是否完整?}
+    Q -- 否 --> U[向用户提问 interrupt]
+    U --> P
+    Q -- 是 --> R[Research Agent: 并行查数]
+    R --> E[证据合并与候选集]
+    E --> S[Planner Agent: 预算与排程]
+    S --> VA[Validator Agent: 独立语义审查]
+    VA --> V[确定性校验器]
+    V -->|通过| C[用户审批 interrupt]
+    C -->|批准| W[save-itinerary 写工具]
+    W --> O[输出行程卡片与交付包]
+    C -->|驳回并反馈| F[Planner Agent: 定向修复]
+    C -->|取消| X[结束]
+    V -->|失败且未修复| F
+    F --> R2[Research Agent: 只补查缺失项]
+    R2 --> S
+    V -->|达到修复上限| D[输出草稿与阻塞项]
+    O --> Z[END]
+    D --> Z[END]
+    X --> Z[END]
+```
+
+第一版只允许一次自动修复；用户审批最多两轮，避免无限调整。超过轮次后保留行程预览和用户意见，不执行写工具。
+
+## 6. 状态模型
+
+为满足检查点与恢复要求，父图状态收敛为 8 个顶层字段。追加型字段必须显式声明 Reducer。
+
+| 字段 | 内容 | 更新方式 | Reducer / 合并规则 |
+|---|---|---|---|
+| `request` | 原始输入、约束、澄清答案、默认假设 | 覆盖 | `replace` |
+| `research_task` | 当前查询计划、工具预算、时效要求 | 覆盖 | `replace` |
+| `evidence` | 证据列表 | 追加并去重 | `merge_by_evidence_id` |
+| `candidates` | 景点、交通、酒店、门票候选 | 追加并去重 | `merge_by_provider_external_id` |
+| `itinerary` | 行程、预算、`revision` | 覆盖 | `replace` |
+| `validation` | Validator 报告、确定性问题清单 | 覆盖报告、合并问题 | `merge_by_issue_code_and_item_id` |
+| `approval` | 审批状态、结构化写参数、驳回意见、轮次 | 覆盖 | `replace` |
+| `runtime` | 当前状态、修复次数、节点轨迹、指标 | 覆盖状态、追加轨迹 | `merge_runtime` |
+
+关键规则：
+
+- `evidence` 和 `candidates` 不保存供应商全文，只保存规范化字段、URL、标题和原始响应哈希。
+- `approval.feedback` 必须写入状态，驳回后回到 Planner 修复，不能从头开始。
+- `runtime.next_node`、`runtime.last_step`、`runtime.progress` 必须进入检查点快照。
+- Agent 私有消息历史和中间草稿放在各自 Subgraph 私有状态中，不直接进入父图共享状态。
+
+## 7. Agent 通信协议
+
+### 7.1 ResearchTask
+
+```text
+ResearchTask
+├── destinations[]
+├── date_range
+├── origin
+├── travelers
+├── budget_range
+├── interests[]
+├── required_capabilities[]
+├── tool_budget
+└── freshness_requirements
+```
+
+### 7.2 ResearchResult
+
+```text
+ResearchResult
+├── status                 success / partial / failed
+├── candidates[]
+├── evidence[]
+├── warnings[]
+├── failed_capabilities[]
+└── fetched_at
+```
+
+证据统一包含：
+
+```text
+Evidence
+├── evidence_id
+├── provider
+├── capability
+├── query
+├── fetched_at
+├── ttl
+├── status                 live / cached / estimated / unavailable / conflicting
+├── data
+├── source_url
+├── action_url
+├── link_type
+└── raw_hash
+```
+
+## 8. 数据源与降级
+
+| 品类 | 首选 | 降级 |
+|---|---|---|
+| 城际交通 | 12306 MCP：`https://mcp.pianam.cn/train-mcp/mcp` | 新鲜缓存、官方查询链接、标记待确认 |
+| 市内交通 | 高德路径规划 | 直线距离估算并标记 |
+| 天气 | 高德天气 | 新鲜缓存；无数据则不输出天气结论 |
+| 景点 / POI | 高德 POI | Tavily 补充，标记来源 |
+| 酒店 / 门票 | 飞猪 AI | Trip.com 联盟链接 |
+| 攻略 | Tavily | 仅使用结构化数据，标记攻略缺失 |
+
+注意：12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控。
+
+## 9. 独立校验与确定性门槛
+
+`Validator Agent` 负责独立语义审查，输出 `ValidationReport`。最终输出必须同时满足：
+
+1. `Validator Agent` 没有未处理的 `hard_errors`。
+2. 确定性校验器通过所有硬约束检查。
+3. 软警告被保留并展示在交付包中。
+4. 用户已批准当前 `revision` 的 `save-itinerary` 结构化参数。
+5. 写工具执行成功并通过幂等与审计检查。
+
+以下内容不由 LLM 最终决定：
+
+- 预算加减和人数分摊。
+- 日期、时区和时间重叠。
+- 营业时间、最后入场时间。
+- 交通耗时与换乘缓冲。
+- 证据是否存在、是否过期。
+- 信息状态是否与证据一致。
+- 链接协议和域名白名单。
+- 是否出现未获供应商支持的“已确认”或“已预订”。
+
+校验失败时只做定向修复：
+
+- 缺交通证据 → 只补查交通。
+- 时间冲突 → 调整顺序或替换候选。
+- 预算超支 → 替换酒店、交通或付费项目。
+- 无法修复 → 输出草稿和阻塞项。
+
+## 10. 用户审批
+
+校验通过后进入 `awaiting_approval`，向用户展示行程预览和**结构化写参数**。第一版的副作用动作是 `save-itinerary`，即保存行程交付包。
+
+审批参数示例：
+
+```json
+{
+  "trip_id": "trip-2026-001",
+  "revision": 3,
+  "output_dir": "output/trip-2026-001",
+  "formats": ["md", "json"],
+  "content_hash": "sha256:...",
+  "overwrite_policy": "reject_if_exists"
+}
+```
+
+用户可以选择：
+
+1. **批准**：授予 `itinerary:write` scope，执行 `save-itinerary`。
+2. **驳回并填写意见**：将意见写入 `approval.feedback`，退回 Planner 定向修复，重新校验后再次审批。
+3. **取消**：结束本次规划，不执行写工具。
+
+规则：
+
+- 审批对象是具体写参数，不是模型生成的自然语言摘要。
+- 驳回必须改变后续行为：修改行程或写参数，不能从头开始整条流程。
+- 每次调整生成新的 `revision`，保留历史版本和修改原因。
+- 用户批准代表同意保存文件，不代表已订票、已预订或已支付。
+- 第一版最多进行两轮审批，避免无限调整。
+
+## 11. 输出交付包
+
+只有用户批准当前 `revision` 的 `save-itinerary` 参数后，才执行写工具并生成正式交付包；未批准时只展示行程预览。写工具必须做权限校验、幂等去重和结构化审计。
+
+```text
+trip-package/
+├── itinerary.md
+├── trip.json
+├── evidence.json
+├── budget.md
+├── booking-checklist.md
+└── manifest.json
+```
+
+行程卡片必须包含：
+
+- 每日时间线；
+- 交通、景点、酒店、门票；
+- 每项信息状态；
+- 来源和跳转链接；
+- 预算汇总；
+- 假设、风险与待确认项；
+- 待预订清单。
+
+状态分两层：
+
+- 信息状态：`live_verified`、`cached_fresh`、`estimated`、`user_provided`、`stale`、`unavailable`、`conflicting`。
+- 预订状态：`not_booked`、`requires_external_booking`、`unavailable`。
+
+禁止把“查询到可售”展示为“已确认”或“已预订”。
+
+## 12. 项目结构
+
+```text
+travel-agent/
+├── pyproject.toml
+├── .env.example
+├── README.md
+├── DESIGN.md
+├── src/travel_agent/
+│   ├── agents/
+│   │   ├── planner.py
+│   │   ├── research.py
+│   │   ├── validator.py
+│   │   └── protocols.py
+│   ├── graph/
+│   │   ├── state.py
+│   │   └── builder.py
+│   ├── tools/
+│   │   ├── base.py
+│   │   ├── gateway.py
+│   │   ├── train12306.py
+│   │   ├── amap.py
+│   │   ├── fliggy.py
+│   │   ├── trip.py
+│   │   ├── tavily.py
+│   │   └── write_itinerary.py
+│   ├── services/
+│   │   ├── evidence.py
+│   │   ├── budget.py
+│   │   ├── scheduler.py
+│   │   ├── validator.py
+│   │   ├── checkpoint.py
+│   │   ├── idempotency.py
+│   │   ├── audit.py
+│   │   ├── metrics.py
+│   │   └── cache.py
+│   ├── rendering/
+│   ├── evaluation/
+│   └── api/
+├── docs/
+│   ├── tech-report.md
+│   ├── eval-results.md
+│   ├── demo-script.md
+│   └── division.md
+└── tests/
+```
+
+## 13. 第一版实施顺序
+
+1. 搭建 Python 项目、配置、日志和测试骨架。
+2. 定义 8 个顶层状态字段、Reducer、证据、候选、行程、预算、校验报告和审批 Schema。
+3. 实现 Fake Tools，先打通 Planner → Research → Validator → 用户审批流程。
+4. 接入 12306 和高德 MCP，补齐真实读工具。
+5. 接入飞猪、Trip.com 和 Tavily。
+6. 实现确定性预算、排程和校验服务，并接入 Validator Agent。
+7. 实现 SQLite 持久化 Checkpointer，验证跨进程暂停与恢复。
+8. 实现 `save-itinerary` 写工具、权限校验、幂等键和 JSONL 审计日志。
+9. 实现用户审批、驳回修复、行程卡片与交付包导出。
+10. 增加模型/工具指标、成本统计、失败注入和审批恢复测试。
+11. 建立 12 题评估集，完成基线 vs 改进实验和四幕演示脚本。
+
+## 14. 非目标
+
+第一版不做：
+
+- 多 Agent 自由讨论。
+- 每个数据源独立 Agent。
+- 自动订票或支付。
+- 复杂多目标优化求解器。
+- 跨用户社交或协作规划。
+- 无限制的自动修复循环。
+
+后续只有在实际指标证明必要时，才考虑拆出独立交通 Agent；校验 Agent 第一版即保留。
+
+## 15. 工具规格
+
+实现时每个工具必须在工具注册表中提供完整参数 JSON Schema。下表为第一版设计规格摘要。
+
+| 工具名 | 参数 JSON Schema 要点 | 副作用等级 | 超时 | 结果截断上限 |
+|---|---|---|---|---|
+| `search-trains` | `origin: string`、`destination: string`、`date: string`、`seat_type?: string` | 只读 | 8s | 50 条车次 |
+| `search-route` | `origin: object`、`destination: object`、`mode: bus/walk/bike/driving` | 只读 | 5s | 10 条路径 |
+| `search-weather` | `city: string`、`start_date: string`、`days: integer` | 只读 | 5s | 7 天 |
+| `search-pois` | `city: string`、`keyword: string`、`radius?: integer` | 只读 | 5s | 20 个 POI |
+| `search-hotels` | `city: string`、`check_in: string`、`check_out: string`、`guests: integer` | 只读 | 8s | 20 家酒店 |
+| `search-tickets` | `poi_id: string`、`date: string`、`quantity: integer` | 只读 | 8s | 20 个票种 |
+| `search-web` | `query: string`、`max_results: integer` | 只读 | 10s | 5 条结果 |
+| `save-itinerary` | `trip_id: string`、`revision: integer`、`output_dir: string`、`formats: string[]`、`content_hash: string`、`overwrite_policy: string` | 写入 | 10s | 6 个文件 |
+
+`save-itinerary` 参数 Schema 示例：
+
+```json
+{
+  "type": "object",
+  "required": ["trip_id", "revision", "output_dir", "formats", "content_hash", "overwrite_policy"],
+  "properties": {
+    "trip_id": { "type": "string" },
+    "revision": { "type": "integer", "minimum": 1 },
+    "output_dir": { "type": "string" },
+    "formats": { "type": "array", "items": { "type": "string" }, "maxItems": 6 },
+    "content_hash": { "type": "string" },
+    "overwrite_policy": { "enum": ["reject_if_exists", "replace_same_revision"] }
+  },
+  "additionalProperties": false
+}
+```
+
+工具网关统一处理超时、重试、限流、缓存、截断和错误分类。外部服务不可用时返回明确错误，不静默返回默认值。
+
+## 16. 持久化与跨进程恢复
+
+- 使用 SQLite 持久化 Checkpointer，数据库文件默认位于 `data/checkpoints.sqlite`。
+- 每个超步结束后写入快照，至少包含：
+  - `progress`；
+  - `next_node`；
+  - `full_state`；
+  - `last_step`；
+  - `revision`；
+  - `timestamp`。
+- 线程通过 `thread_id` 定位检查点，服务重启后使用同一 `thread_id` 恢复。
+- 副作用动作集中在 `save-itinerary` 工具节点，节点本身保持幂等。
+- 幂等结果表与检查点数据库同事务写入，恢复重跑时重复工具调用返回首次结果。
+
+跨进程演示流程：
+
+1. 进程 A 运行到用户审批点并暂停。
+2. 关闭进程 A。
+3. 进程 B 使用相同 `thread_id` 启动，加载 SQLite 检查点。
+4. 从 `next_node` 继续，不从头执行。
+5. 展示恢复后重复工具调用次数为 0。
+
+## 17. 安全边界、幂等与审计
+
+第一版实现以下四项安全能力：
+
+| 能力 | 设计 |
+|---|---|
+| 权限 | 会话默认只有 `travel:read`；用户批准写操作后才授予 `itinerary:write` |
+| 审批 | `save-itinerary` 进入 `pending_approval`，未批准不执行 |
+| 幂等 | 使用 `tool_name + canonical_json_params` 计算 SHA-256 去重键 |
+| 审计 | 每次拦截、审批、执行、重试、裁剪、失败写入一行 JSONL |
+
+幂等键示例：
+
+```text
+sha256("save-itinerary" + canonical_json(params))
+```
+
+审计日志字段：
+
+```json
+{
+  "event_id": "evt-...",
+  "timestamp": "2026-12-15T10:00:00+08:00",
+  "trip_id": "trip-2026-001",
+  "thread_id": "thread-...",
+  "node": "save_itinerary",
+  "tool": "save-itinerary",
+  "params_hash": "sha256:...",
+  "event": "execute",
+  "approval_id": "approval-...",
+  "result_status": "success",
+  "latency_ms": 12,
+  "error_layer": null
+}
+```
+
+## 18. 可观测性与成本
+
+每次模型调用和工具调用记录：
+
+- `call_id`、`call_type`、`name`；
+- 输入/输出 token；
+- 耗时；
+- 估算成本；
+- 是否命中缓存；
+- 重试次数；
+- 错误层；
+- 所属节点和 `trace_id`。
+
+单任务汇总指标：
+
+- LLM 调用次数；
+- 工具调用次数；
+- 总 token；
+- 总耗时；
+- 缓存命中率；
+- 估算成本；
+- 修复次数；
+- 审批轮次。
+
+评估报告必须给出平均值和中位数，并标注模型、提示词版本、工具版本和实验条件。
+
+## 19. 评估方案
+
+第一版建立 12 个固定任务：
+
+- 5 个正常任务；
+- 4 个需要回边的任务；
+- 3 个应该放弃、拒答或输出阻塞项的任务。
+
+每题记录：
+
+- 是否完成；
+- Agent 轮数；
+- 工具调用次数；
+- 耗时；
+- token；
+- 失败原因；
+- 错误层。
+
+错误层统一为：
+
+```text
+解析 / 路由 / 参数 / 语义 / 执行 / 结果
+```
+
+对照实验：
+
+1. **基线**：单 Agent 自行查数、排程和自验。
+2. **改进**：Planner + Research + Validator 三 Agent。
+3. 同一评估集、同一模型、同一工具集，只改变编排方式。
+4. 额外记录跨进程恢复场景中的重复工具调用次数，验证幂等效果。
+
+至少分析 3 个失败案例，例如：
+
+- 12306 302 导致执行层失败；
+- 用户日期参数不合法导致参数层失败；
+- 景点营业时间与排程冲突导致语义/结果层失败。
+
+## 20. 现场演示四幕
+
+1. **正常任务**：从输入到审批保存，展示编排图与实际轨迹对应。
+2. **失败任务**：注入工具错误或参数错误，展示错误捕获、分类和纠正。
+3. **跨进程恢复**：审批点暂停后关闭进程，重启服务从检查点继续，展示重复调用为 0。
+4. **人工驳回**：驳回 `save-itinerary` 并填写意见，展示状态写入、退回 Planner、重新校验和再次审批。
+
+## 21. 交付物清单
+
+- 可运行源码与启动脚本；
+- `.env.example`，不提交真实 API Key；
+- README：架构图、安装、快速开始、真实运行日志、FAQ；
+- `DESIGN.md`：需求、编排、状态、工具、审批、幂等、错误分层、评估方案；
+- 技术报告：选题与约束、选型取舍、关键实现、评估集、结果对比、错误分析、结论；
+- 评估集 JSON 与结果表；
+- 2 分钟演示视频，包含失败与恢复；
+- 10 分钟答辩 PPT；
+- 分工表；
+- 典型轨迹日志与审计日志样本。
+
+## 22. 作业要求对照
+
+| 任务书要求 | 当前设计覆盖 | 状态 |
+|---|---|---|
+| 至少 2 个 Agent，分工不重叠 | Planner / Research / Validator 职责明确 | 已覆盖 |
+| 图编排、回边、终止条件、失败兜底 | LangGraph 主图、修复回边、轮数与工具预算上限 | 已覆盖 |
+| 贯穿全流程的状态与 Reducer | 8 个顶层字段，追加字段有合并规则 | 已覆盖 |
+| 跨进程检查点恢复 | SQLite Checkpointer、快照字段、恢复流程 | 设计已覆盖，待实现验证 |
+| 副作用前人工审批 | `save-itinerary` 结构化参数审批 | 已覆盖 |
+| 驳回后改变行为 | 驳回意见写状态，退回 Planner 修复 | 已覆盖 |
+| 至少一个读工具和一个写工具 | 多个真实读工具 + `save-itinerary` 写工具 | 设计已覆盖，待实现 |
+| 工具规格 | 名称、参数 Schema、副作用、超时、截断上限 | 已覆盖 |
+| 安全至少两项 | 权限、审批、幂等、审计四项 | 设计已覆盖，待实现 |
+| 模型与工具成本指标 | token、耗时、调用次数、成本、缓存命中 | 已覆盖 |
+| 10+ 评估集与对照实验 | 12 题、三类任务、单 Agent vs 三 Agent | 已覆盖 |
+| 3 个失败案例与错误层 | 六层错误分类和典型案例 | 已覆盖 |
+| 四幕现场演示 | 正常、失败、跨进程恢复、人工驳回 | 已覆盖 |
+| 完整交付物 | 源码、README、设计、报告、视频、PPT、分工、评估 | 已覆盖 |
+
+结论：补充后的设计在**设计层面已覆盖任务书最低要求**。最终是否达标仍取决于真实实现，尤其是跨进程恢复、写工具审批/幂等/审计、评估数字和四幕演示。

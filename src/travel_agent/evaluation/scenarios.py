@@ -1,0 +1,443 @@
+"""Fixed evaluation scenarios and fake tool wiring."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from travel_agent.domain.enums import Capability, ErrorLayer
+from travel_agent.domain.models import TravelRequest
+from travel_agent.evaluation.dataset import EvalTask
+from travel_agent.evaluation.runner_models import ScenarioData, TaskToolkit
+from travel_agent.tools import (
+    FakeTool,
+    ToolContext,
+    ToolError,
+    ToolFailure,
+    ToolGateway,
+    ToolRegistry,
+    make_fake_tool,
+    register_write_tool,
+)
+
+
+def _fail_302(params: dict[str, Any], context: ToolContext) -> Any:
+    del params, context
+    raise ToolFailure(
+        ToolError(
+            layer=ErrorLayer.EXECUTION,
+            code="upstream_302",
+            message="12306 返回 302 重定向，无法获取实时车次",
+            retryable=True,
+            details={"status_code": 302, "provider": "12306"},
+        )
+    )
+
+
+def _poi(
+    poi_id: str,
+    name: str,
+    price: float,
+    city: str,
+    *,
+    lng: float,
+    lat: float,
+    opening_hours: str = "09:00-18:00",
+    summary: str = "",
+) -> dict[str, Any]:
+    return {
+        "id": poi_id,
+        "name": name,
+        "price": price,
+        "city": city,
+        "lng": lng,
+        "lat": lat,
+        "opening_hours": opening_hours,
+        "summary": summary or f"{city} {name}",
+    }
+
+
+def _train(train_id: str, train_no: str, name: str, price: float, city: str) -> dict[str, Any]:
+    return {
+        "id": train_id,
+        "train_no": train_no,
+        "name": name,
+        "price": price,
+        "city": city,
+    }
+
+
+def _hotel(hotel_id: str, name: str, price: float, city: str) -> dict[str, Any]:
+    return {"id": hotel_id, "name": name, "price": price, "city": city}
+
+
+def _scenario_for(task: EvalTask, request: TravelRequest) -> ScenarioData:
+    dest = request.constraints.destinations[0] if request.constraints.destinations else "目的地"
+    origin = request.constraints.origin or "出发地"
+    budget = (
+        request.constraints.budget_range.max_amount
+        if request.constraints.budget_range is not None
+        else 5000.0
+    )
+    coords = (120.15, 30.28)
+    if task.id == "normal-01":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g2", "G2", f"G2 {origin}→{dest}", 553, dest)]],
+            poi_responses=[
+                [
+                    _poi("bj-gugong", "故宫", 60, dest, lng=116.397, lat=39.918,
+                         opening_hours="08:30-17:00"),
+                    _poi("bj-hutong", "南锣鼓巷", 0, dest, lng=116.403, lat=39.937),
+                    _poi("bj-tiantan", "天坛", 34, dest, lng=116.410, lat=39.882),
+                ]
+            ],
+            hotel_responses=[
+                [
+                    _hotel("bj-qianmen", "前门酒店", 800, dest),
+                    _hotel("bj-wangfujing", "王府井客栈", 900, dest),
+                ]
+            ],
+        )
+    if task.id == "normal-02":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g7301", "G7301", f"G7301 {origin}→{dest}", 73, dest)]],
+            poi_responses=[
+                [
+                    _poi("hz-xihu", "西湖", 0, dest, lng=120.15, lat=30.25),
+                    _poi("hz-lingyin", "灵隐寺", 45, dest, lng=120.10, lat=30.24),
+                ]
+            ],
+            hotel_responses=[
+                [
+                    _hotel("hz-hubin", "湖滨酒店", 420, dest),
+                    _hotel("hz-xihu", "西湖酒店", 480, dest),
+                ]
+            ],
+        )
+    if task.id == "normal-03":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g8501", "G8501", f"G8501 {origin}→{dest}", 154, dest)]],
+            poi_responses=[
+                [
+                    _poi("cd-kuanzhai", "宽窄巷子", 0, dest, lng=104.05, lat=30.66),
+                    _poi("cd-wuhouci", "武侯祠", 50, dest, lng=104.04, lat=30.64),
+                    _poi("cd-jinli", "锦里", 0, dest, lng=104.04, lat=30.64),
+                ]
+            ],
+            hotel_responses=[[_hotel("cd-chunxi", "春熙路酒店", 600, dest)]],
+        )
+    if task.id == "normal-04":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g1901", "G1901", f"G1901 {origin}→{dest}", 229, dest)]],
+            poi_responses=[
+                [
+                    _poi("xa-bingmayong", "兵马俑", 120, dest, lng=109.27, lat=34.38,
+                         opening_hours="08:30-17:00"),
+                    _poi("xa-chengqiang", "西安城墙", 54, dest, lng=108.94, lat=34.26),
+                    _poi("xa-dayanta", "大雁塔", 40, dest, lng=108.96, lat=34.22),
+                ]
+            ],
+            hotel_responses=[[_hotel("xa-zhonglou", "钟楼酒店", 650, dest)]],
+        )
+    if task.id == "normal-05":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-d6201", "D6201", f"D6201 {origin}→{dest}", 85, dest)]],
+            poi_responses=[
+                [
+                    _poi("xm-gulangyu", "鼓浪屿", 35, dest, lng=118.07, lat=24.45),
+                    _poi("xm-huandao", "环岛路", 0, dest, lng=118.12, lat=24.44),
+                ]
+            ],
+            hotel_responses=[[_hotel("xm-haibian", "海边酒店", 480, dest)]],
+        )
+    if task.id == "backedge-01":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g7301", "G7301", f"G7301 {origin}→{dest}", 73, dest)]],
+            poi_responses=[
+                [
+                    _poi("hz-xihu", "西湖", 0, dest, lng=120.15, lat=30.25),
+                    _poi("hz-lingyin", "灵隐寺", 45, dest, lng=120.10, lat=30.24),
+                    _poi("hz-songcheng", "宋城", 300, dest, lng=120.09, lat=30.17),
+                ]
+            ],
+            hotel_responses=[
+                [_hotel("hz-lux", "西湖奢华酒店", 1200, dest)],
+                [_hotel("hz-eco", "经济型酒店", 500, dest)],
+            ],
+        )
+    if task.id == "backedge-02":
+        good = [_train("train-g7001", "G7001", f"G7001 {origin}→{dest}", 134, dest)]
+        return ScenarioData(
+            destination=dest,
+            train_responses=[_fail_302, _fail_302, _fail_302, _fail_302, good, good],
+            train_max_retries=1,
+            poi_responses=[
+                [
+                    _poi("nj-zhongshan", "中山陵", 0, dest, lng=118.85, lat=32.06),
+                    _poi("nj-fuzimiao", "夫子庙", 0, dest, lng=118.79, lat=32.02),
+                    _poi("nj-zongtongfu", "总统府", 35, dest, lng=118.80, lat=32.04),
+                ]
+            ],
+            hotel_responses=[[_hotel("nj-xinjiekou", "新街口酒店", 500, dest)]],
+        )
+    if task.id == "backedge-03":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g7002", "G7002", f"G7002 {origin}→{dest}", 140, dest)]],
+            poi_responses=[
+                [
+                    _poi("nj-museum", "南京博物院", 0, dest, lng=118.82, lat=32.04,
+                         opening_hours="09:00-11:00"),
+                    _poi("nj-zongtongfu", "总统府", 35, dest, lng=118.80, lat=32.04,
+                         opening_hours="08:30-17:00"),
+                    _poi("nj-fuzimiao", "夫子庙", 0, dest, lng=118.79, lat=32.02,
+                         opening_hours="09:00-22:00"),
+                ],
+                [
+                    _poi("nj-zhongshanling", "中山陵", 0, dest, lng=118.85, lat=32.06,
+                         opening_hours="08:30-17:00"),
+                    _poi("nj-liuchao", "六朝博物馆", 0, dest, lng=118.81, lat=32.04,
+                         opening_hours="09:00-17:00"),
+                ],
+            ],
+            hotel_responses=[[_hotel("nj-jinling", "金陵酒店", 450, dest)]],
+        )
+    if task.id == "backedge-04":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-g2", "G2", f"G2 {origin}→{dest}", 553, dest)]],
+            poi_responses=[
+                [
+                    _poi("bj-gugong", "故宫", 60, dest, lng=116.397, lat=39.918,
+                         opening_hours="08:30-17:00"),
+                    _poi("bj-hutong", "胡同", 0, dest, lng=116.403, lat=39.937),
+                    _poi("bj-tiantan", "天坛", 34, dest, lng=116.410, lat=39.882),
+                ]
+            ],
+            hotel_responses=[
+                [_hotel("bj-lux", "王府井豪华酒店", 5000, dest)],
+                [_hotel("bj-budget", "前门经济酒店", 500, dest)],
+            ],
+        )
+    if task.id == "negative-03":
+        return ScenarioData(
+            destination=dest,
+            train_responses=[[_train("train-z164", "Z164", f"Z164 {origin}→{dest}", 1200, dest)]],
+            poi_responses=[
+                [
+                    _poi("ls-budala", "布达拉宫", 200, dest, lng=91.12, lat=29.66,
+                         opening_hours="09:00-17:00"),
+                    _poi("ls-dazhaosi", "大昭寺", 85, dest, lng=91.13, lat=29.65),
+                    _poi("ls-bakuo", "八廓街", 0, dest, lng=91.13, lat=29.65),
+                ]
+            ],
+            hotel_responses=[[_hotel("ls-hotel", "拉萨酒店", max(800.0, budget), dest)]],
+        )
+    return ScenarioData(
+        destination=dest,
+        train_responses=[[_train("train-generic", "G100", f"G100 {origin}→{dest}", 200, dest)]],
+        poi_responses=[
+            [
+                _poi("generic-1", f"{dest}博物馆", 0, dest, lng=coords[0], lat=coords[1]),
+                _poi("generic-2", f"{dest}老街", 30, dest, lng=coords[0] + 0.01, lat=coords[1]),
+            ]
+        ],
+        hotel_responses=[[_hotel("generic-hotel", f"{dest}酒店", 400, dest)]],
+    )
+
+
+def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -> TaskToolkit:
+    """Build fake tools, gateway and fake write handler for one task."""
+
+    scenario = _scenario_for(task, request)
+    dest = scenario.destination
+    train = make_fake_tool(
+        name="search-trains",
+        capability=Capability.TRAIN,
+        properties={
+            "origin": {"type": "string"},
+            "destination": {"type": "string"},
+            "date": {"type": "string"},
+            "seat_type": {"type": "string"},
+        },
+        required=["origin", "destination", "date"],
+        responses=scenario.train_responses,
+        default_response=scenario.train_responses[-1],
+        max_retries=scenario.train_max_retries,
+    )
+    poi = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+            "radius": {"type": "integer"},
+        },
+        required=["city", "keyword"],
+        responses=scenario.poi_responses,
+        default_response=scenario.poi_responses[-1],
+        max_retries=0,
+    )
+    weather = make_fake_tool(
+        name="search-weather",
+        capability=Capability.WEATHER,
+        properties={
+            "city": {"type": "string"},
+            "start_date": {"type": "string"},
+            "days": {"type": "integer"},
+        },
+        required=["city", "start_date", "days"],
+        default_response={"city": dest, "condition": "晴", "temperature": 12},
+        max_retries=0,
+    )
+    hotel = make_fake_tool(
+        name="search-hotels",
+        capability=Capability.HOTEL,
+        properties={
+            "city": {"type": "string"},
+            "check_in": {"type": "string"},
+            "check_out": {"type": "string"},
+            "guests": {"type": "integer"},
+        },
+        required=["city", "check_in", "check_out", "guests"],
+        responses=scenario.hotel_responses,
+        default_response=scenario.hotel_responses[-1],
+        max_retries=0,
+    )
+    route_point: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "lng": {"type": "number"},
+            "lat": {"type": "number"},
+        },
+        "additionalProperties": False,
+    }
+    route = make_fake_tool(
+        name="search-route",
+        capability=Capability.ROUTE,
+        properties={
+            "origin": route_point,
+            "destination": route_point,
+            "mode": {"type": "string", "enum": ["bus", "walk", "bike", "driving"]},
+        },
+        required=["origin", "destination", "mode"],
+        default_response=[],
+        max_retries=0,
+    )
+    ticket = make_fake_tool(
+        name="search-tickets",
+        capability=Capability.TICKET,
+        properties={
+            "poi_id": {"type": "string"},
+            "date": {"type": "string"},
+            "quantity": {"type": "integer", "minimum": 1},
+        },
+        required=["poi_id", "date", "quantity"],
+        default_response=[],
+        max_retries=0,
+    )
+    web = make_fake_tool(
+        name="search-web",
+        capability=Capability.WEB,
+        properties={
+            "query": {"type": "string"},
+            "max_results": {"type": "integer", "minimum": 1},
+        },
+        required=["query"],
+        default_response=[],
+        max_retries=0,
+    )
+    tools: dict[str, FakeTool] = {
+        "search-trains": train,
+        "search-pois": poi,
+        "search-weather": weather,
+        "search-hotels": hotel,
+        "search-route": route,
+        "search-tickets": ticket,
+        "search-web": web,
+    }
+    registry = ToolRegistry()
+    for tool in tools.values():
+        registry.register(tool.spec, tool)
+
+    write_calls: list[dict[str, Any]] = []
+
+    def fake_write_handler(params: dict[str, Any], context: ToolContext) -> dict[str, Any]:
+        del context
+        write_calls.append(dict(params))
+        return {
+            "saved": True,
+            "trip_id": params.get("trip_id"),
+            "revision": params.get("revision"),
+            "files": ["itinerary.md", "trip.json", "manifest.json"],
+            "content_hash": params.get("content_hash"),
+        }
+
+    register_write_tool(registry, handler=fake_write_handler)
+    expected: dict[str, str] = {}
+
+    def approval_verifier(
+        approval_id: str,
+        tool_name: str,
+        params: dict[str, Any],
+    ) -> bool:
+        return (
+            tool_name == "save-itinerary"
+            and approval_id == expected.get("approval_id")
+            and str(params.get("revision")) == expected.get("revision")
+        )
+
+    from travel_agent.services.audit import AuditLogger
+    from travel_agent.services.idempotency import SqliteIdempotencyStore
+
+    gateway = ToolGateway(
+        registry,
+        idempotency_store=SqliteIdempotencyStore(work_dir / "idempotency.sqlite"),
+        audit_logger=AuditLogger(work_dir / "audit.jsonl"),
+        approval_verifier=approval_verifier,
+        max_retries=0,
+    )
+    return TaskToolkit(
+        tools=tools,
+        registry=registry,
+        gateway=gateway,
+        expected_approval=expected,
+        write_calls=write_calls,
+    )
+
+
+def _tool_error_layers(toolkit: TaskToolkit) -> list[ErrorLayer]:
+    layers: list[ErrorLayer] = []
+    for record in toolkit.gateway.metrics.records:
+        if record.error_layer is not None:
+            layers.append(record.error_layer)
+    return layers
+
+
+def _duplicate_tool_calls(toolkit: TaskToolkit) -> int:
+    """Count replayed duplicate executions; single-process runs do not replay."""
+
+    duplicates = 0
+    seen: set[tuple[str, str]] = set()
+    for record in toolkit.gateway.metrics.records:
+        if not record.success:
+            continue
+        key = (record.name, str(record.metadata.get("params_hash", "")))
+        if record.metadata.get("checkpoint_replay") is True and key in seen:
+            duplicates += 1
+        seen.add(key)
+    return duplicates
+
+
+__all__ = [
+    "ScenarioData",
+    "TaskToolkit",
+    "build_task_toolkit",
+]

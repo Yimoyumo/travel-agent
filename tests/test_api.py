@@ -19,7 +19,10 @@ from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.tools import ToolContext, ToolRegistry
 from travel_agent.tools.write_itinerary import register_write_tool
 
-COMPLETE_INPUT = "2026-12-20 至 2026-12-24 从上海去杭州玩5天，2个人，预算5000"
+COMPLETE_INPUT = (
+    "2026-12-20 至 2026-12-24 从上海去杭州玩5天，2个人，预算5000，"
+    "高铁往返，市内公交，节奏轻松，喜欢美食和博物馆"
+)
 
 
 def _make_settings(tmp_path: Path) -> Settings:
@@ -94,6 +97,12 @@ def test_clarification_interrupt_and_resume(tmp_path: Path) -> None:
         "origin",
         "date_range",
         "travelers",
+        "budget_range",
+        "intercity_transport",
+        "local_transport",
+        "trip_days",
+        "pace",
+        "interests",
     }
 
     resumed = client.post(
@@ -103,6 +112,12 @@ def test_clarification_interrupt_and_resume(tmp_path: Path) -> None:
                 "origin": "上海",
                 "date_range": "2026-12-20 至 2026-12-24",
                 "travelers": "2",
+                "budget_range": "跳过",
+                "intercity_transport": "都可以",
+                "local_transport": "都可以",
+                "trip_days": "跳过",
+                "pace": "跳过",
+                "interests": "跳过",
             }
         },
     )

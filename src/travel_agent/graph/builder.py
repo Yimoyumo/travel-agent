@@ -329,6 +329,9 @@ class TravelGraphBuilder:
         return ParentState(request=updated, runtime=runtime)
 
     def _after_clarify(self, state: ParentState) -> str:
+        runtime = state.get("runtime")
+        if runtime is not None and runtime.next_node == "ask_clarification":
+            return "ask_clarification"
         request = state.get("request")
         if request is not None and request.constraints.is_complete:
             if state.get("research_task") is not None:

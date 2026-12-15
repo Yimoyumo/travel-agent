@@ -9,6 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from travel_agent.domain.enums import (
     ApprovalDecision,
     ApprovalStatus,
+    IntercityTransportPreference,
+    LocalTransportPreference,
     Pace,
     WorkflowStatus,
 )
@@ -39,7 +41,10 @@ class CreateTripRequest(BaseModel):
     destinations: list[str] | None = None
     date_range: DateRange | None = None
     travelers: int | None = Field(default=None, ge=1)
+    trip_days: int | None = Field(default=None, ge=1)
     budget_range: BudgetRange | None = None
+    intercity_transport: IntercityTransportPreference | None = None
+    local_transport: LocalTransportPreference | None = None
     interests: list[str] | None = None
     pace: Pace | None = None
     preferences: list[str] | None = None
@@ -70,7 +75,10 @@ class CreateTripRequest(BaseModel):
             "destinations",
             "date_range",
             "travelers",
+            "trip_days",
             "budget_range",
+            "intercity_transport",
+            "local_transport",
             "interests",
             "pace",
             "preferences",

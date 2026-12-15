@@ -272,7 +272,7 @@ def test_planner_falls_back_to_regex_when_model_raises() -> None:
     assert constraints.travelers == 2
     assert constraints.budget_range == BudgetRange(min_amount=5000, max_amount=5000)
     assert constraints.interests == []
-    assert constraints.pace is Pace.BALANCED
+    assert constraints.pace is None
     records = metrics.records
     assert len(records) == 1
     assert records[0].success is False
@@ -332,7 +332,7 @@ def test_planner_without_model_keeps_deterministic_behavior() -> None:
     assert constraints.travelers == 2
     assert constraints.budget_range == BudgetRange(min_amount=5000, max_amount=5000)
     assert constraints.interests == []
-    assert constraints.pace is Pace.BALANCED
+    assert constraints.pace is None
 
 
 def test_validator_model_review_records_metrics() -> None:

@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from graph_support import make_fake_tools
 
 from travel_agent.api.app import create_app
+from travel_agent.api.schemas import ResumeRequest
 from travel_agent.api.service import TravelService
 from travel_agent.config import Settings
-from travel_agent.domain.enums import ApprovalStatus
+from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
 from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.tools import ToolContext, ToolRegistry
 from travel_agent.tools.write_itinerary import register_write_tool
@@ -345,6 +348,76 @@ def test_replan_endpoint_from_awaiting_approval_and_completed(tmp_path: Path) ->
     assert body["status"] == "awaiting_approval"
     assert body["revision"] == 2
     assert body["interrupts"][0]["type"] == "approval"
+
+
+def test_resume_rolls_back_approval_when_graph_invoke_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT}).json()
+    trip_id = created["trip_id"]
+    approval_id = created["interrupts"][0]["approval_id"]
+
+    def failing_invoke(*args: Any, **kwargs: Any) -> Any:
+        del args, kwargs
+        raise RuntimeError("simulated graph failure")
+
+    monkeypatch.setattr(service.graph, "invoke", failing_invoke)
+    with pytest.raises(RuntimeError, match="simulated graph failure"):
+        service.resume_trip(
+            trip_id,
+            ResumeRequest(decision=ApprovalDecision.APPROVE, approval_id=approval_id),
+        )
+
+    record = service.approval_store.get(approval_id)
+    assert record is not None
+    assert record.status is ApprovalStatus.PENDING
+    assert record.response is None
+    assert client.get(f"/trips/{trip_id}").json()["status"] == "awaiting_approval"
+
+    # Restoring the graph allows the same pending approval to be approved again.
+    original_invoke = type(service.graph).invoke
+    monkeypatch.setattr(service.graph, "invoke", original_invoke.__get__(service.graph))
+    retried = client.post(
+        f"/trips/{trip_id}/resume",
+        json={"decision": "approve", "approval_id": approval_id},
+    )
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "completed"
+    final_record = service.approval_store.get(approval_id)
+    assert final_record is not None
+    assert final_record.status is ApprovalStatus.APPROVED
+    assert final_record.response is not None
+
+
+def test_lifespan_calls_service_close_on_shutdown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _, service = _make_client(tmp_path)
+    calls: list[bool] = []
+    original_close = service.close
+
+    def tracking_close() -> None:
+        calls.append(True)
+        original_close()
+
+    monkeypatch.setattr(service, "close", tracking_close)
+    app = create_app(service=service)
+    with TestClient(app) as scoped_client:
+        assert scoped_client.get("/health").status_code == 200
+    assert calls == [True]
+
+
+def test_service_close_closes_owned_idempotency_store(tmp_path: Path) -> None:
+    _, service = _make_client(tmp_path)
+    store = service._owned_idempotency_store
+    assert store is not None
+    service.close()
+    assert service._owned_idempotency_store is None
+    with pytest.raises(sqlite3.ProgrammingError):
+        store.get("missing")
 
 
 def test_unknown_trip_returns_404(tmp_path: Path) -> None:

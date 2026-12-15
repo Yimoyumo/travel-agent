@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -52,7 +54,19 @@ def create_app(
             graph_builder=graph_builder,
         )
 
-    app = FastAPI(title=resolved_settings.app_name, version="0.1.0")
+    @asynccontextmanager
+    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+        del application
+        try:
+            yield
+        finally:
+            service.close()
+
+    app = FastAPI(
+        title=resolved_settings.app_name,
+        version="0.1.0",
+        lifespan=lifespan,
+    )
     app.state.service = service
     app.state.settings = resolved_settings
 

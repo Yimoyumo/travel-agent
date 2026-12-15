@@ -148,6 +148,7 @@ class TravelService:
             )
         )
         self._owns_gateway = gateway is None
+        self._owned_idempotency_store: SqliteIdempotencyStore | None = None
         self.tool_availability: dict[str, dict[str, Any]] = {}
         self.mcp_adapter: MCPToolAdapter | None = None
         if gateway is not None:
@@ -158,15 +159,16 @@ class TravelService:
                 registry if registry is not None else self._build_default_registry(mcp_client)
             )
             self.registry = resolved_registry
-            resolved_idempotency: IdempotencyStore = (
-                idempotency_store
-                if idempotency_store is not None
-                else SqliteIdempotencyStore(
+            resolved_idempotency: IdempotencyStore
+            if idempotency_store is not None:
+                resolved_idempotency = idempotency_store
+            else:
+                resolved_idempotency = SqliteIdempotencyStore(
                     idempotency_db_path
                     if idempotency_db_path is not None
                     else self.settings.idempotency_db_path
                 )
-            )
+                self._owned_idempotency_store = resolved_idempotency
             resolved_audit = (
                 audit_logger
                 if audit_logger is not None
@@ -473,23 +475,35 @@ class TravelService:
             if not pending:
                 raise InvalidResumeError("行程当前没有等待恢复的中断")
             current = pending[0]
+            approval_id: str | None = None
             if current.type == "clarification":
                 payload = request.clarification_payload()
                 if payload is None:
                     raise InvalidResumeError("澄清中断需要提供 answers 或 payload")
                 resume_value: Any = payload
             elif current.type == "approval":
-                resume_value = self._prepare_approval_resume(trip_id, thread_id, current, request)
+                resume_value, approval_id = self._prepare_approval_resume(
+                    trip_id, thread_id, current, request
+                )
             else:
                 resume_value = (
                     request.payload
                     if request.payload is not None
                     else request.model_dump(mode="json", exclude_none=True)
                 )
-            result = self.graph.invoke(
-                Command(resume=resume_value),
-                make_thread_config(thread_id),
-            )
+            try:
+                result = self.graph.invoke(
+                    Command(resume=resume_value),
+                    make_thread_config(thread_id),
+                )
+            except Exception:
+                if approval_id is not None:
+                    self.approval_store.update(
+                        approval_id,
+                        status=ApprovalStatus.PENDING,
+                        response=None,
+                    )
+                raise
             return self._build_view(trip_id, thread_id, result=result)
 
     def replan_trip(self, trip_id: str, request: ReplanRequest) -> TripView:
@@ -618,6 +632,10 @@ class TravelService:
 
         if self._owns_graph_builder and self.graph_builder is not None:
             self.graph_builder.close()
+            self.graph_builder = None
+        if self._owned_idempotency_store is not None:
+            self._owned_idempotency_store.close()
+            self._owned_idempotency_store = None
         if self._owns_approval_store:
             self.approval_store.close()
 
@@ -663,7 +681,7 @@ class TravelService:
         thread_id: str,
         interrupt: InterruptView,
         request: ResumeRequest,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], str]:
         approval_id = interrupt.approval_id
         if approval_id is None:
             raise InvalidResumeError("审批中断缺少 approval_id")
@@ -716,7 +734,7 @@ class TravelService:
             "feedback": request.feedback,
             "granted_scopes": granted_scopes,
         }
-        return payload
+        return payload, approval_id
 
     def _build_view(
         self,

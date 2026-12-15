@@ -124,9 +124,9 @@ def build_connections(settings: Settings | None = None) -> dict[str, Connection]
     tavily = _streamable_http_connection(tavily_url, headers=tavily_headers)
 
     fliggy_env: dict[str, str] = {}
-    fliggy_key = cfg.fliggy_api_key.strip()
+    fliggy_key = cfg.flyai_api_key.strip() or cfg.fliggy_api_key.strip()
     if fliggy_key:
-        fliggy_env["FLIGGY_API_KEY"] = fliggy_key
+        fliggy_env["FLYAI_API_KEY"] = fliggy_key
     fliggy = _stdio_connection(
         command=cfg.fliggy_mcp_command,
         args=cfg.fliggy_mcp_args,

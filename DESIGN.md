@@ -159,8 +159,8 @@ flowchart TB
 - 信息不足时通过 `interrupt` 向用户批量提问。
 - 将需求转换为结构化查询计划。
 - 调用 Research Agent 获取证据和候选。
-- 选择景点、交通、酒店和门票候选。
-- 调用确定性预算与排程服务生成行程。
+- 选择景点、餐饮、交通、酒店和门票候选；多日行程分别选择去程与返程车次，并使用证据中的真实发到站时刻。
+- 调用确定性预算与排程服务生成行程；交通/门票/餐饮按人数计费，住宿按晚数计费。
 - 根据校验结果进行最多一轮修复。
 - 在校验通过后提交 `save-itinerary` 审批，并将驳回意见写入状态后定向修复。
 - 输出用户可理解的行程说明。
@@ -178,7 +178,8 @@ flowchart TB
 
 - 接收结构化 `ResearchTask`。
 - 并行执行互不依赖的工具调用。
-- 对结果做基础规范化、去重和状态标记。
+- 对结果做基础规范化、去重和状态标记；按兴趣分别查询 POI，并保留查询关键词用于景点/餐饮分类。
+- 多日行程查询去程与返程铁路；返程优先选择 14:00 后发车车次，避免与当天活动冲突。
 - 返回 `ResearchResult`，包含候选、证据、警告和失败项。
 
 工具范围：
@@ -189,7 +190,7 @@ flowchart TB
 | 市内交通 | 高德官方 MCP：路径规划工具 |
 | 景点 / POI | 高德官方 MCP：POI 工具 + Tavily MCP |
 | 天气 | 高德官方 MCP：天气工具 |
-| 酒店 / 门票 | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp` |
+| 酒店 / 门票 | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp==1.0.2` |
 | 攻略 | Tavily 官方远程 MCP |
 
 限制：
@@ -345,17 +346,18 @@ Evidence
 | 市内交通 | 高德官方 MCP | Streamable HTTP：`https://mcp.amap.com/mcp?key=...` | 直线距离估算并标记 |
 | 天气 | 高德官方 MCP | 同上，调用天气工具 | 新鲜缓存；无数据则不输出天气结论 |
 | 景点 / POI | 高德官方 MCP | 同上，调用 POI 工具 | Tavily MCP 补充，标记来源 |
-| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：`npx -y https://github.com/ptbsare/flyai-mcp-server` | `china-travel-mcp`（Trip.com） |
+| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：`npx -y https://github.com/ptbsare/flyai-mcp-server` | `china-travel-mcp==1.0.2`（Trip.com） |
 | 攻略 | Tavily 官方 MCP | Streamable HTTP：`https://mcp.tavily.com/mcp/` | 仅使用结构化数据，标记攻略缺失 |
 
 实现约束：
 
 - 使用 `langchain-mcp-adapters` 的 `MultiServerMCPClient` 统一连接 HTTP 与 stdio MCP。
-- 启动时发现 MCP 工具和输入 Schema，按能力映射到项目规范工具名。
+- 创建行程前预发现 MCP 工具和输入 Schema；并发首次发现通过锁共享一次冷启动，按能力映射到项目规范工具名。
+- 飞猪正式 Key 使用 `FLYAI_API_KEY`（兼容旧名 `FLIGGY_API_KEY`），由 MCP wrapper 转交给 `flyai-cli`。
 - 不手写高德、飞猪、Trip.com、Tavily 的 HTTP 接口。
 - MCP 返回结果由项目 Normalizer 转为 `Evidence` 和 `Candidate`。
 - 第三方 MCP 包固定版本或锁定来源，避免运行时随意升级。
-- 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控。
+- 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控；真实网络超时设置为铁路/攻略 20 秒、高德 15 秒、酒店/门票 30 秒。
 - 当前城际实时工具仅覆盖 12306 铁路。若用户偏好为 `flight` / `car` / `bus`，Research Agent 保留 `ResearchTask.intercity_transport` 中的用户偏好，不静默忽略，仍按铁路查询，并在 `warnings` 中明确提示“当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认”；`train` 与 `flexible` 不产生该降级警告。
 
 ## 9. 独立校验与确定性门槛
@@ -376,7 +378,7 @@ Evidence
 - 交通耗时与换乘缓冲。
 - 证据是否存在、是否过期。
 - 信息状态是否与证据一致。
-- 链接协议和域名白名单。
+- 链接协议和域名白名单；所有来源链接必须为 HTTPS，预订/跳转链接还必须属于官方或合作旅行域名。
 - 是否出现未获供应商支持的“已确认”或“已预订”。
 
 校验失败时只做定向修复：

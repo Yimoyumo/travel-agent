@@ -273,3 +273,77 @@ def test_explicit_urls_are_preserved_for_web_results() -> None:
     candidate = result.candidates[0]
     assert candidate.category is CandidateType.OTHER
     assert candidate.summary == "攻略正文"
+
+
+def test_normalize_real_12306_chinese_train_fields() -> None:
+    raw = {
+        "日期": "2026-12-20",
+        "车次": [
+            {
+                "车次": "G7331",
+                "出发站": "上海虹桥",
+                "到达站": "杭州东",
+                "出发时间": "06:13",
+                "到达时间": "07:07",
+                "余票": {"二等座": "无"},
+            },
+            {
+                "车次": "G7331",
+                "出发站": "上海南",
+                "到达站": "杭州东",
+                "出发时间": "07:45",
+                "到达时间": "08:49",
+                "余票": {"二等座": "15"},
+            },
+        ],
+    }
+    result = normalize_mcp_result(
+        raw,
+        provider="12306",
+        capability=Capability.TRAIN,
+        query="上海->杭州 2026-12-20",
+        fetched_at=FETCHED_AT,
+    )
+
+    assert len(result.candidates) == 2
+    first, second = result.candidates
+    assert first.name == "G7331"
+    assert first.external_id == "G7331-上海虹桥-杭州东-06:13"
+    assert second.external_id == "G7331-上海南-杭州东-07:45"
+    assert first.data["from_station"] == "上海虹桥"
+    assert first.data["departure_time"] == "06:13"
+    assert first.price is None
+
+
+def test_normalize_real_fliggy_nested_hotel_list_and_masked_price() -> None:
+    raw = {
+        "data": {
+            "itemList": [
+                {
+                    "shId": "52227361",
+                    "name": "维也纳国际酒店·杭州火车东站店",
+                    "address": "东宁路553号A座",
+                    "price": "¥2xx",
+                    "detailUrl": "https://router.feizhu.com/hotel/52227361",
+                }
+            ]
+        },
+        "message": "success",
+    }
+    result = normalize_mcp_result(
+        raw,
+        provider="fliggy",
+        capability=Capability.HOTEL,
+        query="杭州 2026-12-20~2026-12-22 2guests",
+        fetched_at=FETCHED_AT,
+        city="杭州",
+    )
+
+    assert len(result.candidates) == 1
+    candidate = result.candidates[0]
+    assert candidate.external_id == "52227361"
+    assert candidate.name == "维也纳国际酒店·杭州火车东站店"
+    assert candidate.city == "杭州"
+    assert candidate.price is None
+    assert candidate.action_url == "https://router.feizhu.com/hotel/52227361"
+    assert candidate.link_type is LinkType.BOOKING

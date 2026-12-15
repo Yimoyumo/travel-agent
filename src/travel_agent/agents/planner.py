@@ -95,6 +95,7 @@ _CN_DIGITS: dict[str, int] = {
     "九": 9,
     "十": 10,
 }
+_FOOD_KEYWORDS: tuple[str, ...] = ("美食", "小吃", "餐厅", "火锅", "餐饮", "菜")
 _SKIP_MARKERS: tuple[str, ...] = (
     "跳过",
     "不确定",
@@ -194,6 +195,16 @@ class ExtractedConstraints(DomainModel):
             data.setdefault("budget_range", budget)
             return data
         return value
+
+
+def _candidate_clock(candidate: Candidate, key: str) -> time | None:
+    value = candidate.data.get(key)
+    if not isinstance(value, str):
+        return None
+    try:
+        return time.fromisoformat(value.strip()[:5])
+    except ValueError:
+        return None
 
 
 class PlannerPrivateState(DomainModel):
@@ -1152,9 +1163,28 @@ class PlannerAgent:
                 item.external_id,
             )
 
-        attractions = sorted(
-            (item for item in usable if item.category is CandidateType.ATTRACTION),
+        poi_candidates = [item for item in usable if item.category is CandidateType.ATTRACTION]
+        foods = sorted(
+            (
+                item
+                for item in poi_candidates
+                if str(item.data.get("keyword") or "") in _FOOD_KEYWORDS
+            ),
             key=_price_key,
+        )
+        preferred_keywords = {
+            keyword
+            for keyword in task.interests
+            if keyword not in _FOOD_KEYWORDS
+        }
+
+        def _attraction_key(item: Candidate) -> tuple[object, ...]:
+            keyword = str(item.data.get("keyword") or "")
+            return (0 if keyword in preferred_keywords else 1, *_price_key(item))
+
+        attractions = sorted(
+            (item for item in poi_candidates if item not in foods),
+            key=_attraction_key,
         )
         transports = sorted(
             (
@@ -1165,16 +1195,34 @@ class PlannerAgent:
             ),
             key=_price_key,
         )
+        outbound_transports = [
+            item for item in transports if item.data.get("direction") != "return"
+        ]
+        return_transports = sorted(
+            (item for item in transports if item.data.get("direction") == "return"),
+            key=lambda item: (
+                0
+                if (_candidate_clock(item, "departure_time") or time(0, 0)).hour >= 14
+                else 1,
+                *_price_key(item),
+            ),
+        )
         hotels = sorted(
             (item for item in usable if item.category is CandidateType.HOTEL),
             key=_price_key,
         )
 
         transport = self._select_candidate(
-            transports,
+            outbound_transports,
             previous_keys=previous_keys,
             feedback=feedback,
             keywords=("交通", "车次", "火车", "高铁", "换"),
+        )
+        return_transport = self._select_candidate(
+            return_transports,
+            previous_keys=previous_keys,
+            feedback=feedback,
+            keywords=("返程", "回程", "交通", "高铁", "换"),
         )
         hotel = self._select_candidate(
             hotels,
@@ -1196,14 +1244,16 @@ class PlannerAgent:
             city = destinations[min(index, len(destinations) - 1)] if destinations else None
             items: list[ItineraryItem] = []
             if day_number == 1 and transport is not None:
+                departure = _candidate_clock(transport, "departure_time") or time(7, 30)
+                arrival = _candidate_clock(transport, "arrival_time") or time(9, 30)
                 items.append(
                     self._item_from_candidate(
                         transport,
                         item_id=f"transport-{revision}-{transport.external_id}",
                         kind=ItineraryItemType.TRANSPORT,
                         title=transport.name,
-                        start_at=datetime.combine(day_date, time(7, 30), tzinfo=CHINA_TZ),
-                        end_at=datetime.combine(day_date, time(9, 30), tzinfo=CHINA_TZ),
+                        start_at=datetime.combine(day_date, departure, tzinfo=CHINA_TZ),
+                        end_at=datetime.combine(day_date, arrival, tzinfo=CHINA_TZ),
                         city=transport.city or city,
                     )
                 )
@@ -1250,6 +1300,21 @@ class PlannerAgent:
                     )
                 )
 
+            if foods:
+                food = foods[(index + shift) % len(foods)]
+                meal_start = datetime.combine(day_date, time(12, 30), tzinfo=CHINA_TZ)
+                items.append(
+                    self._item_from_candidate(
+                        food,
+                        item_id=f"meal-{revision}-{day_number}-{food.external_id}",
+                        kind=ItineraryItemType.MEAL,
+                        title=food.name,
+                        start_at=meal_start,
+                        end_at=meal_start + timedelta(hours=1),
+                        city=food.city or city,
+                    )
+                )
+
             if day_number == 1 and hotel is not None:
                 items.append(
                     self._item_from_candidate(
@@ -1260,6 +1325,21 @@ class PlannerAgent:
                         start_at=datetime.combine(day_date, time(15, 0), tzinfo=CHINA_TZ),
                         end_at=datetime.combine(day_date, time(15, 30), tzinfo=CHINA_TZ),
                         city=hotel.city or city,
+                    )
+                )
+
+            if day_number == len(day_dates) and return_transport is not None:
+                departure = _candidate_clock(return_transport, "departure_time") or time(16, 0)
+                arrival = _candidate_clock(return_transport, "arrival_time") or time(18, 0)
+                items.append(
+                    self._item_from_candidate(
+                        return_transport,
+                        item_id=f"return-transport-{revision}-{return_transport.external_id}",
+                        kind=ItineraryItemType.TRANSPORT,
+                        title=f"返程 {return_transport.name}",
+                        start_at=datetime.combine(day_date, departure, tzinfo=CHINA_TZ),
+                        end_at=datetime.combine(day_date, arrival, tzinfo=CHINA_TZ),
+                        city=return_transport.city or city,
                     )
                 )
 
@@ -1274,30 +1354,44 @@ class PlannerAgent:
                 )
             )
 
+        travelers = constraints.travelers or task.travelers or 1
         budget_lines: list[BudgetLine] = []
         category_for_kind = {
             ItineraryItemType.TRANSPORT: BudgetCategory.TRANSPORTATION,
             ItineraryItemType.HOTEL: BudgetCategory.ACCOMMODATION,
             ItineraryItemType.TICKET: BudgetCategory.TICKETS,
             ItineraryItemType.ATTRACTION: BudgetCategory.TICKETS,
+            ItineraryItemType.MEAL: BudgetCategory.FOOD,
         }
         for day in days:
             for item in day.items:
                 if item.cost <= 0:
                     continue
                 category = category_for_kind.get(item.kind, BudgetCategory.OTHER)
+                quantity = (
+                    max(1, date_range.nights)
+                    if item.kind is ItineraryItemType.HOTEL
+                    else travelers
+                    if item.kind
+                    in {
+                        ItineraryItemType.TRANSPORT,
+                        ItineraryItemType.ATTRACTION,
+                        ItineraryItemType.TICKET,
+                        ItineraryItemType.MEAL,
+                    }
+                    else 1
+                )
                 budget_lines.append(
                     BudgetLine(
                         category=category,
                         label=item.title,
                         amount=item.cost,
-                        quantity=1,
+                        quantity=quantity,
                         source_item_id=item.item_id,
                         information_status=item.information_status,
                     )
                 )
 
-        travelers = constraints.travelers or task.travelers or 1
         limit = (
             constraints.budget_range.max_amount
             if constraints.budget_range is not None

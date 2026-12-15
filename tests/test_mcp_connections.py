@@ -31,11 +31,11 @@ def test_build_connections_http_and_stdio_from_settings() -> None:
         amap_mcp_url="https://mcp.amap.com/mcp?foo=bar",
         tavily_api_key="tvly-secret",
         tavily_mcp_url="https://mcp.tavily.com/mcp/",
-        fliggy_api_key="fliggy-secret",
+        flyai_api_key="flyai-secret",
         fliggy_mcp_command="npx",
         fliggy_mcp_args="-y https://github.com/ptbsare/flyai-mcp-server",
         trip_mcp_command="uvx",
-        trip_mcp_args="china-travel-mcp",
+        trip_mcp_args="china-travel-mcp==1.0.2",
     )
 
     connections = build_connections(settings)
@@ -60,13 +60,19 @@ def test_build_connections_http_and_stdio_from_settings() -> None:
     assert fliggy["transport"] == "stdio"
     assert fliggy["command"] == "npx"
     assert fliggy["args"] == ["-y", "https://github.com/ptbsare/flyai-mcp-server"]
-    assert fliggy["env"] == {"FLIGGY_API_KEY": "fliggy-secret"}
+    assert fliggy["env"] == {"FLYAI_API_KEY": "flyai-secret"}
 
     trip = cast(dict[str, Any], connections[SERVER_TRIP])
     assert trip["transport"] == "stdio"
     assert trip["command"] == "uvx"
-    assert trip["args"] == ["china-travel-mcp"]
+    assert trip["args"] == ["china-travel-mcp==1.0.2"]
     assert "env" not in trip
+
+
+def test_trip_mcp_default_version_is_pinned() -> None:
+    settings = Settings(_env_file=None)  # type: ignore[call-arg]
+    trip = cast(dict[str, Any], build_connections(settings)[SERVER_TRIP])
+    assert trip["args"] == ["china-travel-mcp==1.0.2"]
 
 
 def test_empty_secrets_are_not_embedded_in_connections() -> None:
@@ -74,6 +80,7 @@ def test_empty_secrets_are_not_embedded_in_connections() -> None:
         amap_api_key="",
         amap_mcp_url="https://mcp.amap.com/mcp",
         tavily_api_key="",
+        flyai_api_key="",
         fliggy_api_key="",
     )
     connections = build_connections(settings)
@@ -87,6 +94,17 @@ def test_empty_secrets_are_not_embedded_in_connections() -> None:
 
     fliggy = cast(dict[str, Any], connections[SERVER_FLIGGY])
     assert "env" not in fliggy
+
+
+def test_flyai_key_is_preferred_and_legacy_fliggy_key_is_supported() -> None:
+    preferred = build_connections(
+        _settings(flyai_api_key="formal-key", fliggy_api_key="legacy-key")
+    )[SERVER_FLIGGY]
+    legacy = build_connections(_settings(flyai_api_key="", fliggy_api_key="legacy-key"))[
+        SERVER_FLIGGY
+    ]
+    assert cast(dict[str, Any], preferred)["env"] == {"FLYAI_API_KEY": "formal-key"}
+    assert cast(dict[str, Any], legacy)["env"] == {"FLYAI_API_KEY": "legacy-key"}
 
 
 def test_amap_key_replaces_existing_query_key() -> None:

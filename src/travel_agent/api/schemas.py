@@ -121,20 +121,20 @@ class ResumeRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_has_action(self) -> ResumeRequest:
-        if self.decision is None and self.response is not None:
-            raw_decision = self.response.get("decision", self.response.get("action"))
+        response = self.response
+        if self.decision is None and isinstance(response, dict):
+            raw_decision = response.get("decision", response.get("action"))
             if raw_decision is not None:
                 self.decision = self._coerce_decision(raw_decision)
             if self.feedback is None:
-                self.feedback = self.response.get("feedback") or self.response.get("comment")
+                self.feedback = response.get("feedback") or response.get("comment")
             if not self.granted_scopes:
-                scopes = self.response.get("granted_scopes", self.response.get("scopes"))
+                scopes = response.get("granted_scopes", response.get("scopes"))
                 if isinstance(scopes, list):
                     self.granted_scopes = [str(scope) for scope in scopes]
-            if self.approval_id is None and isinstance(
-                self.response.get("approval_id"), str
-            ):
-                self.approval_id = str(self.response["approval_id"])
+            approval_id = response.get("approval_id")
+            if self.approval_id is None and isinstance(approval_id, str):
+                self.approval_id = approval_id
         if (
             self.decision is None
             and self.answers is None

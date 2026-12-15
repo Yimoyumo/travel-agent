@@ -44,7 +44,7 @@ from travel_agent.domain.models import (
     new_id,
 )
 from travel_agent.domain.state import create_initial_state
-from travel_agent.graph.builder import TravelGraphBuilder, make_thread_config
+from travel_agent.graph.builder import TravelGraphBuilder, make_thread_config, run_coroutine_sync
 from travel_agent.services.approval_store import ApprovalRecord, ApprovalStore
 from travel_agent.services.audit import AuditLogger
 from travel_agent.services.idempotency import (
@@ -489,6 +489,8 @@ class TravelService:
         )
         self.approval_store.register_trip_thread(trip_id, thread_id)
         with self._lock:
+            if self.mcp_adapter is not None:
+                run_coroutine_sync(self.mcp_adapter.discover())
             result = self.graph.invoke(
                 create_initial_state(travel_request),
                 make_thread_config(thread_id),

@@ -55,6 +55,7 @@ DEFAULT_ALLOWED_LINK_DOMAINS: frozenset[str] = frozenset(
         "amap.com",
         "gaode.com",
         "fliggy.com",
+        "feizhu.com",
         "alitrip.com",
         "taobao.com",
         "trip.com",
@@ -199,7 +200,12 @@ def _used_candidates(
     ]
 
 
-def _link_problem(url: str, options: ValidationOptions) -> tuple[str, str] | None:
+def _link_problem(
+    url: str,
+    options: ValidationOptions,
+    *,
+    enforce_domain: bool = True,
+) -> tuple[str, str] | None:
     stripped = url.strip()
     if not stripped or any(character.isspace() for character in stripped):
         return ("invalid_link_protocol", f"链接格式非法: {url!r}")
@@ -218,6 +224,8 @@ def _link_problem(url: str, options: ValidationOptions) -> tuple[str, str] | Non
     if not hostname:
         return ("invalid_link_protocol", f"链接缺少域名: {url}")
     host = hostname.casefold().rstrip(".")
+    if not enforce_domain:
+        return None
     allowed_domains = [
         domain.strip().casefold().lstrip(".").rstrip(".")
         for domain in options.allowed_link_domains
@@ -234,11 +242,12 @@ def validate_link(
     options: ValidationOptions | None = None,
     item_id: str | None = None,
     evidence_ids: Sequence[str] = (),
+    enforce_domain: bool = True,
 ) -> ValidationIssue | None:
-    """Check one URL against protocol and domain whitelist rules."""
+    """Check a URL protocol and, when requested, its booking-domain whitelist."""
 
     opts = options or ValidationOptions()
-    problem = _link_problem(url, opts)
+    problem = _link_problem(url, opts, enforce_domain=enforce_domain)
     if problem is None:
         return None
     code, message = problem
@@ -681,30 +690,55 @@ def _check_links(
             issues.append(issue)
 
     for evidence_item in evidence:
-        for url in (evidence_item.source_url, evidence_item.action_url):
-            if url is not None:
-                issue = validate_link(
-                    url,
+        if evidence_item.source_url is not None:
+            _add(
+                validate_link(
+                    evidence_item.source_url,
+                    options=options,
+                    evidence_ids=[evidence_item.evidence_id],
+                    enforce_domain=False,
+                )
+            )
+        if evidence_item.action_url is not None:
+            _add(
+                validate_link(
+                    evidence_item.action_url,
                     options=options,
                     evidence_ids=[evidence_item.evidence_id],
                 )
-                _add(issue)
+            )
     for candidate in candidates:
         candidate_key = f"{candidate.provider}:{candidate.external_id}"
-        for url in (candidate.source_url, candidate.action_url):
-            if url is not None:
-                issue = validate_link(url, options=options, item_id=candidate_key)
-                _add(issue)
+        if candidate.source_url is not None:
+            _add(
+                validate_link(
+                    candidate.source_url,
+                    options=options,
+                    item_id=candidate_key,
+                    enforce_domain=False,
+                )
+            )
+        if candidate.action_url is not None:
+            _add(validate_link(candidate.action_url, options=options, item_id=candidate_key))
     for day in itinerary.days:
         for itinerary_item in day.items:
-            for url in (itinerary_item.source_url, itinerary_item.action_url):
-                if url is not None:
-                    issue = validate_link(
-                        url,
+            if itinerary_item.source_url is not None:
+                _add(
+                    validate_link(
+                        itinerary_item.source_url,
+                        options=options,
+                        item_id=itinerary_item.item_id,
+                        enforce_domain=False,
+                    )
+                )
+            if itinerary_item.action_url is not None:
+                _add(
+                    validate_link(
+                        itinerary_item.action_url,
                         options=options,
                         item_id=itinerary_item.item_id,
                     )
-                    _add(issue)
+                )
     return issues
 
 

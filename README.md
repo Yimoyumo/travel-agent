@@ -5,6 +5,7 @@
 ## 交付文档
 
 - [技术报告](./docs/tech-report.md)
+- [真实 Key 端到端测试报告](./docs/real-key-test.md)
 - [10 分钟答辩与四幕演示脚本](./docs/demo-script.md)
 - 评估结果：[三 Agent 改进版](./docs/eval-results.md) / [单 Agent 基线](./docs/eval-results-single.md)
 - [团队分工表](./docs/division.md)
@@ -30,8 +31,8 @@
 - 12306：托管 Streamable HTTP MCP
 - 高德：官方 Streamable HTTP MCP
 - Tavily：官方远程 MCP
-- 飞猪：FlyAI MCP Server（stdio，需要 Node.js/npx）
-- Trip.com：`china-travel-mcp`（stdio，需要 uvx）
+- 飞猪：FlyAI MCP Server（stdio，需要 Node.js/npx；正式 Key 使用 `FLYAI_API_KEY`）
+- Trip.com：`china-travel-mcp==1.0.2`（stdio，需要 uvx；固定版本避免上游启动回归）
 
 具体端点和环境变量见 `.env.example`。
 

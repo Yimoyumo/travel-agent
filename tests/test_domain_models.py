@@ -28,8 +28,6 @@ from travel_agent.domain import (
     Constraints,
     DateRange,
     ErrorLayer,
-    EvalResult,
-    EvalTaskCategory,
     Evidence,
     EvidenceGap,
     EvidenceStatus,
@@ -329,20 +327,6 @@ def test_research_protocol_and_agent_eval_models() -> None:
     )
     assert agent_result.errors[0].layer is ErrorLayer.EXECUTION
     assert agent_result.validation is not None
-
-    eval_result = EvalResult(
-        task_id="eval-01",
-        category=EvalTaskCategory.NORMAL,
-        completed=True,
-        agent_rounds=4,
-        tool_calls=9,
-        elapsed_ms=1200,
-        total_tokens=2048,
-        error_layer=ErrorLayer.RESULT,
-    )
-    assert eval_result.error_layer is ErrorLayer.RESULT
-    with pytest.raises(ValidationError):
-        EvalResult(task_id="eval-01", completed=True, tool_calls=-1)
 
 
 def test_merge_by_evidence_id_deduplicates_and_latest_wins() -> None:

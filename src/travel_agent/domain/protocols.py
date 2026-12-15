@@ -12,7 +12,6 @@ from travel_agent.domain.enums import (
     AgentStatus,
     Capability,
     ErrorLayer,
-    EvalTaskCategory,
     ResearchStatus,
 )
 from travel_agent.domain.models import (
@@ -96,31 +95,3 @@ class AgentResult(DomainModel):
     metrics: Metrics | None = None
     trace_id: str | None = None
     created_at: datetime = Field(default_factory=utc_now)
-
-
-class EvalTask(DomainModel):
-    """One fixed evaluation task definition."""
-
-    task_id: str = Field(min_length=1)
-    category: EvalTaskCategory
-    input_text: str = Field(min_length=1)
-    expectations: list[str] = Field(default_factory=list)
-    tags: list[str] = Field(default_factory=list)
-
-
-class EvalResult(DomainModel):
-    """Per-task evaluation record covering completion, cost and error layer."""
-
-    task_id: str = Field(min_length=1)
-    category: EvalTaskCategory = EvalTaskCategory.NORMAL
-    completed: bool
-    agent_rounds: int = Field(default=0, ge=0)
-    tool_calls: int = Field(default=0, ge=0)
-    elapsed_ms: int = Field(default=0, ge=0)
-    total_tokens: int = Field(default=0, ge=0)
-    failure_reason: str | None = None
-    error_layer: ErrorLayer | None = None
-    duplicate_tool_calls: int = Field(default=0, ge=0)
-    repair_count: int = Field(default=0, ge=0)
-    approval_rounds: int = Field(default=0, ge=0)
-    metadata: dict[str, Any] = Field(default_factory=dict)

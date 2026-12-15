@@ -183,11 +183,3 @@ class AgentStatus(StrEnum):
     FAILED = "failed"
     NEEDS_INPUT = "needs_input"
     BLOCKED = "blocked"
-
-
-class EvalTaskCategory(StrEnum):
-    """Task categories in the fixed 12-task evaluation set."""
-
-    NORMAL = "normal"
-    BACK_EDGE = "back_edge"
-    ABANDON = "abandon"

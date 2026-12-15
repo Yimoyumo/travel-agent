@@ -72,6 +72,8 @@ def _item(
     source_url: str | None = None,
     action_url: str | None = None,
     notes: list[str] | None = None,
+    provider: str | None = None,
+    external_id: str | None = None,
 ) -> ItineraryItem:
     return ItineraryItem(
         item_id=item_id,
@@ -80,6 +82,8 @@ def _item(
         start_at=datetime(2026, 12, 20, start_hour, 0, tzinfo=SH),
         end_at=datetime(2026, 12, 20, end_hour, 0, tzinfo=SH),
         city="杭州",
+        provider=provider,
+        external_id=external_id,
         evidence_ids=evidence_ids or [],
         information_status=status,
         link_type=LinkType.MAP if action_url else LinkType.NONE,
@@ -463,7 +467,7 @@ def test_source_conflict_and_weather_are_soft_warnings() -> None:
     assert [issue.code for issue in missing_weather.warnings] == ["weather_missing"]
 
 
-def test_candidate_evidence_references_are_checked() -> None:
+def test_used_candidate_evidence_references_are_checked() -> None:
     candidate = Candidate(
         provider="amap",
         external_id="poi-1",
@@ -473,8 +477,12 @@ def test_candidate_evidence_references_are_checked() -> None:
         evidence_ids=[],
         source_url="https://www.amap.com/poi/1",
     )
+    base_items = list(_itinerary().days[0].items)
+    base_items[0] = base_items[0].model_copy(
+        update={"provider": "amap", "external_id": "poi-1"}
+    )
     report = validate_itinerary(
-        _itinerary(),
+        _itinerary(base_items),
         evidence=_base_evidence(),
         candidates=[candidate],
         constraints=_constraints(),
@@ -482,6 +490,29 @@ def test_candidate_evidence_references_are_checked() -> None:
     )
     assert "missing_evidence" in {issue.code for issue in report.hard_errors}
     assert any(gap.item_id == "amap:poi-1" for gap in report.evidence_gaps)
+
+
+def test_unused_candidate_with_bad_evidence_does_not_block() -> None:
+    unused_candidate = Candidate(
+        provider="amap",
+        external_id="unused-poi",
+        category=CandidateType.ATTRACTION,
+        name="未使用的坏候选",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        evidence_ids=[],
+        source_url="https://www.amap.com/poi/unused",
+    )
+    report = validate_itinerary(
+        _itinerary(),
+        evidence=_base_evidence(),
+        candidates=[unused_candidate],
+        constraints=_constraints(),
+        now=NOW,
+    )
+
+    assert report.status is ValidationStatus.PASS
+    assert report.hard_errors == []
+    assert not any(gap.item_id == "amap:unused-poi" for gap in report.evidence_gaps)
 
 
 def test_date_range_mismatch_and_empty_itinerary() -> None:

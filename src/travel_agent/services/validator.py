@@ -180,6 +180,25 @@ def _status_matches_evidence(
     return True
 
 
+def _used_candidates(
+    itinerary: Itinerary,
+    candidates: Sequence[Candidate],
+) -> list[Candidate]:
+    """Return candidates actually referenced by an itinerary item."""
+
+    referenced_keys = {
+        (item.provider, item.external_id)
+        for day in itinerary.days
+        for item in day.items
+        if item.provider is not None and item.external_id is not None
+    }
+    return [
+        candidate
+        for candidate in candidates
+        if (candidate.provider, candidate.external_id) in referenced_keys
+    ]
+
+
 def _link_problem(url: str, options: ValidationOptions) -> tuple[str, str] | None:
     stripped = url.strip()
     if not stripped or any(character.isspace() for character in stripped):
@@ -761,6 +780,7 @@ def validate_itinerary(
     hard_errors: list[ValidationIssue] = []
     warnings: list[ValidationIssue] = []
     gaps: list[EvidenceGap] = []
+    active_candidates = _used_candidates(itinerary, candidates)
 
     if (
         effective_constraints is not None
@@ -804,7 +824,7 @@ def validate_itinerary(
     evidence_errors, evidence_warnings, evidence_gaps = _check_evidence_and_status(
         itinerary,
         evidence,
-        candidates,
+        active_candidates,
         now=resolved_now,
         options=opts,
     )
@@ -814,7 +834,7 @@ def validate_itinerary(
 
     hard_errors.extend(_check_booking_claims(itinerary))
     hard_errors.extend(
-        _check_links(itinerary, evidence, candidates, options=opts)
+        _check_links(itinerary, evidence, active_candidates, options=opts)
     )
     warnings.extend(
         _check_weather(

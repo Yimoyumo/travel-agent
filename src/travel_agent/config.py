@@ -9,6 +9,9 @@ class Settings(BaseSettings):
     data_dir: str = "./data"
     output_dir: str = "./output"
     checkpoint_db_path: str = "./data/checkpoints.sqlite"
+    approval_db_path: str = "./data/approvals.sqlite"
+    idempotency_db_path: str = "./data/idempotency.sqlite"
+    audit_log_path: str = "./data/audit.jsonl"
 
     llm_api_key: str = ""
     llm_base_url: str = "https://api.deepseek.com/v1"

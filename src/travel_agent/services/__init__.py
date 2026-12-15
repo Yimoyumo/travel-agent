@@ -1,5 +1,6 @@
 """Deterministic planning, tool security and observability services."""
 
+from travel_agent.services.approval_store import ApprovalRecord, ApprovalStore
 from travel_agent.services.audit import AuditEvent, AuditLogger
 from travel_agent.services.budget import (
     apply_budget,
@@ -68,6 +69,8 @@ __all__ = [
     "CHINA_TZ",
     "DEFAULT_ALLOWED_LINK_DOMAINS",
     "DEFAULT_SOURCE_PRIORITY",
+    "ApprovalRecord",
+    "ApprovalStore",
     "AuditEvent",
     "AuditLogger",
     "CacheEntry",

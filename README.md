@@ -2,6 +2,13 @@
 
 基于 LangGraph 的可复核旅行规划 Agent。设计文档见 [`DESIGN.md`](./DESIGN.md)。
 
+## 交付文档
+
+- [技术报告](./docs/tech-report.md)
+- [10 分钟答辩与四幕演示脚本](./docs/demo-script.md)
+- 评估结果：[三 Agent 改进版](./docs/eval-results.md) / [单 Agent 基线](./docs/eval-results-single.md)
+- [团队分工表](./docs/division.md)
+
 ## 当前状态
 
 项目已实现完整主链路：

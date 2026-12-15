@@ -15,6 +15,7 @@ from travel_agent.domain.enums import (
     Capability,
     EvidenceStatus,
     InformationStatus,
+    IntercityTransportPreference,
     LinkType,
     LocalTransportPreference,
     ResearchStatus,
@@ -85,6 +86,9 @@ _ENVELOPE_KEYS: frozenset[str] = frozenset(
     {"provider", "capability", "evidence", "candidates"}
 )
 _MAX_POIS_FOR_SECOND_PHASE = 2
+_INTERCITY_FALLBACK_WARNING = (
+    "当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认"
+)
 _ROUTE_MODES: dict[LocalTransportPreference, str] = {
     LocalTransportPreference.PUBLIC_TRANSIT: "bus",
     LocalTransportPreference.WALKING: "walk",
@@ -107,6 +111,11 @@ class ResearchAgent:
     ) -> ResearchResult:
         private = ResearchPrivateState()
         tool_context = context or ToolContext(scopes=["travel:read"], node="research")
+        if task.intercity_transport not in {
+            IntercityTransportPreference.TRAIN,
+            IntercityTransportPreference.FLEXIBLE,
+        }:
+            private.warnings.append(_INTERCITY_FALLBACK_WARNING)
         requested = list(dict.fromkeys(task.required_capabilities))
         first_phase_caps = [
             capability

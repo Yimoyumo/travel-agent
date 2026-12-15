@@ -356,6 +356,7 @@ Evidence
 - MCP 返回结果由项目 Normalizer 转为 `Evidence` 和 `Candidate`。
 - 第三方 MCP 包固定版本或锁定来源，避免运行时随意升级。
 - 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控。
+- 当前城际实时工具仅覆盖 12306 铁路。若用户偏好为 `flight` / `car` / `bus`，Research Agent 保留 `ResearchTask.intercity_transport` 中的用户偏好，不静默忽略，仍按铁路查询，并在 `warnings` 中明确提示“当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认”；`train` 与 `flexible` 不产生该降级警告。
 
 ## 9. 独立校验与确定性门槛
 

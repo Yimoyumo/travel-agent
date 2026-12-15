@@ -392,6 +392,68 @@ async def test_research_route_selects_mode_from_local_transport(
     assert route_calls[0]["mode"] == expected_mode
 
 
+@pytest.mark.parametrize(
+    "preference",
+    [
+        IntercityTransportPreference.FLIGHT,
+        IntercityTransportPreference.CAR,
+        IntercityTransportPreference.BUS,
+    ],
+)
+async def test_research_warns_when_non_rail_intercity_preference_is_used(
+    preference: IntercityTransportPreference,
+) -> None:
+    gateway = ToolGateway(ToolRegistry(), max_retries=0)
+    task = ResearchTask(
+        destinations=["杭州"],
+        date_range=DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 22),
+        ),
+        origin="上海",
+        travelers=2,
+        intercity_transport=preference,
+        required_capabilities=[],
+    )
+    result = await ResearchAgent(gateway).run(task)
+
+    assert (
+        "当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认"
+        in result.warnings
+    )
+    assert task.intercity_transport is preference
+
+
+@pytest.mark.parametrize(
+    "preference",
+    [
+        IntercityTransportPreference.TRAIN,
+        IntercityTransportPreference.FLEXIBLE,
+    ],
+)
+async def test_research_does_not_warn_for_rail_or_flexible_preference(
+    preference: IntercityTransportPreference,
+) -> None:
+    gateway = ToolGateway(ToolRegistry(), max_retries=0)
+    task = ResearchTask(
+        destinations=["杭州"],
+        date_range=DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 22),
+        ),
+        origin="上海",
+        travelers=2,
+        intercity_transport=preference,
+        required_capabilities=[],
+    )
+    result = await ResearchAgent(gateway).run(task)
+
+    assert not any(
+        "12306" in warning or "城际实时工具" in warning
+        for warning in result.warnings
+    )
+
+
 def test_evaluation_parser_fills_new_defaults_and_skips_clarification() -> None:
     planner = PlannerAgent()
     for task in runner.load_tasks():

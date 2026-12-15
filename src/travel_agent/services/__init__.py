@@ -11,6 +11,7 @@ from travel_agent.services.budget import (
     recalculate_budget,
 )
 from travel_agent.services.cache import CacheEntry, TTLCache
+from travel_agent.services.checkpoint import open_sqlite_checkpointer
 from travel_agent.services.evidence import (
     DEFAULT_SOURCE_PRIORITY,
     EvidenceConflict,
@@ -113,6 +114,7 @@ __all__ = [
     "merge_evidence",
     "merge_evidence_by_source_priority",
     "normalize_datetime",
+    "open_sqlite_checkpointer",
     "parse_opening_hours",
     "recalculate_budget",
     "repair_schedule",

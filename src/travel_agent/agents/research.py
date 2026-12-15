@@ -1,0 +1,733 @@
+"""Research Agent: two-phase, plan-bounded parallel tool calls via ToolGateway."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import Field
+
+from travel_agent.domain.enums import (
+    CandidateType,
+    Capability,
+    EvidenceStatus,
+    InformationStatus,
+    LinkType,
+    ResearchStatus,
+)
+from travel_agent.domain.models import (
+    Candidate,
+    DomainModel,
+    Evidence,
+    utc_now,
+)
+from travel_agent.domain.protocols import ResearchResult, ResearchTask
+from travel_agent.services.idempotency import (
+    canonical_json_params,
+    compute_value_hash,
+)
+from travel_agent.tools.base import ToolContext, ToolSpec
+from travel_agent.tools.gateway import ToolGateway
+from travel_agent.tools.normalizers import NormalizedMCPResult
+
+
+class ResearchPrivateState(DomainModel):
+    """Research-only execution trace; never persisted into ParentState."""
+
+    planned_calls: int = Field(default=0, ge=0)
+    executed_calls: int = Field(default=0, ge=0)
+    tool_trace: list[str] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
+@dataclass(frozen=True, slots=True)
+class _PlannedCall:
+    capability: Capability
+    tool_name: str
+    params: dict[str, Any]
+
+
+_CANDIDATE_CATEGORY: dict[Capability, CandidateType] = {
+    Capability.TRAIN: CandidateType.INTERCITY_TRANSPORT,
+    Capability.ROUTE: CandidateType.LOCAL_TRANSPORT,
+    Capability.POI: CandidateType.ATTRACTION,
+    Capability.HOTEL: CandidateType.HOTEL,
+    Capability.TICKET: CandidateType.TICKET,
+    Capability.WEB: CandidateType.OTHER,
+}
+
+_EVIDENCE_INFO_STATUS: dict[EvidenceStatus, InformationStatus] = {
+    EvidenceStatus.LIVE: InformationStatus.LIVE_VERIFIED,
+    EvidenceStatus.CACHED: InformationStatus.CACHED_FRESH,
+    EvidenceStatus.ESTIMATED: InformationStatus.ESTIMATED,
+    EvidenceStatus.UNAVAILABLE: InformationStatus.UNAVAILABLE,
+    EvidenceStatus.CONFLICTING: InformationStatus.CONFLICTING,
+}
+
+_DEFAULT_TTL: dict[Capability, int] = {
+    Capability.TRAIN: 900,
+    Capability.ROUTE: 3600,
+    Capability.WEATHER: 3600,
+    Capability.POI: 86400,
+    Capability.HOTEL: 3600,
+    Capability.TICKET: 3600,
+    Capability.WEB: 86400,
+}
+
+_SECOND_PHASE_CAPABILITIES: frozenset[Capability] = frozenset(
+    {Capability.ROUTE, Capability.TICKET}
+)
+_ENVELOPE_KEYS: frozenset[str] = frozenset(
+    {"provider", "capability", "evidence", "candidates"}
+)
+_MAX_POIS_FOR_SECOND_PHASE = 2
+
+
+class ResearchAgent:
+    """Execute a ResearchTask with two-phase parallel gateway calls."""
+
+    def __init__(self, gateway: ToolGateway) -> None:
+        self.gateway = gateway
+
+    async def run(
+        self,
+        task: ResearchTask,
+        context: ToolContext | None = None,
+    ) -> ResearchResult:
+        private = ResearchPrivateState()
+        tool_context = context or ToolContext(scopes=["travel:read"], node="research")
+        requested = list(dict.fromkeys(task.required_capabilities))
+        first_phase_caps = [
+            capability
+            for capability in requested
+            if capability not in _SECOND_PHASE_CAPABILITIES
+        ]
+        second_phase_caps = [
+            capability
+            for capability in requested
+            if capability in _SECOND_PHASE_CAPABILITIES
+        ]
+
+        failures: list[Capability] = []
+        failed_capabilities: list[Capability] = []
+        evidence_by_id: dict[str, Evidence] = {}
+        candidates_by_key: dict[tuple[str, str], Candidate] = {}
+        poi_candidates: list[Candidate] = []
+        success_count = 0
+
+        first_calls, missing_first = self._plan_calls_for_capabilities(
+            first_phase_caps,
+            task,
+        )
+        for capability in missing_first:
+            self._record_failure(
+                capability,
+                failures,
+                failed_capabilities,
+                private,
+                f"能力 {capability.value} 没有已注册的只读工具",
+            )
+
+        if len(first_calls) > task.tool_budget:
+            private.warnings.append(
+                f"第一阶段查询共 {len(first_calls)} 次调用，已按工具预算裁剪为 "
+                f"{task.tool_budget} 次"
+            )
+            first_calls = first_calls[: task.tool_budget]
+        remaining_budget = max(0, task.tool_budget - len(first_calls))
+
+        def consume(call: _PlannedCall, result: Any) -> None:
+            nonlocal success_count
+            private.executed_calls += 1
+            private.tool_trace.append(
+                f"{call.tool_name}:{call.capability.value}:"
+                f"{'ok' if result.success else 'error'}"
+            )
+            if not result.success:
+                error = result.error
+                code = error.code if error is not None else "unknown_error"
+                message = error.message if error is not None else "工具调用失败"
+                self._record_failure(
+                    call.capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"{call.tool_name} 查询失败 [{code}]: {message}",
+                )
+                return
+
+            query_text = canonical_json_params(call.params)
+            try:
+                normalized_evidence, normalized_candidates, result_warnings = (
+                    self._normalize_result(
+                        call,
+                        result.data,
+                        result.cache_hit,
+                        query_text,
+                    )
+                )
+            except Exception as exc:  # pragma: no cover - defensive result boundary
+                self._record_failure(
+                    call.capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"{call.tool_name} 结果归一化失败: {exc}",
+                )
+                return
+
+            success_count += 1
+            private.warnings.extend(result_warnings)
+            for item in normalized_evidence:
+                evidence_by_id[item.evidence_id] = item
+            for candidate in normalized_candidates:
+                candidates_by_key[candidate.key] = candidate
+                if (
+                    call.capability is Capability.POI
+                    and candidate.key not in {
+                        existing.key for existing in poi_candidates
+                    }
+                ):
+                    poi_candidates.append(candidate)
+
+        if first_calls:
+            first_results = await asyncio.gather(
+                *(
+                    self.gateway.execute(call.tool_name, call.params, tool_context)
+                    for call in first_calls
+                )
+            )
+        else:
+            first_results = []
+        for call, result in zip(first_calls, first_results, strict=True):
+            consume(call, result)
+
+        second_calls = self._plan_second_phase_calls(
+            second_phase_caps,
+            task,
+            poi_candidates,
+            failures,
+            failed_capabilities,
+            private,
+        )
+        if len(second_calls) > remaining_budget:
+            private.warnings.append(
+                f"第二阶段查询共 {len(second_calls)} 次调用，已按剩余工具预算裁剪为 "
+                f"{remaining_budget} 次"
+            )
+            second_calls = second_calls[:remaining_budget]
+
+        if second_calls:
+            second_results = await asyncio.gather(
+                *(
+                    self.gateway.execute(call.tool_name, call.params, tool_context)
+                    for call in second_calls
+                )
+            )
+        else:
+            second_results = []
+        for call, result in zip(second_calls, second_results, strict=True):
+            consume(call, result)
+
+        private.planned_calls = len(first_calls) + len(second_calls)
+
+        if failures:
+            status = ResearchStatus.FAILED if success_count == 0 else ResearchStatus.PARTIAL
+        else:
+            status = ResearchStatus.SUCCESS
+
+        return ResearchResult(
+            task_id=task.task_id,
+            status=status,
+            candidates=list(candidates_by_key.values()),
+            evidence=list(evidence_by_id.values()),
+            warnings=list(dict.fromkeys(private.warnings)),
+            failed_capabilities=list(dict.fromkeys(failed_capabilities)),
+            fetched_at=utc_now(),
+        )
+
+    def _record_failure(
+        self,
+        capability: Capability,
+        failures: list[Capability],
+        failed_capabilities: list[Capability],
+        private: ResearchPrivateState,
+        warning: str,
+    ) -> None:
+        failures.append(capability)
+        if capability not in failed_capabilities:
+            failed_capabilities.append(capability)
+        if warning not in private.warnings:
+            private.warnings.append(warning)
+
+    def _plan_calls_for_capabilities(
+        self,
+        capabilities: Sequence[Capability],
+        task: ResearchTask,
+    ) -> tuple[list[_PlannedCall], list[Capability]]:
+        calls: list[_PlannedCall] = []
+        missing: list[Capability] = []
+        for capability in capabilities:
+            registered = self.gateway.registry.find_by_capability(capability)
+            if not registered:
+                if capability not in missing:
+                    missing.append(capability)
+                continue
+            tool = registered[0]
+            for params in self._desired_params(capability, task):
+                adapted = _adapt_params(tool.spec, params)
+                calls.append(
+                    _PlannedCall(
+                        capability=capability,
+                        tool_name=tool.spec.name,
+                        params=adapted,
+                    )
+                )
+        return calls, missing
+
+    def _plan_second_phase_calls(
+        self,
+        capabilities: Sequence[Capability],
+        task: ResearchTask,
+        poi_candidates: Sequence[Candidate],
+        failures: list[Capability],
+        failed_capabilities: list[Capability],
+        private: ResearchPrivateState,
+    ) -> list[_PlannedCall]:
+        if not capabilities:
+            return []
+        selected_pois = list(poi_candidates[:_MAX_POIS_FOR_SECOND_PHASE])
+        calls: list[_PlannedCall] = []
+        for capability in capabilities:
+            registered = self.gateway.registry.find_by_capability(capability)
+            if not registered:
+                self._record_failure(
+                    capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"能力 {capability.value} 没有已注册的只读工具",
+                )
+                continue
+            tool = registered[0]
+            if capability is Capability.TICKET:
+                if not selected_pois:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        "没有 POI 候选，跳过 TICKET 查询",
+                    )
+                    continue
+                for poi in selected_pois:
+                    params = {
+                        "poi_id": poi.external_id,
+                        "date": task.date_range.start_date.isoformat(),
+                        "quantity": task.travelers,
+                    }
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+            if capability is Capability.ROUTE:
+                located: list[tuple[Candidate, tuple[float, float]]] = []
+                for poi in selected_pois:
+                    coordinates = _candidate_coordinates(poi)
+                    if coordinates is not None:
+                        located.append((poi, coordinates))
+                if len(located) < 2:
+                    missing_names = ", ".join(poi.name for poi in selected_pois) or "无"
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 ROUTE 查询: {missing_names}",
+                    )
+                    continue
+                for (origin, origin_coord), (destination, destination_coord) in zip(
+                    located,
+                    located[1:],
+                    strict=False,
+                ):
+                    params = {
+                        "origin": {
+                            "name": origin.name,
+                            "lng": origin_coord[0],
+                            "lat": origin_coord[1],
+                        },
+                        "destination": {
+                            "name": destination.name,
+                            "lng": destination_coord[0],
+                            "lat": destination_coord[1],
+                        },
+                        "mode": "driving",
+                    }
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+        return calls
+
+    def _desired_params(self, capability: Capability, task: ResearchTask) -> list[dict[str, Any]]:
+        destinations = list(task.destinations)
+        start = task.date_range.start_date.isoformat()
+        end = task.date_range.end_date.isoformat()
+        days = max(1, min(7, (task.date_range.end_date - task.date_range.start_date).days + 1))
+        travelers = task.travelers
+        if capability is Capability.TRAIN:
+            return [
+                {
+                    "origin": task.origin,
+                    "destination": destinations[0],
+                    "date": start,
+                }
+            ]
+        if capability is Capability.POI:
+            keyword = task.interests[0] if task.interests else "景点"
+            return [{"city": city, "keyword": keyword} for city in destinations]
+        if capability is Capability.WEATHER:
+            return [
+                {"city": city, "start_date": start, "days": days}
+                for city in destinations
+            ]
+        if capability is Capability.HOTEL:
+            return [
+                {
+                    "city": city,
+                    "check_in": start,
+                    "check_out": end,
+                    "guests": travelers,
+                }
+                for city in destinations
+            ]
+        if capability is Capability.WEB:
+            query = " ".join(destinations) + " 旅游攻略"
+            return [{"query": query, "max_results": 5}]
+        return []
+
+    def _normalize_result(
+        self,
+        call: _PlannedCall,
+        data: Any,
+        cache_hit: bool,
+        query_text: str,
+    ) -> tuple[list[Evidence], list[Candidate], list[str]]:
+        envelope = _parse_mcp_envelope(data)
+        if envelope is not None:
+            return self._consume_mcp_envelope(envelope, cache_hit)
+        legacy = self._normalize_legacy_result(call, data, cache_hit, query_text)
+        return legacy[0], legacy[1], []
+
+    def _consume_mcp_envelope(
+        self,
+        envelope: NormalizedMCPResult,
+        cache_hit: bool,
+    ) -> tuple[list[Evidence], list[Candidate], list[str]]:
+        evidence_items = [item.model_copy(deep=True) for item in envelope.evidence]
+        candidate_items = [item.model_copy(deep=True) for item in envelope.candidates]
+        if cache_hit:
+            evidence_items = [
+                item.model_copy(update={"status": EvidenceStatus.CACHED})
+                for item in evidence_items
+            ]
+            candidate_items = [
+                item.model_copy(
+                    update={"information_status": InformationStatus.CACHED_FRESH}
+                )
+                for item in candidate_items
+            ]
+        warnings = list(envelope.warnings)
+        if envelope.fallback_from is not None and not any(
+            envelope.fallback_from in warning for warning in warnings
+        ):
+            warnings.append(
+                f"fallback_from={envelope.fallback_from} -> provider={envelope.provider}"
+            )
+        return evidence_items, candidate_items, warnings
+
+    def _normalize_legacy_result(
+        self,
+        call: _PlannedCall,
+        data: Any,
+        cache_hit: bool,
+        query_text: str,
+    ) -> tuple[list[Evidence], list[Candidate]]:
+        items = _extract_items(data, call.capability)
+        evidence_items: list[Evidence] = []
+        candidate_items: list[Candidate] = []
+        provider = call.tool_name
+        now = utc_now()
+        for index, item in enumerate(items):
+            raw_status = item.get("evidence_status", item.get("status"))
+            if cache_hit:
+                # Cached tool results are never fresh live data, even if the raw
+                # provider payload later claims a live status.
+                evidence_status = EvidenceStatus.CACHED
+            else:
+                evidence_status = EvidenceStatus.LIVE
+                if isinstance(raw_status, str):
+                    try:
+                        evidence_status = EvidenceStatus(raw_status)
+                    except ValueError:
+                        pass
+            payload_hash = compute_value_hash(item)
+            evidence_id = f"ev-{call.capability.value}-{payload_hash.split(':', 1)[1][:12]}"
+            evidence = Evidence(
+                evidence_id=evidence_id,
+                provider=provider,
+                capability=call.capability,
+                query=query_text,
+                fetched_at=now,
+                ttl=_DEFAULT_TTL.get(call.capability),
+                status=evidence_status,
+                data=item,
+                title=_optional_str(item.get("title") or item.get("name")),
+                source_url=_optional_url(item, ("source_url", "url", "link")),
+                action_url=_optional_url(item, ("action_url", "booking_url", "deeplink")),
+                link_type=_link_type(item),
+                raw_hash=payload_hash,
+            )
+            evidence_items.append(evidence)
+
+            if call.capability in {Capability.WEATHER, Capability.WEB}:
+                continue
+            category = _CANDIDATE_CATEGORY.get(call.capability, CandidateType.OTHER)
+            external_id = _external_id(item, call.capability, index, payload_hash)
+            name = _item_name(item, call.capability, index)
+            candidate = Candidate(
+                provider=provider,
+                external_id=external_id,
+                category=category,
+                name=name,
+                city=_optional_str(item.get("city") or item.get("destination")),
+                summary=str(item.get("summary") or item.get("description") or ""),
+                price=_optional_price(item),
+                currency=str(item.get("currency") or "CNY"),
+                information_status=_EVIDENCE_INFO_STATUS[evidence_status],
+                evidence_ids=[evidence_id],
+                source_url=evidence.source_url,
+                action_url=evidence.action_url,
+                link_type=evidence.link_type,
+                data=dict(item),
+                fetched_at=now,
+            )
+            candidate_items.append(candidate)
+        return evidence_items, candidate_items
+
+
+def _parse_mcp_envelope(data: Any) -> NormalizedMCPResult | None:
+    if isinstance(data, NormalizedMCPResult):
+        return data
+    if not isinstance(data, Mapping):
+        return None
+    if not _ENVELOPE_KEYS.issubset(set(data)):
+        return None
+    return NormalizedMCPResult.model_validate(dict(data))
+
+
+def _candidate_coordinates(candidate: Candidate) -> tuple[float, float] | None:
+    return _coordinates_from_mapping(candidate.data)
+
+
+def _coordinates_from_mapping(raw: Mapping[str, Any]) -> tuple[float, float] | None:
+    lng = _first_float(raw, ("lng", "lon", "longitude"))
+    lat = _first_float(raw, ("lat", "latitude"))
+    if lng is not None and lat is not None and _valid_coordinates(lng, lat):
+        return (lng, lat)
+    for key in ("location", "coordinates", "coordinate", "position"):
+        value = raw.get(key)
+        if isinstance(value, Mapping):
+            nested = _coordinates_from_mapping(value)
+            if nested is not None:
+                return nested
+        elif isinstance(value, str):
+            parts = [part.strip() for part in value.split(",")]
+            if len(parts) == 2:
+                try:
+                    pair = (float(parts[0]), float(parts[1]))
+                except ValueError:
+                    continue
+                if _valid_coordinates(*pair):
+                    return pair
+        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            if len(value) == 2:
+                try:
+                    pair = (float(value[0]), float(value[1]))
+                except (TypeError, ValueError):
+                    continue
+                if _valid_coordinates(*pair):
+                    return pair
+    return None
+
+
+def _first_float(raw: Mapping[str, Any], keys: Sequence[str]) -> float | None:
+    for key in keys:
+        value = raw.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float)):
+            return float(value)
+        if isinstance(value, str):
+            try:
+                return float(value.strip())
+            except ValueError:
+                continue
+    return None
+
+
+def _valid_coordinates(lng: float, lat: float) -> bool:
+    return (
+        math.isfinite(lng)
+        and math.isfinite(lat)
+        and -180.0 <= lng <= 180.0
+        and -90.0 <= lat <= 90.0
+    )
+
+
+def _adapt_params(spec: ToolSpec, desired: dict[str, Any]) -> dict[str, Any]:
+    schema = spec.parameters_schema
+    properties = schema.get("properties")
+    if isinstance(properties, dict) and properties:
+        filtered = {key: value for key, value in desired.items() if key in properties}
+        committed = schema.get("required")
+        if isinstance(committed, list):
+            for key in committed:
+                if key in desired and key not in filtered:
+                    filtered[key] = desired[key]
+        return filtered
+    if schema.get("additionalProperties") is False:
+        return {}
+    return dict(desired)
+
+
+def _extract_items(data: Any, capability: Capability) -> list[dict[str, Any]]:
+    if data is None:
+        return []
+    if isinstance(data, list):
+        return [item if isinstance(item, dict) else {"value": item} for item in data]
+    if isinstance(data, dict):
+        if capability is Capability.WEATHER and any(
+            key in data for key in ("condition", "alerts", "weather", "temperature")
+        ):
+            return [dict(data)]
+        for key in (
+            "items",
+            "results",
+            "trains",
+            "pois",
+            "hotels",
+            "tickets",
+            "routes",
+            "days",
+            "list",
+        ):
+            value = data.get(key)
+            if isinstance(value, list):
+                return [item if isinstance(item, dict) else {"value": item} for item in value]
+        for value in data.values():
+            if (
+                isinstance(value, list)
+                and value
+                and all(isinstance(entry, (dict, str, int, float)) for entry in value)
+            ):
+                return [
+                    item if isinstance(item, dict) else {"value": item} for item in value
+                ]
+        return [dict(data)]
+    return [{"value": data}]
+
+
+def _optional_str(value: Any) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return None
+
+
+def _optional_url(item: dict[str, Any], keys: tuple[str, ...]) -> str | None:
+    for key in keys:
+        value = item.get(key)
+        if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
+            return value.strip()
+    return None
+
+
+def _link_type(item: dict[str, Any]) -> LinkType:
+    raw = item.get("link_type")
+    if isinstance(raw, str):
+        try:
+            return LinkType(raw)
+        except ValueError:
+            pass
+    action = _optional_url(item, ("action_url", "booking_url", "deeplink"))
+    if action is not None:
+        return LinkType.BOOKING
+    source = _optional_url(item, ("source_url", "url", "link"))
+    if source is not None:
+        return LinkType.REFERENCE
+    return LinkType.NONE
+
+
+def _external_id(
+    item: dict[str, Any],
+    capability: Capability,
+    index: int,
+    payload_hash: str,
+) -> str:
+    for key in (
+        "external_id",
+        "id",
+        "poi_id",
+        "hotel_id",
+        "train_no",
+        "flight_no",
+        "code",
+    ):
+        value = item.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = str(value).strip()
+            if text:
+                return text
+    suffix = payload_hash.split(":", 1)[-1][:10] if payload_hash else str(index)
+    return f"{capability.value}-{index}-{suffix}"
+
+
+def _item_name(item: dict[str, Any], capability: Capability, index: int) -> str:
+    for key in ("name", "title", "hotel_name", "poi_name", "train_no"):
+        value = item.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return f"{capability.value}-{index + 1}"
+
+
+def _optional_price(item: dict[str, Any]) -> float | None:
+    for key in ("price", "amount", "cost", "ticket_price", "min_price"):
+        value = item.get(key)
+        if isinstance(value, bool) or value is None:
+            continue
+        if isinstance(value, (int, float)):
+            return max(0.0, float(value))
+        if isinstance(value, str):
+            cleaned = value.strip().replace("¥", "").replace("￥", "").replace("元", "")
+            try:
+                return max(0.0, float(cleaned))
+            except ValueError:
+                continue
+    return None
+
+
+__all__ = ["ResearchAgent", "ResearchPrivateState"]

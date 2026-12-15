@@ -1,0 +1,314 @@
+"""Shared fake tools, gateways and graph builders for graph tests."""
+
+from __future__ import annotations
+
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+from travel_agent.agents.planner import PlannerAgent
+from travel_agent.agents.protocols import PlannerLike, ResearchLike, ValidatorLike
+from travel_agent.agents.research import ResearchAgent
+from travel_agent.agents.validator import ValidatorAgent
+from travel_agent.config import Settings
+from travel_agent.domain import (
+    BudgetRange,
+    Capability,
+    Constraints,
+    DateRange,
+    TravelRequest,
+)
+from travel_agent.graph.builder import TravelGraphBuilder
+from travel_agent.services.audit import AuditLogger
+from travel_agent.services.idempotency import SqliteIdempotencyStore
+from travel_agent.tools import (
+    ApprovalVerifier,
+    FakeTool,
+    SideEffectLevel,
+    ToolGateway,
+    ToolRegistry,
+    make_fake_tool,
+)
+from travel_agent.tools.base import ToolContext
+
+SAVE_ITINERARY_SCHEMA: dict[str, Any] = {
+    "trip_id": {"type": "string"},
+    "revision": {"type": "integer", "minimum": 1},
+    "output_dir": {"type": "string"},
+    "formats": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6},
+    "content_hash": {"type": "string"},
+    "overwrite_policy": {
+        "type": "string",
+        "enum": ["reject_if_exists", "replace_same_revision"],
+    },
+}
+
+
+def make_fake_tools(
+    *,
+    poi_responses: list[Any] | None = None,
+    hotel_responses: list[Any] | None = None,
+    poi_cache_ttl: int = 0,
+    weather_response: Any = None,
+) -> dict[str, FakeTool]:
+    """Build deterministic fake tools for all capabilities used by the graph."""
+
+    train = make_fake_tool(
+        name="search-trains",
+        capability=Capability.TRAIN,
+        properties={
+            "origin": {"type": "string"},
+            "destination": {"type": "string"},
+            "date": {"type": "string"},
+            "seat_type": {"type": "string"},
+        },
+        required=["origin", "destination", "date"],
+        default_response=[
+            {
+                "id": "train-1",
+                "train_no": "G7301",
+                "name": "G7301 上海→杭州",
+                "price": 73,
+                "city": "杭州",
+            }
+        ],
+        max_retries=0,
+    )
+    poi = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+            "radius": {"type": "integer"},
+        },
+        required=["city", "keyword"],
+        responses=poi_responses,
+        default_response=[
+            {
+                "id": "poi-1",
+                "name": "西湖",
+                "price": 60,
+                "city": "杭州",
+                "lng": 120.15,
+                "lat": 30.28,
+                "summary": "经典湖景",
+            },
+            {
+                "id": "poi-2",
+                "name": "灵隐寺",
+                "price": 45,
+                "city": "杭州",
+                "lng": 120.13,
+                "lat": 30.24,
+                "summary": "古刹",
+            },
+        ],
+        cache_ttl_seconds=poi_cache_ttl,
+        max_retries=0,
+    )
+    weather = make_fake_tool(
+        name="search-weather",
+        capability=Capability.WEATHER,
+        properties={
+            "city": {"type": "string"},
+            "start_date": {"type": "string"},
+            "days": {"type": "integer"},
+        },
+        required=["city", "start_date", "days"],
+        default_response=weather_response
+        or {"city": "杭州", "condition": "晴", "temperature": 18},
+        max_retries=0,
+    )
+    hotel = make_fake_tool(
+        name="search-hotels",
+        capability=Capability.HOTEL,
+        properties={
+            "city": {"type": "string"},
+            "check_in": {"type": "string"},
+            "check_out": {"type": "string"},
+            "guests": {"type": "integer"},
+        },
+        required=["city", "check_in", "check_out", "guests"],
+        responses=hotel_responses,
+        default_response=[
+            {"id": "hotel-1", "name": "西湖酒店", "price": 400, "city": "杭州"},
+            {"id": "hotel-2", "name": "湖滨酒店", "price": 520, "city": "杭州"},
+        ],
+        max_retries=0,
+    )
+    route_point_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "lng": {"type": "number"},
+            "lat": {"type": "number"},
+        },
+        "additionalProperties": False,
+    }
+    route = make_fake_tool(
+        name="search-route",
+        capability=Capability.ROUTE,
+        properties={
+            "origin": route_point_schema,
+            "destination": route_point_schema,
+            "mode": {"type": "string", "enum": ["bus", "walk", "bike", "driving"]},
+        },
+        required=["origin", "destination", "mode"],
+        default_response=[],
+        max_retries=0,
+    )
+    ticket = make_fake_tool(
+        name="search-tickets",
+        capability=Capability.TICKET,
+        properties={
+            "poi_id": {"type": "string"},
+            "date": {"type": "string"},
+            "quantity": {"type": "integer", "minimum": 1},
+        },
+        required=["poi_id", "date", "quantity"],
+        default_response=[],
+        max_retries=0,
+    )
+    web = make_fake_tool(
+        name="search-web",
+        capability=Capability.WEB,
+        properties={
+            "query": {"type": "string"},
+            "max_results": {"type": "integer", "minimum": 1},
+        },
+        required=["query"],
+        default_response=[],
+        max_retries=0,
+    )
+    write = make_fake_tool(
+        name="save-itinerary",
+        side_effect=SideEffectLevel.WRITE,
+        properties=SAVE_ITINERARY_SCHEMA,
+        required=list(SAVE_ITINERARY_SCHEMA),
+        default_response={"saved": True, "files": ["itinerary.md", "trip.json"]},
+        required_scope="itinerary:write",
+        requires_approval=True,
+        max_retries=0,
+    )
+    return {
+        "search-trains": train,
+        "search-pois": poi,
+        "search-weather": weather,
+        "search-hotels": hotel,
+        "search-route": route,
+        "search-tickets": ticket,
+        "search-web": web,
+        "save-itinerary": write,
+    }
+
+
+def register_tools(tools: dict[str, FakeTool]) -> ToolRegistry:
+    registry = ToolRegistry()
+    for tool in tools.values():
+        registry.register(tool.spec, tool)
+    return registry
+
+
+def make_gateway(
+    registry: ToolRegistry,
+    *,
+    idempotency_path: Path | str,
+    approval_verifier: ApprovalVerifier,
+    audit_path: Path | str | None = None,
+) -> ToolGateway:
+    """Construct a gateway with explicit approval verification and SQLite idempotency."""
+
+    audit = AuditLogger(audit_path) if audit_path is not None else AuditLogger()
+    return ToolGateway(
+        registry,
+        idempotency_store=SqliteIdempotencyStore(idempotency_path),
+        audit_logger=audit,
+        approval_verifier=approval_verifier,
+        max_retries=0,
+    )
+
+
+def make_complete_request(*, request_id: str = "req-graph-001") -> TravelRequest:
+    return TravelRequest(
+        request_id=request_id,
+        raw_input="12月20日从上海去杭州玩5天，2个人，预算5000",
+        constraints=Constraints(
+            origin="上海",
+            destinations=["杭州"],
+            date_range=DateRange(
+                start_date=date(2026, 12, 20),
+                end_date=date(2026, 12, 24),
+            ),
+            travelers=2,
+            budget_range=BudgetRange(min_amount=2000, max_amount=5000),
+            interests=["美食", "博物馆"],
+        ),
+    )
+
+
+def make_incomplete_request() -> TravelRequest:
+    return TravelRequest(
+        request_id="req-clarify-001",
+        raw_input="我想去杭州玩",
+    )
+
+
+def make_builder(
+    gateway: ToolGateway,
+    *,
+    checkpoint_path: Path | str,
+    output_dir: Path | str,
+    planner: PlannerLike | None = None,
+    research: ResearchLike | None = None,
+    validator: ValidatorLike | None = None,
+) -> TravelGraphBuilder:
+    settings = Settings(
+        checkpoint_db_path=str(checkpoint_path),
+        output_dir=str(output_dir),
+    )
+    return TravelGraphBuilder(
+        gateway=gateway,
+        planner=planner if planner is not None else PlannerAgent(),
+        research=research if research is not None else ResearchAgent(gateway),
+        validator=validator if validator is not None else ValidatorAgent(),
+        settings=settings,
+        output_dir=str(output_dir),
+        checkpoint_path=checkpoint_path,
+    )
+
+
+def extract_interrupt(response: dict[str, Any]) -> dict[str, Any]:
+    interrupts = response.get("__interrupt__")
+    assert isinstance(interrupts, (list, tuple)) and interrupts
+    first = interrupts[0]
+    value = getattr(first, "value", None)
+    assert isinstance(value, dict)
+    return value
+
+
+def approval_verifier_for(expected: dict[str, str]) -> ApprovalVerifier:
+    """Return a verifier that only accepts the expected approval id and revision."""
+
+    def _verify(approval_id: str, tool_name: str, params: dict[str, Any]) -> bool:
+        revision = str(params.get("revision"))
+        return (
+            tool_name == "save-itinerary"
+            and approval_id == expected.get("approval_id")
+            and revision == expected.get("revision")
+        )
+
+    return _verify
+
+
+def save_tool_context(
+    *,
+    approval_id: str,
+    trip_id: str = "trip-graph-001",
+) -> ToolContext:
+    return ToolContext(
+        trip_id=trip_id,
+        node="save_itinerary",
+        scopes=["travel:read", "itinerary:write"],
+        approval_id=approval_id,
+    )

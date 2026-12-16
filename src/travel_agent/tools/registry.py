@@ -69,6 +69,7 @@ class ToolRegistry:
         return registered
 
     def find(self, tool_name: str) -> RegisteredTool | None:
+        """Return the registered tool for ``tool_name``, or None if absent."""
         return self._tools.get(tool_name)
 
     def validate_params(self, tool_name: str, params: Any) -> dict[str, Any]:
@@ -143,6 +144,7 @@ class ToolRegistry:
         return [entry for entry in self._tools.values() if entry.spec.capability is capability]
 
     def specs_by_capability(self, capability: Capability) -> list[ToolSpec]:
+        """Return tool specs registered for one capability in registration order."""
         return [entry.spec for entry in self.find_by_capability(capability)]
 
     def get_by_capability(self, capability: Capability) -> list[ToolSpec]:
@@ -151,9 +153,11 @@ class ToolRegistry:
         return self.specs_by_capability(capability)
 
     def list_specs(self) -> list[ToolSpec]:
+        """Return all registered tool specs in registration order."""
         return [entry.spec for entry in self._tools.values()]
 
     def names(self) -> list[str]:
+        """Return all registered tool names in registration order."""
         return list(self._tools)
 
     def __contains__(self, tool_name: object) -> bool:

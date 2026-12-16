@@ -191,6 +191,7 @@ class SingleAgentExecutor:
         toolkit: TaskToolkit,
         work_dir: Path,
     ) -> RunObservation:
+        """Execute one task through the single-agent baseline path."""
         observation = RunObservation()
         observation.agent_rounds = 1  # clarify / parse request
 

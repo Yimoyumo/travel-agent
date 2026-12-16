@@ -464,6 +464,7 @@ def run_evaluation(
 # CLI
 # ----------------------------------------------------------------------
 def build_argument_parser() -> argparse.ArgumentParser:
+    """Build the CLI argument parser for the evaluation runner."""
     parser = argparse.ArgumentParser(
         description="Run the travel-agent fixed 12-task evaluation.",
     )
@@ -501,6 +502,7 @@ def build_argument_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    """Run the evaluation CLI, write configured reports and return exit code 0."""
     parser = build_argument_parser()
     args = parser.parse_args(argv)
     tasks = load_tasks(args.tasks)

@@ -93,6 +93,7 @@ class AuditLogger:
 
     @property
     def events(self) -> list[AuditEvent]:
+        """Return a snapshot copy of the in-memory audit events."""
         with self._lock:
             return list(self._events)
 

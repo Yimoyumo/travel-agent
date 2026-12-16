@@ -75,5 +75,6 @@ curl -X POST http://127.0.0.1:8000/trips \
 uv run ruff check .
 uv run mypy src evaluation tests
 uv run --with pylint pylint -E src/travel_agent evaluation
+uv run --with pylint pylint --disable=all --enable=C0114,C0115,C0116 src/travel_agent evaluation
 uv run pytest
 ```

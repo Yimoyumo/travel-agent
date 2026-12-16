@@ -608,6 +608,7 @@ def canonical_tool_specs() -> dict[str, ToolSpec]:
 
 
 def canonical_spec_for(capability: Capability) -> ToolSpec:
+    """Return a fresh copy of the canonical tool spec for ``capability``."""
     return _CANONICAL_SPECS[capability].model_copy(deep=True)
 
 

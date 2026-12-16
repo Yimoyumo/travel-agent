@@ -142,6 +142,7 @@ class ResearchAgent:
         task: ResearchTask,
         context: ToolContext | None = None,
     ) -> ResearchResult:
+        """Execute the research task in two phases and aggregate evidence."""
         private = ResearchPrivateState()
         tool_context = context or ToolContext(scopes=["travel:read"], node="research")
         if task.intercity_transport not in {

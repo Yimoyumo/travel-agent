@@ -59,12 +59,14 @@ class DateRange(DomainModel):
 
     @model_validator(mode="after")
     def validate_date_order(self) -> DateRange:
+        """Ensure the end date is not earlier than the start date."""
         if self.end_date < self.start_date:
             raise ValueError("end_date must be on or after start_date")
         return self
 
     @property
     def nights(self) -> int:
+        """Number of nights between the inclusive start and end dates."""
         return (self.end_date - self.start_date).days
 
     @property
@@ -83,6 +85,7 @@ class BudgetRange(DomainModel):
 
     @model_validator(mode="after")
     def validate_amount_order(self) -> BudgetRange:
+        """Ensure the maximum budget is not below the minimum budget."""
         if self.max_amount < self.min_amount:
             raise ValueError("max_amount must be greater than or equal to min_amount")
         return self
@@ -123,6 +126,7 @@ class Constraints(DomainModel):
 
     @model_validator(mode="after")
     def validate_trip_days_consistency(self) -> Constraints:
+        """Ensure trip_days matches the inclusive date range length when both exist."""
         if (
             self.trip_days is not None
             and self.date_range is not None
@@ -135,6 +139,7 @@ class Constraints(DomainModel):
 
     @property
     def is_complete(self) -> bool:
+        """Return whether all required trip constraints have been provided."""
         return bool(self.origin and self.destinations and self.date_range and self.travelers)
 
 
@@ -190,6 +195,7 @@ class Candidate(DomainModel):
 
     @property
     def key(self) -> tuple[str, str]:
+        """Unique candidate identity as (provider, external_id)."""
         return (self.provider, self.external_id)
 
 
@@ -240,6 +246,7 @@ class ItineraryItem(DomainModel):
 
     @model_validator(mode="after")
     def validate_time_order(self) -> ItineraryItem:
+        """Ensure the optional end time is not earlier than the start time."""
         if self.end_at is not None and self.end_at < self.start_at:
             raise ValueError("end_at must be on or after start_at")
         return self
@@ -285,6 +292,7 @@ class ValidationIssue(DomainModel):
 
     @property
     def key(self) -> tuple[str, str]:
+        """Unique issue identity as (code, item_id)."""
         return (self.code, self.item_id or "")
 
 
@@ -299,6 +307,7 @@ class EvidenceGap(DomainModel):
 
     @property
     def key(self) -> tuple[str, str]:
+        """Unique gap identity as (code, item_id)."""
         return (self.code, self.item_id or "")
 
 
@@ -348,6 +357,7 @@ class ApprovalResponse(DomainModel):
 
     @model_validator(mode="after")
     def validate_rejection_feedback(self) -> ApprovalResponse:
+        """Require non-empty feedback when an approval is rejected."""
         has_feedback = bool(self.feedback and self.feedback.strip())
         if self.decision is ApprovalDecision.REJECT and not has_feedback:
             raise ValueError("feedback is required when rejecting an approval request")

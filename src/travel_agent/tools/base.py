@@ -28,6 +28,7 @@ class RateLimit(DomainModel):
 
     @classmethod
     def per_minute(cls, max_calls: int) -> RateLimit:
+        """Build a rate limit allowing ``max_calls`` calls per minute."""
         return cls(max_calls=max_calls, period_seconds=60.0)
 
 

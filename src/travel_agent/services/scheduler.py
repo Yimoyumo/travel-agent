@@ -66,6 +66,7 @@ class ScheduleReport(DomainModel):
 
     @property
     def feasible(self) -> bool:
+        """Return whether the schedule has no hard errors."""
         return not self.hard_errors
 
 

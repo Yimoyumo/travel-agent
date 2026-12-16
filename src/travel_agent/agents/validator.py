@@ -30,6 +30,7 @@ from travel_agent.domain.models import (
     ValidationReport,
 )
 from travel_agent.domain.protocols import AgentError, AgentResult
+from travel_agent.prompts import VALIDATOR_SEMANTIC_REVIEW
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.services.validator import (
     ValidationOptions,
@@ -316,11 +317,9 @@ class ValidatorAgent:
     ) -> tuple[SemanticReviewOutput, list[str]] | None:
         if self.model is None:
             return None
-        prompt = (
-            "你是独立行程语义审查员。只检查语义一致性、证据支撑和用户约束，"
-            "不要编造数据，不要修改行程。以结构化 findings 返回问题。\n"
-            f"行程: {itinerary.model_dump_json()}\n"
-            f"用户请求: {request.model_dump_json() if request is not None else '无'}"
+        prompt = VALIDATOR_SEMANTIC_REVIEW.render(
+            itinerary=itinerary.model_dump_json(),
+            request=request.model_dump_json() if request is not None else "无",
         )
         output, error = invoke_structured_output(
             self.model,

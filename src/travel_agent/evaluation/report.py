@@ -16,10 +16,11 @@ from travel_agent.evaluation.dataset import (
     dataset_version,
     load_tasks,
 )
+from travel_agent.prompts import EVALUATION_PROMPT_VERSION
 
 MODEL_NAME = "deterministic-fake-agent"
 MODEL_VERSION = "v1"
-PROMPT_VERSION = "evaluation-prompts-v1"
+PROMPT_VERSION = EVALUATION_PROMPT_VERSION
 TOOL_VERSION = "fake-tools-v1"
 ORCHESTRATION_BY_MODE: dict[str, str] = {
     "multi_agent": "planner_research_validator_graph",

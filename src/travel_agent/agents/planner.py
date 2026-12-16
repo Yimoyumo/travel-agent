@@ -61,6 +61,10 @@ from travel_agent.domain.protocols import (
     FreshnessRequirement,
     ResearchTask,
 )
+from travel_agent.prompts import (
+    CLARIFICATION_PROMPTS,
+    PLANNER_EXTRACT_CONSTRAINTS,
+)
 from travel_agent.services.metrics import MetricsRecorder
 
 
@@ -184,15 +188,7 @@ class PlannerAgent(PlannerItineraryMixin):
             return None
         if text in self._extraction_cache:
             return self._extraction_cache[text]
-        prompt = (
-            "从用户的中文或英文旅行请求中抽取结构化约束。只返回明确或高置信度信息，"
-            "无法确定的字段留空，不要编造。字段包括 origin、destinations、date_range、"
-            "travelers、trip_days、budget_range、intercity_transport"
-            "（train/flight/car/bus/flexible）、local_transport"
-            "（public_transit/walking/cycling/driving/flexible）、interests、"
-            "pace（relaxed/balanced/packed）。\n"
-            f"用户请求: {text}"
-        )
+        prompt = PLANNER_EXTRACT_CONSTRAINTS.render(text=text)
         extracted, _ = invoke_structured_output(
             self.model,
             ExtractedConstraints,
@@ -296,112 +292,49 @@ class PlannerAgent(PlannerItineraryMixin):
         answered_fields = {
             answer.field for answer in request.clarification_answers
         }
+        def _question(field: str) -> ClarificationQuestion:
+            definition = CLARIFICATION_PROMPTS[field]
+            return ClarificationQuestion(
+                question_id=definition.question_id,
+                field=definition.field,
+                prompt=definition.prompt,
+                options=list(definition.options),
+            )
+
         questions: list[ClarificationQuestion] = []
         if not constraints.origin:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-origin",
-                    field="origin",
-                    prompt="请告诉我出发城市（例如：上海）",
-                )
-            )
+            questions.append(_question("origin"))
         if not constraints.destinations:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-destinations",
-                    field="destinations",
-                    prompt="请告诉我目的地城市（例如：杭州）",
-                )
-            )
+            questions.append(_question("destinations"))
         if constraints.date_range is None:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-date_range",
-                    field="date_range",
-                    prompt="请告诉我出行日期范围（例如：2026-12-20 至 2026-12-24）",
-                )
-            )
+            questions.append(_question("date_range"))
         if constraints.travelers is None:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-travelers",
-                    field="travelers",
-                    prompt="请告诉我出行人数（例如：2）",
-                )
-            )
+            questions.append(_question("travelers"))
         if (
             constraints.budget_range is None
             and "budget_range" not in answered_fields
         ):
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-budget_range",
-                    field="budget_range",
-                    prompt="请告诉我整体预算范围（例如：5000，或回复“跳过”使用默认预算）",
-                    options=["5000", "跳过"],
-                )
-            )
+            questions.append(_question("budget_range"))
         if (
             constraints.intercity_transport is None
             and "intercity_transport" not in answered_fields
         ):
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-intercity_transport",
-                    field="intercity_transport",
-                    prompt="城际交通偏好？（火车/飞机/汽车/大巴/都可以）",
-                    options=["train", "flight", "car", "bus", "flexible"],
-                )
-            )
+            questions.append(_question("intercity_transport"))
         if (
             constraints.local_transport is None
             and "local_transport" not in answered_fields
         ):
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-local_transport",
-                    field="local_transport",
-                    prompt="市内交通偏好？（公共交通/步行/骑行/自驾/都可以）",
-                    options=[
-                        "public_transit",
-                        "walking",
-                        "cycling",
-                        "driving",
-                        "flexible",
-                    ],
-                )
-            )
+            questions.append(_question("local_transport"))
         if (
             constraints.trip_days is None
             and constraints.date_range is None
             and "trip_days" not in answered_fields
         ):
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-trip_days",
-                    field="trip_days",
-                    prompt="计划出行几天？（例如：3天，或回复“跳过”使用默认天数）",
-                    options=["3天", "跳过"],
-                )
-            )
+            questions.append(_question("trip_days"))
         if constraints.pace is None and "pace" not in answered_fields:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-pace",
-                    field="pace",
-                    prompt="游玩节奏偏好？（轻松/适中/紧凑，或回复“跳过”使用默认节奏）",
-                    options=["relaxed", "balanced", "packed", "跳过"],
-                )
-            )
+            questions.append(_question("pace"))
         if not constraints.interests and "interests" not in answered_fields:
-            questions.append(
-                ClarificationQuestion(
-                    question_id="q-interests",
-                    field="interests",
-                    prompt="兴趣偏好？（例如：美食、博物馆、自然风光，或回复“跳过”）",
-                    options=["美食", "博物馆", "自然风光", "跳过"],
-                )
-            )
+            questions.append(_question("interests"))
         if questions:
             return AgentResult(
                 agent=AgentRole.PLANNER,

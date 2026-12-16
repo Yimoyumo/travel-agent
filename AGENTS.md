@@ -1,0 +1,108 @@
+# AGENTS.md
+
+本项目是「可复核的旅行规划 Agent」：基于 LangGraph 的 3 Agent（Planner / Research / Validator）+ 确定性服务。详细设计见 `DESIGN.md`，交付文档见 `docs/`。
+
+## 开发环境
+
+- 使用 `uv` 管理依赖与虚拟环境，Python 要求 `>=3.11`（当前 `.venv` 为 3.12）。
+- 依赖源已在 `pyproject.toml` 配置为清华 PyPI 镜像，不要修改该配置。
+- 首次准备或依赖变更后：
+
+```bash
+uv sync --all-extras
+cp .env.example .env
+```
+
+- `.env` 含密钥且已被 `.gitignore` 忽略，不要提交。本地默认使用 Fake Tools 即可跑通测试，真实端到端需要填写 `LLM_API_KEY`、`AMAP_API_KEY`、`FLYAI_API_KEY`、`TAVILY_API_KEY`。
+
+## 常用命令
+
+```bash
+uv run pytest              # 全量测试（215 项，无需真实密钥）
+uv run ruff check .        # Lint（line-length=100，规则 E/F/I/B/UP）
+uv run mypy src evaluation tests  # 严格类型检查
+uv run uvicorn travel_agent.api.app:app --reload  # 启动 FastAPI
+```
+
+也可以用 `Makefile`：`make install`、`make test`、`make lint`、`make type`、`make check`。
+提交前至少运行 Ruff、mypy 与 pytest，保持全部通过。
+
+## 目录结构
+
+```text
+src/travel_agent/
+  config.py        # pydantic-settings 配置，环境变量来自 .env
+  api/             # FastAPI 路由、请求模型、会话服务（app.py / schemas.py / service.py）
+  graph/           # LangGraph 主图编排、状态定义、条件边与中断
+  agents/          # Planner / Research / Validator、模型工厂、结构化输出与解析
+  domain/          # 领域枚举、Pydantic 模型、协议与共享状态
+  services/        # 确定性服务：预算、排程、校验、证据、审批、幂等、检查点、审计、缓存
+  tools/           # 工具注册表、网关、MCP 连接/适配/Schema、规范化、Fake Tools、写工具
+  rendering/       # 行程卡片与交付包渲染
+  evaluation/      # 评估运行器、数据集、场景与报告
+evaluation/        # 固定 12 题评估集与说明（README.md / tasks.json / models.py）
+tests/             # pytest 测试，conftest.py 自动隔离本地 .env
+docs/              # 技术报告、评估结果、演示脚本等
+```
+
+## 架构与修改约定
+
+- 流程主线：需求澄清 → 并行查数 → 生成行程 → 独立校验 → 用户审批 → 保存交付包。
+- Planner 统一编排，Research 统一并复查数，Validator 只做语义审查与问题定位；最终硬约束（预算、排程、时间冲突、来源/状态、链接）必须由 `services/` 中的确定性代码把关，不能只依赖 LLM。
+- 用户澄清和审批通过 LangGraph `interrupt` 实现；跨进程恢复依赖 SQLite Checkpointer，幂等与审批存储同样持久化。
+- 所有事实必须携带证据（来源、抓取时间、状态、查询参数、链接）；查不到时标记「待确认」或「估算」，不得虚构实时信息。
+- 业务查询只读；任何保存都必须经过用户审批、权限校验、幂等去重与结构化审计。禁止自动订票、下单或支付。
+- MCP 数据源固定为 12306、高德、飞猪（FlyAI，Node/npx）、Trip.com（`china-travel-mcp==1.0.2`，uvx）、Tavily；优先通过现有 MCP 适配，不要手写供应商 HTTP 接口。Trip.com 版本已在依赖锁定，勿随意升级。
+- 依赖通过 `uv add` / `uv sync` 管理并同步更新 `uv.lock`；不要手工编辑锁文件。
+- `tests/conftest.py` 会自动清空环境变量与 `.env` 配置，测试应保持确定性且不依赖真实网络或密钥；需要真实服务的测试用显式标记或跳过。
+- 代码风格遵循现有分层：领域模型放 `domain/`，确定性逻辑放 `services/`，外部工具适配放 `tools/`，编排放 `graph/`，避免把业务逻辑堆进 API 路由或 Agent 提示词。
+
+## 代码规范
+
+### 通用约定
+
+- 目标 Python 3.11+，所有模块文件顶部写 `from __future__ import annotations`。
+- 类型标注完整，满足 `mypy --strict`：公共函数/方法写参数和返回类型，避免无类型 `dict`/`list`（用 `dict[str, Any]` 等）；可选值用 `X | None`，不要用 `Optional[X]`。
+- 导入顺序遵循 Ruff `I` 规则：标准库 → 第三方 → 本项目 `travel_agent.*`；第三方和项目内部使用绝对导入。集合类型优先从 `collections.abc` 导入（`Sequence`、`Awaitable`、`Callable` 等）。
+- 行宽上限 100 字符；格式与可自动修复项以 `uv run ruff check . --fix` 为准，不要手工调整 import 顺序。
+- 代码标识符、模块/函数 docstring 使用英文；面向用户的中文文案、领域名称和交付文档可以使用中文。模块和公共类/函数应有简短 docstring。
+- 使用现代语法：`match`、`StrEnum`、内置泛型（`list[str]`、`dict[str, Any]`）、`datetime.UTC`；不要新增 `typing.Optional`/`Dict`/`List` 等旧写法。
+- 金额计算统一使用 `Decimal` 并按 `ROUND_HALF_UP` 保留两位小数，不要把浮点累计结果直接作为权威金额；需要返回金额时再转 `float`。
+- 不要用裸 `except`/宽泛吞异常；外部工具失败应转换为结构化 `ToolError`/`ToolFailure` 并标记 `ErrorLayer`，保持可重试性判断。
+- LLM 提示词、澄清问题文案与提示词版本统一放在 `src/travel_agent/prompts.py`，Agent 通过模板渲染获取，不要在业务代码里散落提示词字符串；修改提示词时同步更新模板版本/测试。
+
+### 数据模型与领域层
+
+- 领域模型继承 `DomainModel`（`extra="forbid"`、`validate_assignment=True`、去除字符串首尾空白），不要直接裸继承 `BaseModel` 来定义业务模型。
+- 在字段上用 `Field` 声明约束（`min_length`、`ge`、`pattern` 等）；跨字段约束用 `@model_validator(mode="after")`。
+- 枚举统一放在 `domain/enums.py`，使用 `StrEnum`，新增状态/类型时同步检查序列化与渲染。
+- ID 使用 `new_id(prefix)`，时间使用 `utc_now()`，保持带时区 UTC 时间；不要在业务代码里散落 `datetime.now()`。
+- `ParentState` 顶层共享字段固定为 `STATE_FIELDS` 定义的 8 个，不要随意增加顶层字段；扩展状态走既有 reducer/合并函数，避免破坏检查点与跨进程恢复。
+
+### 服务与工具
+
+- 确定性计算和校验放在 `services/`，写成纯函数或显式依赖的类，便于单测；不要依赖 LLM 输出作为最终硬约束结果。
+- 函数有多个可选配置时使用 keyword-only 参数（`*, travelers: int = 1, limit: float | None = None`），避免位置参数歧义。
+- 工具名称使用动词-名词短横线格式（如 `search-pois`、`save-itinerary`），新增工具必须提供合法 JSON Schema、副作用级别、超时、重试/限流/缓存策略，并在 `tools/registry.py` 注册。
+- 写工具必须声明为 `SideEffectLevel.WRITE`，并依赖审批、权限 scope、幂等与审计链路；不要把审批或权限校验写在路由里绕过网关。
+- MCP 适配保持分层：连接配置在 `mcp_connections.py`、Schema 处理在 `mcp_schemas.py`、结果规范化在 `normalizers.py`，不要把供应商字段细节泄漏到 Agent 或领域模型中。
+- 所有外部查询结果转换为统一领域模型/证据结构，并保留来源、抓取时间、状态、查询参数和链接；缺失信息显式标记，不要编造默认事实。
+
+### API 与图编排
+
+- API 路由只负责请求/响应转换与调用 `api/service.py`，业务编排放 `graph/`/`agents/`，确定性逻辑放 `services/`。
+- 图节点应可重入、幂等，并通过条件边表达修复/审批分支；用户交互只通过 `interrupt`，不要在节点内阻塞等待输入。
+- 修改图状态、检查点或中断行为时，同步考虑恢复、重放与幂等（参考 `tests/test_graph_recovery.py`、`tests/test_idempotency.py`、`tests/test_graph_interrupts.py`）。
+
+### 测试与质量
+
+- 测试文件命名为 `tests/test_<module>.py`，使用 pytest 函数风格与 `pytest-asyncio`（`asyncio_mode = "auto"`）；依赖通过 fixture/构造参数注入，不访问真实网络或读取真实 `.env`。
+- 新增行为应有对应测试，覆盖正常路径、边界条件、结构化错误/错误层以及必要的恢复或幂等场景；避免只测 happy path。
+- 不修改既有测试预期来迁就实现错误，除非需求明确变更；评估集题目和判定口径固定，不要改动 `evaluation/tasks.json`。
+- 提交前运行 `uv run ruff check .`、`uv run mypy src evaluation tests`、`uv run pytest`；三者必须全部通过。
+
+## 评估
+
+- 固定评估集位于 `evaluation/tasks.json`，口径与字段说明见 `evaluation/README.md`，不得随实验轮次修改题目。
+- 评估集校验：`uv run pytest tests/test_evaluation_set.py`。
+- 修改评估运行器或指标时，同步更新对应测试（`tests/test_evaluation_runner.py`、`tests/test_evaluation_set.py`）及必要的文档。

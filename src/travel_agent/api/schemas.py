@@ -152,6 +152,7 @@ class ResumeRequest(BaseModel):
         return self
 
     def clarification_payload(self) -> Any:
+        """Return the payload carrying clarification answers, if any."""
         if self.payload is not None:
             return self.payload
         if self.answers is not None:

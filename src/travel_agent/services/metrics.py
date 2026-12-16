@@ -49,6 +49,7 @@ class MetricsRecorder:
         self._lock = threading.Lock()
 
     def record(self, record: CallRecord) -> CallRecord:
+        """Append one call record and return it."""
         with self._lock:
             self._records.append(record)
         return record
@@ -68,6 +69,7 @@ class MetricsRecorder:
         node: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> CallRecord:
+        """Record a tool invocation with latency, retry and cache metadata."""
         return self.record(
             CallRecord(
                 call_id=call_id or new_id("call"),
@@ -100,6 +102,7 @@ class MetricsRecorder:
         node: str | None = None,
         metadata: dict[str, Any] | None = None,
     ) -> CallRecord:
+        """Record an LLM invocation with token usage, latency and estimated cost."""
         return self.record(
             CallRecord(
                 call_id=call_id or new_id("call"),
@@ -119,6 +122,7 @@ class MetricsRecorder:
 
     @property
     def records(self) -> list[CallRecord]:
+        """Return a snapshot copy of all recorded calls."""
         with self._lock:
             return list(self._records)
 
@@ -145,6 +149,7 @@ class MetricsRecorder:
         )
 
     def error_layer_counts(self) -> dict[ErrorLayer, int]:
+        """Count recorded failures grouped by error layer."""
         counts: dict[ErrorLayer, int] = {}
         for record in self.records:
             if record.error_layer is not None:
@@ -152,5 +157,6 @@ class MetricsRecorder:
         return counts
 
     def reset(self) -> None:
+        """Clear all recorded call metrics."""
         with self._lock:
             self._records.clear()

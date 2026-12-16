@@ -56,6 +56,7 @@ class FakeTool:
 
     @property
     def call_count(self) -> int:
+        """Return the number of recorded invocations."""
         return len(self.calls)
 
 

@@ -54,7 +54,11 @@ from travel_agent.tools.registry import ToolRegistry
 
 
 class MCPClientProtocol(Protocol):
-    async def get_tools(self, *, server_name: str | None = None) -> Sequence[Any]: ...
+    """Minimal client protocol for listing tools from MCP servers."""
+
+    async def get_tools(self, *, server_name: str | None = None) -> Sequence[Any]:
+        """Return discovered tool descriptors, optionally for one server."""
+        ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -676,6 +680,7 @@ class MCPToolAdapter:
         *,
         replace: bool = False,
     ) -> dict[str, ToolSpec]:
+        """Register all canonical MCP-backed tools on ``registry``."""
         await self.discover()
         specs = canonical_tool_specs()
         for capability, spec in _CANONICAL_SPECS.items():
@@ -710,6 +715,7 @@ class MCPToolAdapter:
         capability: Capability,
         params: Mapping[str, Any],
     ) -> dict[str, Any]:
+        """Execute a canonical capability against bound MCP tools with fallback."""
         resolved_params = normalize_canonical_params(capability, params)
         validate_canonical_params(capability, resolved_params)
         await self.discover()

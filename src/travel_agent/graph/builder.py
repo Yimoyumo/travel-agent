@@ -181,6 +181,7 @@ class TravelGraphBuilder:
 
     # Convenience alias used by callers that use build().
     def build(self) -> CompiledStateGraph[ParentState, None, ParentState, ParentState]:
+        """Compile and return the travel-planning graph."""
         return self.compile()
 
     def close(self) -> None:

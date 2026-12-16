@@ -65,6 +65,7 @@ class TTLCache:
             )
 
     def get(self, key: str) -> Any | None:
+        """Return the cached value for ``key``, or None when absent or expired."""
         entry = self.get_entry(key)
         return None if entry is None else entry.value
 
@@ -84,10 +85,12 @@ class TTLCache:
             self._evict_locked(now)
 
     def invalidate(self, key: str) -> bool:
+        """Remove one entry and return whether it was present."""
         with self._lock:
             return self._entries.pop(key, None) is not None
 
     def clear(self) -> None:
+        """Remove all cache entries."""
         with self._lock:
             self._entries.clear()
 

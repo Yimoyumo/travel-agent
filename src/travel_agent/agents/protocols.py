@@ -21,18 +21,26 @@ from travel_agent.tools.base import ToolContext
 class PlannerLike(Protocol):
     """Planner surface used by the parent graph."""
 
-    def enrich_request(self, request: TravelRequest) -> TravelRequest: ...
+    def enrich_request(self, request: TravelRequest) -> TravelRequest:
+        """Return a request enriched with default assumptions and constraints."""
+        ...
 
-    def clarify(self, request: TravelRequest) -> AgentResult: ...
+    def clarify(self, request: TravelRequest) -> AgentResult:
+        """Ask structured clarification questions for an incomplete request."""
+        ...
 
     def apply_clarification_answers(
         self,
         request: TravelRequest,
         payload: object,
         questions: list[ClarificationQuestion] | None = None,
-    ) -> TravelRequest: ...
+    ) -> TravelRequest:
+        """Apply user clarification answers and return the updated request."""
+        ...
 
-    def plan_research(self, request: TravelRequest) -> AgentResult: ...
+    def plan_research(self, request: TravelRequest) -> AgentResult:
+        """Build a research plan and task for the request."""
+        ...
 
     def generate_itinerary(
         self,
@@ -46,7 +54,9 @@ class PlannerLike(Protocol):
         feedback: str | None = None,
         repair_actions: list[str] | None = None,
         previous: Itinerary | None = None,
-    ) -> AgentResult: ...
+    ) -> AgentResult:
+        """Generate a new or revised itinerary from research results."""
+        ...
 
     def prepare_repair(
         self,
@@ -58,7 +68,9 @@ class PlannerLike(Protocol):
         candidates: list[Candidate],
         *,
         next_revision: int,
-    ) -> AgentResult: ...
+    ) -> AgentResult:
+        """Prepare repair actions for a failed validation or rejected approval."""
+        ...
 
 
 class ResearchLike(Protocol):
@@ -68,7 +80,9 @@ class ResearchLike(Protocol):
         self,
         task: ResearchTask,
         context: ToolContext | None = None,
-    ) -> ResearchResult: ...
+    ) -> ResearchResult:
+        """Execute the research task and return evidence and candidates."""
+        ...
 
 
 class ValidatorLike(Protocol):
@@ -82,7 +96,9 @@ class ValidatorLike(Protocol):
         request: TravelRequest,
         *,
         now: datetime | None = None,
-    ) -> AgentResult: ...
+    ) -> AgentResult:
+        """Semantically review an itinerary and return validation findings."""
+        ...
 
 
 __all__ = ["PlannerLike", "ResearchLike", "ValidatorLike"]

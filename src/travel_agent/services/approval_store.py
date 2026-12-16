@@ -295,6 +295,7 @@ class ApprovalStore:
         )
 
     def close(self) -> None:
+        """Close the underlying SQLite connection."""
         with self._lock:
             self._conn.close()
 

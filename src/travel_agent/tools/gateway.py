@@ -50,6 +50,7 @@ class _SlidingWindowRateLimiter:
         self._lock = threading.Lock()
 
     def allow(self, key: str, limit: RateLimit) -> bool:
+        """Record a call for ``key`` when the sliding window allows it."""
         now = float(self._clock())
         cutoff = now - limit.period_seconds
         with self._lock:
@@ -62,6 +63,7 @@ class _SlidingWindowRateLimiter:
             return True
 
     def reset(self) -> None:
+        """Clear all recorded call timestamps."""
         with self._lock:
             self._calls.clear()
 

@@ -72,9 +72,13 @@ class IdempotencyRecord(DomainModel):
 class IdempotencyStore(Protocol):
     """Storage interface for idempotent tool results."""
 
-    def get(self, key: str) -> IdempotencyRecord | None: ...
+    def get(self, key: str) -> IdempotencyRecord | None:
+        """Return the stored record for ``key``, or None when absent."""
+        ...
 
-    def put(self, record: IdempotencyRecord) -> None: ...
+    def put(self, record: IdempotencyRecord) -> None:
+        """Store or replace the record for its idempotency key."""
+        ...
 
 
 class InMemoryIdempotencyStore:
@@ -94,6 +98,7 @@ class InMemoryIdempotencyStore:
         self._lock = threading.Lock()
 
     def get(self, key: str) -> IdempotencyRecord | None:
+        """Return a defensive copy of a live record, or None when absent/expired."""
         now = float(self._clock())
         with self._lock:
             stored = self._records.get(key)
@@ -106,6 +111,7 @@ class InMemoryIdempotencyStore:
             return record.model_copy(deep=True)
 
     def put(self, record: IdempotencyRecord) -> None:
+        """Store a defensive copy of ``record`` with the configured TTL."""
         expires_at = (
             None if self._ttl_seconds is None else float(self._clock()) + self._ttl_seconds
         )
@@ -113,14 +119,17 @@ class InMemoryIdempotencyStore:
             self._records[record.key] = (record.model_copy(deep=True), expires_at)
 
     def delete(self, key: str) -> bool:
+        """Remove one record and return whether it was present."""
         with self._lock:
             return self._records.pop(key, None) is not None
 
     def clear(self) -> None:
+        """Remove all stored records."""
         with self._lock:
             self._records.clear()
 
     def __len__(self) -> int:
+        """Return the number of stored records."""
         return len(self._records)
 
 
@@ -163,6 +172,7 @@ class SqliteIdempotencyStore:
             )
 
     def get(self, key: str) -> IdempotencyRecord | None:
+        """Fetch a live record from SQLite, deleting it when expired."""
         now = float(self._clock())
         with self._lock:
             row = self._conn.execute(
@@ -182,6 +192,7 @@ class SqliteIdempotencyStore:
             return IdempotencyRecord.model_validate_json(str(record_json))
 
     def put(self, record: IdempotencyRecord) -> None:
+        """Upsert a record into SQLite with the configured TTL."""
         record_json = record.model_dump_json()
         expires_at = (
             None
@@ -212,6 +223,7 @@ class SqliteIdempotencyStore:
             )
 
     def delete(self, key: str) -> bool:
+        """Delete one record from SQLite and return whether a row was removed."""
         with self._lock, self._conn:
             cursor = self._conn.execute(
                 "DELETE FROM idempotency_records WHERE key = ?",
@@ -220,10 +232,12 @@ class SqliteIdempotencyStore:
             return cursor.rowcount > 0
 
     def clear(self) -> None:
+        """Delete all idempotency records from SQLite."""
         with self._lock, self._conn:
             self._conn.execute("DELETE FROM idempotency_records")
 
     def close(self) -> None:
+        """Close the underlying SQLite connection."""
         with self._lock:
             self._conn.close()
 

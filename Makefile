@@ -1,4 +1,4 @@
-.PHONY: install test lint type check
+.PHONY: install test lint type pylint check
 
 install:
 	uv sync --all-extras
@@ -12,4 +12,7 @@ lint:
 type:
 	uv run mypy src
 
-check: lint type test
+pylint:
+	uv run --with pylint pylint -E src/travel_agent evaluation
+
+check: lint type pylint test

@@ -18,14 +18,15 @@ cp .env.example .env
 ## 常用命令
 
 ```bash
-uv run pytest              # 全量测试（215 项，无需真实密钥）
+uv run pytest              # 全量测试（无需真实密钥）
 uv run ruff check .        # Lint（line-length=100，规则 E/F/I/B/UP）
 uv run mypy src evaluation tests  # 严格类型检查
+uv run --with pylint pylint -E src/travel_agent evaluation  # Pylint 静态检查
 uv run uvicorn travel_agent.api.app:app --reload  # 启动 FastAPI
 ```
 
-也可以用 `Makefile`：`make install`、`make test`、`make lint`、`make type`、`make check`。
-提交前至少运行 Ruff、mypy 与 pytest，保持全部通过。
+也可以用 `Makefile`：`make install`、`make test`、`make lint`、`make type`、`make pylint`、`make check`。
+提交前至少运行 Ruff、mypy、Pylint 与 pytest，保持全部通过；代码写完后必须用 Pylint 做静态检查。
 
 ## 目录结构
 
@@ -99,7 +100,7 @@ docs/              # 技术报告、评估结果、演示脚本等
 - 测试文件命名为 `tests/test_<module>.py`，使用 pytest 函数风格与 `pytest-asyncio`（`asyncio_mode = "auto"`）；依赖通过 fixture/构造参数注入，不访问真实网络或读取真实 `.env`。
 - 新增行为应有对应测试，覆盖正常路径、边界条件、结构化错误/错误层以及必要的恢复或幂等场景；避免只测 happy path。
 - 不修改既有测试预期来迁就实现错误，除非需求明确变更；评估集题目和判定口径固定，不要改动 `evaluation/tasks.json`。
-- 提交前运行 `uv run ruff check .`、`uv run mypy src evaluation tests`、`uv run pytest`；三者必须全部通过。
+- 提交前运行 `uv run ruff check .`、`uv run mypy src evaluation tests`、`uv run --with pylint pylint -E src/travel_agent evaluation`、`uv run pytest`；必须全部通过。代码写完后要用 Pylint 做静态检查，发现错误级问题（error）必须修复。
 
 ## 评估
 

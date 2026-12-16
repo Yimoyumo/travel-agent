@@ -846,6 +846,72 @@ def test_html_amap_enhancement_groups_facts_and_deeplinks() -> None:
     assert render_itinerary_html(itinerary, evidence) == output
 
 
+def test_amap_enhancement_renders_real_amap_weather_fields() -> None:
+    itinerary = make_itinerary()
+    evidence = [
+        Evidence(
+            evidence_id="ev-amap-weather-real",
+            provider="amap",
+            capability=Capability.WEATHER,
+            query="杭州 2026-12-20",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="杭州天气",
+            data={
+                "city": "杭州",
+                "date": "2026-12-20",
+                "dayweather": "晴",
+                "nightweather": "多云",
+                "daytemp": "18",
+                "nighttemp": "8",
+                "daywind": "北风",
+                "nightwind": "东北风",
+                "daypower": "1-3",
+                "nightpower": "1-3",
+            },
+        )
+    ]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    output = render_itinerary_html(itinerary, evidence)
+
+    for expected in (
+        "日期: 2026-12-20",
+        "白天天气: 晴",
+        "夜间天气: 多云",
+        "最高温: 18",
+        "最低温: 8",
+        "白天风向: 北风",
+        "夜间风向: 东北风",
+        "白天风力: 1-3",
+        "夜间风力: 1-3",
+    ):
+        assert expected in markdown
+    for expected in (
+        "日期",
+        "2026-12-20",
+        "白天天气",
+        "晴",
+        "夜间天气",
+        "多云",
+        "最高温",
+        "18",
+        "最低温",
+        "8",
+        "白天风向",
+        "北风",
+        "夜间风向",
+        "东北风",
+        "白天风力",
+        "1-3",
+        "夜间风力",
+    ):
+        assert expected in output
+    assert "温度" not in markdown
+    assert "温度" not in output
+
+
 def test_amap_enhancement_section_omitted_without_amap_evidence() -> None:
     itinerary = make_itinerary()
     evidence = make_evidence()

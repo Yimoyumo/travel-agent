@@ -167,6 +167,9 @@ class ResearchAgent:
         evidence_by_id: dict[str, Evidence] = {}
         candidates_by_key: dict[tuple[str, str], Candidate] = {}
         poi_candidates: list[Candidate] = []
+        detail_candidates_by_key: dict[tuple[str, str], Candidate] = {}
+        detail_candidates_by_request: dict[str, Candidate] = {}
+        detail_evidence_by_request: dict[str, list[Evidence]] = {}
         success_count = 0
 
         first_calls, missing_first = self._plan_calls_for_capabilities(
@@ -257,6 +260,20 @@ class ResearchAgent:
                 for candidate in normalized_candidates:
                     if isinstance(keyword, str):
                         candidate.data["keyword"] = keyword
+            if call.capability is Capability.POI_DETAIL:
+                requested_id = call.params.get("poi_id")
+                request_key = requested_id if isinstance(requested_id, str) else None
+                if request_key is not None:
+                    detail_evidence_by_request.setdefault(request_key, []).extend(
+                        normalized_evidence
+                    )
+                for candidate in normalized_candidates:
+                    detail_candidates_by_key[candidate.key] = candidate
+                    if (
+                        request_key is not None
+                        and request_key not in detail_candidates_by_request
+                    ):
+                        detail_candidates_by_request[request_key] = candidate
             for item in normalized_evidence:
                 evidence_by_id[item.evidence_id] = item
             for candidate in normalized_candidates:
@@ -280,9 +297,56 @@ class ResearchAgent:
             first_results = []
         for call, result in zip(first_calls, first_results, strict=True):
             consume(call, result)
+        private.planned_calls = len(first_calls)
+
+        has_poi_detail = Capability.POI_DETAIL in second_phase_caps
+        other_second_phase_caps = [
+            capability
+            for capability in second_phase_caps
+            if capability is not Capability.POI_DETAIL
+        ]
+        if has_poi_detail:
+            detail_calls = self._plan_second_phase_calls(
+                [Capability.POI_DETAIL],
+                task,
+                poi_candidates,
+                failures,
+                failed_capabilities,
+                private,
+            )
+            if len(detail_calls) > remaining_budget:
+                private.warnings.append(
+                    f"POI 详情查询共 {len(detail_calls)} 次调用，已按剩余工具预算裁剪为 "
+                    f"{remaining_budget} 次"
+                )
+                detail_calls = detail_calls[:remaining_budget]
+            remaining_budget -= len(detail_calls)
+            private.planned_calls += len(detail_calls)
+
+            if detail_calls:
+                detail_results = await asyncio.gather(
+                    *(
+                        self.gateway.execute(call.tool_name, call.params, tool_context)
+                        for call in detail_calls
+                    )
+                )
+            else:
+                detail_results = []
+            for call, result in zip(detail_calls, detail_results, strict=True):
+                consume(call, result)
+
+            refreshed_pois = self._refresh_poi_candidates(
+                poi_candidates,
+                detail_candidates_by_key,
+                detail_candidates_by_request,
+                detail_evidence_by_request,
+            )
+            poi_candidates = refreshed_pois
+            for poi in refreshed_pois:
+                candidates_by_key[poi.key] = poi
 
         second_calls = self._plan_second_phase_calls(
-            second_phase_caps,
+            other_second_phase_caps,
             task,
             poi_candidates,
             failures,
@@ -307,8 +371,7 @@ class ResearchAgent:
             second_results = []
         for call, result in zip(second_calls, second_results, strict=True):
             consume(call, result)
-
-        private.planned_calls = len(first_calls) + len(second_calls)
+        private.planned_calls += len(second_calls)
 
         if failures:
             status = ResearchStatus.FAILED if success_count == 0 else ResearchStatus.PARTIAL
@@ -363,6 +426,28 @@ class ResearchAgent:
                     )
                 )
         return calls, missing
+
+    def _refresh_poi_candidates(
+        self,
+        poi_candidates: Sequence[Candidate],
+        detail_candidates_by_key: Mapping[tuple[str, str], Candidate],
+        detail_candidates_by_request: Mapping[str, Candidate],
+        detail_evidence_by_request: Mapping[str, Sequence[Evidence]],
+    ) -> list[Candidate]:
+        """Replace or enrich selected POIs with data returned by POI detail calls."""
+
+        refreshed: list[Candidate] = []
+        for poi in poi_candidates:
+            detail = detail_candidates_by_key.get(poi.key)
+            if detail is None:
+                detail = detail_candidates_by_request.get(poi.external_id)
+            if detail is not None:
+                refreshed.append(_merge_detail_candidate(poi, detail))
+                continue
+            evidence_items = detail_evidence_by_request.get(poi.external_id, ())
+            enriched = _backfill_candidate_from_detail_evidence(poi, evidence_items)
+            refreshed.append(enriched if enriched is not None else poi)
+        return refreshed
 
     def _plan_second_phase_calls(
         self,
@@ -814,6 +899,78 @@ def _parse_mcp_envelope(data: Any) -> NormalizedMCPResult | None:
     if not _ENVELOPE_KEYS.issubset(set(data)):
         return None
     return NormalizedMCPResult.model_validate(dict(data))
+
+
+_COORDINATE_DATA_KEYS: tuple[str, ...] = (
+    "lng",
+    "lon",
+    "longitude",
+    "lat",
+    "latitude",
+    "location",
+    "coordinates",
+    "coordinate",
+    "position",
+)
+_DETAIL_BACKFILL_KEYS: tuple[str, ...] = (
+    "location",
+    "lng",
+    "lon",
+    "longitude",
+    "lat",
+    "latitude",
+    "address",
+    "formatted_address",
+    "city",
+)
+
+
+def _merge_detail_candidate(original: Candidate, detail: Candidate) -> Candidate:
+    """Use detail values while preserving non-conflicting fields from POI search."""
+
+    merged_data = dict(original.data)
+    if _coordinates_from_mapping(detail.data) is not None:
+        for key in _COORDINATE_DATA_KEYS:
+            merged_data.pop(key, None)
+    merged_data.update(detail.data)
+    return detail.model_copy(
+        update={
+            "data": merged_data,
+            "price": detail.price if detail.price is not None else original.price,
+            "summary": detail.summary or original.summary,
+            "city": detail.city or original.city,
+            "source_url": detail.source_url or original.source_url,
+            "action_url": detail.action_url or original.action_url,
+            "link_type": (
+                detail.link_type if detail.link_type is not LinkType.NONE else original.link_type
+            ),
+        }
+    )
+
+
+def _backfill_candidate_from_detail_evidence(
+    original: Candidate,
+    evidence_items: Sequence[Evidence],
+) -> Candidate | None:
+    """Copy only real detail-returned coordinates/address into a POI candidate."""
+
+    detail_data: dict[str, Any] = {}
+    for evidence in evidence_items:
+        for key in _DETAIL_BACKFILL_KEYS:
+            if key in detail_data or key not in evidence.data:
+                continue
+            value = evidence.data.get(key)
+            if value is None or (isinstance(value, str) and not value.strip()):
+                continue
+            detail_data[key] = value
+    if not detail_data:
+        return None
+    merged_data = dict(original.data)
+    if _coordinates_from_mapping(detail_data) is not None:
+        for key in _COORDINATE_DATA_KEYS:
+            merged_data.pop(key, None)
+    merged_data.update(detail_data)
+    return original.model_copy(update={"data": merged_data})
 
 
 def _candidate_coordinates(candidate: Candidate) -> tuple[float, float] | None:

@@ -50,6 +50,84 @@ SAVE_ITINERARY_SCHEMA: dict[str, Any] = {
 }
 
 
+def _collect_poi_records(value: Any, records: dict[str, dict[str, Any]]) -> None:
+    """Collect raw POI dicts from scripted fake response shapes."""
+
+    if isinstance(value, dict):
+        raw_id = value.get("id", value.get("poi_id"))
+        if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool):
+            records[str(raw_id)] = dict(value)
+        return
+    if isinstance(value, list):
+        for item in value:
+            _collect_poi_records(item, records)
+
+
+def _make_poi_detail_response(
+    records: dict[str, dict[str, Any]],
+    default_locations: dict[str, str],
+    fetched_at: Any,
+) -> Any:
+    """Build a dynamically populated normalized POI detail response.
+
+    The response mirrors real ``maps_search_detail`` output: it always carries
+    ``id``, ``name``, ``address``, ``location`` (``lng,lat``) and ``city`` while
+    keeping any extra scripted POI fields such as ``price`` or ``opening_hours``.
+    """
+
+    def _respond(params: dict[str, Any], context: ToolContext) -> Any:
+        del context
+        raw_id = params.get("poi_id")
+        poi_id = str(raw_id) if raw_id is not None else ""
+        raw = dict(records.get(poi_id, {}))
+        name_value = raw.get("name")
+        name = name_value if isinstance(name_value, str) and name_value.strip() else f"POI {poi_id}"
+        city_value = raw.get("city")
+        city = city_value if isinstance(city_value, str) and city_value.strip() else "杭州"
+        location_value = raw.get("location")
+        if isinstance(location_value, str) and location_value.strip():
+            location = location_value
+        else:
+            lng = raw.get("lng")
+            lat = raw.get("lat")
+            if (
+                isinstance(lng, (int, float))
+                and not isinstance(lng, bool)
+                and isinstance(lat, (int, float))
+                and not isinstance(lat, bool)
+            ):
+                location = f"{lng},{lat}"
+            else:
+                location = default_locations.get(poi_id, "120.15,30.28")
+        address_value = raw.get("address")
+        address = (
+            address_value
+            if isinstance(address_value, str) and address_value.strip()
+            else f"{city}{name}"
+        )
+        item = dict(raw)
+        item.update(
+            {
+                "id": poi_id,
+                "name": name,
+                "address": address,
+                "location": location,
+                "city": city,
+            }
+        )
+        return normalize_mcp_result(
+            {"pois": [item]},
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query=poi_id,
+            fetched_at=fetched_at,
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json")
+
+    return _respond
+
+
 def make_fake_tools(
     *,
     poi_responses: list[Any] | None = None,
@@ -80,6 +158,26 @@ def make_fake_tools(
         ],
         max_retries=0,
     )
+    default_poi_records = [
+        {
+            "id": "poi-1",
+            "name": "西湖",
+            "price": 60,
+            "city": "杭州",
+            "summary": "经典湖景",
+        },
+        {
+            "id": "poi-2",
+            "name": "灵隐寺",
+            "price": 45,
+            "city": "杭州",
+            "summary": "古刹",
+        },
+    ]
+    poi_records: dict[str, dict[str, Any]] = {}
+    _collect_poi_records(default_poi_records, poi_records)
+    if poi_responses is not None:
+        _collect_poi_records(poi_responses, poi_records)
     poi = make_fake_tool(
         name="search-pois",
         capability=Capability.POI,
@@ -90,26 +188,7 @@ def make_fake_tools(
         },
         required=["city", "keyword"],
         responses=poi_responses,
-        default_response=[
-            {
-                "id": "poi-1",
-                "name": "西湖",
-                "price": 60,
-                "city": "杭州",
-                "lng": 120.15,
-                "lat": 30.28,
-                "summary": "经典湖景",
-            },
-            {
-                "id": "poi-2",
-                "name": "灵隐寺",
-                "price": 45,
-                "city": "杭州",
-                "lng": 120.13,
-                "lat": 30.24,
-                "summary": "古刹",
-            },
-        ],
+        default_response=default_poi_records,
         cache_ttl_seconds=poi_cache_ttl,
         max_retries=0,
     )
@@ -220,20 +299,20 @@ def make_fake_tools(
         ],
         max_retries=0,
     )
+    detail_fetched_at = utc_now()
     poi_detail = make_fake_tool(
         name="get-poi-detail",
         capability=Capability.POI_DETAIL,
         properties={"poi_id": {"type": "string"}},
         required=["poi_id"],
-        default_response=normalize_mcp_result(
-            {"results": []},
-            provider="amap",
-            capability=Capability.POI_DETAIL,
-            query="poi_detail",
-            fetched_at=utc_now(),
-            ttl=3600,
-            status=EvidenceStatus.LIVE,
-        ).model_dump(mode="json"),
+        default_response=_make_poi_detail_response(
+            poi_records,
+            {
+                "poi-1": "120.15,30.28",
+                "poi-2": "120.13,30.24",
+            },
+            detail_fetched_at,
+        ),
         max_retries=0,
     )
     nearby = make_fake_tool(

@@ -253,6 +253,90 @@ def _scenario_for(task: EvalTask, request: TravelRequest) -> ScenarioData:
     )
 
 
+def _collect_poi_records(value: Any, records: dict[str, dict[str, Any]]) -> None:
+    """Collect raw POI dicts from scenario scripted responses."""
+
+    if isinstance(value, dict):
+        raw_id = value.get("id", value.get("poi_id"))
+        if isinstance(raw_id, (str, int)) and not isinstance(raw_id, bool):
+            records[str(raw_id)] = dict(value)
+        return
+    if isinstance(value, list):
+        for item in value:
+            _collect_poi_records(item, records)
+
+
+def _make_poi_detail_response(
+    scenario: ScenarioData,
+    destination: str,
+    fetched_at: Any,
+) -> Any:
+    """Build a dynamic normalized POI detail response for fake evaluation tools."""
+
+    records: dict[str, dict[str, Any]] = {}
+    _collect_poi_records(scenario.poi_responses, records)
+
+    def _respond(params: dict[str, Any], context: ToolContext) -> Any:
+        del context
+        raw_id = params.get("poi_id")
+        poi_id = str(raw_id) if raw_id is not None else ""
+        raw = dict(records.get(poi_id, {}))
+        name_value = raw.get("name")
+        name = (
+            name_value
+            if isinstance(name_value, str) and name_value.strip()
+            else f"{destination}景点"
+        )
+        city_value = raw.get("city")
+        city = (
+            city_value
+            if isinstance(city_value, str) and city_value.strip()
+            else destination
+        )
+        location_value = raw.get("location")
+        if isinstance(location_value, str) and location_value.strip():
+            location = location_value
+        else:
+            lng = raw.get("lng")
+            lat = raw.get("lat")
+            if (
+                isinstance(lng, (int, float))
+                and not isinstance(lng, bool)
+                and isinstance(lat, (int, float))
+                and not isinstance(lat, bool)
+            ):
+                location = f"{lng},{lat}"
+            else:
+                location = "120.15,30.28"
+        address_value = raw.get("address")
+        address = (
+            address_value
+            if isinstance(address_value, str) and address_value.strip()
+            else f"{city}{name}"
+        )
+        item = dict(raw)
+        item.update(
+            {
+                "id": poi_id,
+                "name": name,
+                "address": address,
+                "location": location,
+                "city": city,
+            }
+        )
+        return normalize_mcp_result(
+            {"pois": [item]},
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query=poi_id,
+            fetched_at=fetched_at,
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json")
+
+    return _respond
+
+
 def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -> TaskToolkit:
     """Build fake tools, gateway and fake write handler for one task."""
 
@@ -393,15 +477,11 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
         capability=Capability.POI_DETAIL,
         properties={"poi_id": {"type": "string"}},
         required=["poi_id"],
-        default_response=normalize_mcp_result(
-            {"results": []},
-            provider="amap",
-            capability=Capability.POI_DETAIL,
-            query=dest,
-            fetched_at=utc_now(),
-            ttl=3600,
-            status=EvidenceStatus.LIVE,
-        ).model_dump(mode="json"),
+        default_response=_make_poi_detail_response(
+            scenario,
+            dest,
+            utc_now(),
+        ),
         max_retries=0,
     )
     nearby = make_fake_tool(

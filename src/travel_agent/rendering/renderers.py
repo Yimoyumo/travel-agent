@@ -10,8 +10,9 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -22,6 +23,7 @@ from travel_agent.domain.enums import (
     EvidenceStatus,
     InformationStatus,
     ItineraryItemType,
+    LinkType,
 )
 from travel_agent.domain.models import (
     Budget,
@@ -81,6 +83,24 @@ _BOOKING_LABELS: dict[BookingStatus, str] = {
     BookingStatus.REQUIRES_EXTERNAL_BOOKING: "需外部预订",
     BookingStatus.UNAVAILABLE: "不可预订",
 }
+_LINK_TYPE_LABELS: dict[LinkType, str] = {
+    LinkType.OFFICIAL: "官方链接",
+    LinkType.BOOKING: "预订链接",
+    LinkType.MAP: "地图链接",
+    LinkType.GUIDE: "攻略链接",
+    LinkType.REFERENCE: "参考链接",
+    LinkType.NONE: "无",
+}
+_WEEKDAY_LABELS: tuple[str, ...] = (
+    "周一",
+    "周二",
+    "周三",
+    "周四",
+    "周五",
+    "周六",
+    "周日",
+)
+_DAY_TITLE_PREFIX_RE = re.compile(r"^第\s*\d+\s*天\s*[：:·\-]?\s*")
 
 _AMAP_EVIDENCE_GROUPS: tuple[tuple[str, frozenset[Capability]], ...] = (
     (
@@ -352,13 +372,12 @@ def _weather_notice(itinerary: Itinerary, evidence: Sequence[Evidence]) -> str |
 
 
 def _info_status(status: InformationStatus) -> str:
-    label = _INFORMATION_LABELS.get(status, status.value)
-    return f"{label} (`{status.value}`)"
+    return _INFORMATION_LABELS.get(status, status.value)
 
 
 def _booking_status(status: BookingStatus) -> str:
     label = _BOOKING_LABELS.get(status, status.value)
-    return f"{label} (`{status.value}`)"
+    return label
 
 
 def _booking_label(status: BookingStatus) -> str:
@@ -367,6 +386,32 @@ def _booking_label(status: BookingStatus) -> str:
 
 def _item_kind_label(kind: ItineraryItemType) -> str:
     return _ITEM_KIND_LABELS.get(kind, kind.value)
+
+
+def _link_type_label(link_type: LinkType) -> str:
+    return _LINK_TYPE_LABELS.get(link_type, link_type.value)
+
+
+def _weekday_label(value: date) -> str:
+    return _WEEKDAY_LABELS[value.weekday()]
+
+
+def _date_with_weekday(value: date) -> str:
+    return f"{value.isoformat()}（{_weekday_label(value)}）"
+
+
+def _display_day_title(day: ItineraryDay) -> str:
+    cleaned = _clean(day.title)
+    stripped = _DAY_TITLE_PREFIX_RE.sub("", cleaned).strip()
+    return stripped
+
+
+def _day_heading_text(day: ItineraryDay) -> str:
+    heading = f"第 {day.day} 天 · {_date_with_weekday(day.date)}"
+    title = _display_day_title(day)
+    if title:
+        heading += f" · {title}"
+    return heading
 
 
 def _budget_category_label(category: BudgetCategory) -> str:
@@ -490,7 +535,7 @@ def _item_link_lines(
     lines = [
         f"  - 来源链接: {_markdown_link(item.provider or '来源', item.source_url)}",
         f"  - 跳转链接: {_markdown_link(item.action_url or '跳转', item.action_url)}",
-        f"  - 链接类型: `{item.link_type.value}`",
+        f"  - 链接类型: {_link_type_label(item.link_type)}",
     ]
     if item.map_url:
         lines.append(f"  - 导航链接: {_markdown_link('高德导航', item.map_url)}")
@@ -849,6 +894,40 @@ def _render_amap_evidence_markdown(
     return lines
 
 
+def _render_weather_backups_markdown(itinerary: Itinerary) -> list[str]:
+    days = [day for day in itinerary.days if day.weather_backups]
+    if not days:
+        return []
+    lines: list[str] = ["## 雨天备选", ""]
+    for day in days:
+        for backup in day.weather_backups:
+            heading = f"### 第 {backup.day} 天 · {_date_with_weekday(backup.date)}"
+            title = _display_day_title(day)
+            if title:
+                heading += f" · {title}"
+            lines.append(heading)
+            lines.append("")
+            lines.append(f"- 日期: {_date_with_weekday(backup.date)}")
+            weather_text = _clean(backup.weather) if backup.weather else "未提供"
+            lines.append(f"- 天气: {weather_text}")
+            missing = backup.is_fallback_missing or not backup.backup_name.strip()
+            if missing:
+                lines.append("- 备选: 暂无合适室内备选")
+                if backup.reason:
+                    lines.append(f"- 提醒: {_clean(backup.reason)}")
+            else:
+                lines.append(f"- 备选: {_clean(backup.backup_name)}")
+                if backup.address:
+                    lines.append(f"- 地址: {_clean(backup.address)}")
+                if backup.reason:
+                    lines.append(f"- 原因: {_clean(backup.reason)}")
+                lines.append(
+                    f"- 来源链接: {_markdown_link('查看来源', backup.source_url)}"
+                )
+            lines.append("")
+    return lines
+
+
 def render_itinerary_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
@@ -900,10 +979,7 @@ def render_itinerary_markdown(
     )
     buffer_info = analyze_return_buffer(itinerary)
     for day in itinerary.days:
-        day_heading = f"## 第 {day.day} 天 · {day.date.isoformat()}"
-        if day.title:
-            day_heading += f" · {_clean(day.title)}"
-        lines.append(day_heading)
+        lines.append(f"## {_day_heading_text(day)}")
         lines.append("")
         if day.notes:
             lines.extend(_bullet_items(day.notes))
@@ -921,7 +997,8 @@ def render_itinerary_markdown(
                     f"{start_label}–{end_label}" if end_label is not None else start_label
                 )
                 lines.append(
-                    f"### {time_label} · `{item.kind.value}` · {_clean(item.title)}"
+                    f"### {time_label} · {_item_kind_label(item.kind)} · "
+                    f"{_clean(item.title)}"
                 )
                 lines.append(f"- 项目 ID: `{item.item_id}`")
                 lines.append(f"- 时间: {_time_range(item)}")
@@ -962,6 +1039,11 @@ def render_itinerary_markdown(
             )
         )
 
+    weather_backup_lines = _render_weather_backups_markdown(itinerary)
+    if weather_backup_lines:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.extend(weather_backup_lines)
     amap_lines = _render_amap_evidence_markdown(itinerary, evidence)
     if amap_lines:
         if lines and lines[-1] != "":
@@ -1023,7 +1105,7 @@ def render_itinerary_markdown(
             )
             extra = f"; {guidance}" if guidance else ""
             lines.append(
-                f"- 第 {day_number} 天（{day_date}）`{item.kind.value}` "
+                f"- 第 {day_number} 天（{day_date}）{_item_kind_label(item.kind)} "
                 f"{_clean(item.title)} — {booking_text}{extra}; "
                 f"跳转={_markdown_link(item.action_url or '跳转', item.action_url)}"
             )
@@ -1101,7 +1183,7 @@ def render_budget_markdown(itinerary: Itinerary) -> str:
                 "| "
                 + " | ".join(
                     [
-                        f"`{line.category.value}`",
+                        _md_cell(_budget_category_label(line.category)),
                         _md_cell(line.label),
                         str(line.quantity),
                         _md_cell(
@@ -1159,7 +1241,7 @@ def render_booking_checklist_markdown(
             f"## 第 {day_number} 天 · {day_date} · {_clean(item.title)}"
         )
         lines.append(f"- 项目 ID: `{item.item_id}`")
-        lines.append(f"- 类型: `{item.kind.value}`")
+        lines.append(f"- 类型: {_item_kind_label(item.kind)}")
         lines.append(f"- 时间: {_time_range(item)}")
         lines.append(_item_booking_line_markdown(item))
         lines.append(f"- 信息状态: {_info_status(item.information_status)}")
@@ -1668,6 +1750,39 @@ code {
   font-size: 0.9rem;
   font-weight: 600;
 }
+.weather-backups {
+  margin-top: 14px;
+  padding: 14px 16px;
+  background: var(--accent-soft);
+  border: 1px solid #bfe0dc;
+  border-left: 4px solid var(--accent);
+  border-radius: 10px;
+  font-size: 0.9rem;
+}
+.weather-backups h4 { margin: 0 0 8px; color: var(--accent-strong); }
+.weather-backup-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.weather-backup-item {
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.weather-backup-item.is-missing {
+  background: var(--warn-soft);
+  border-color: #efd39b;
+}
+.weather-backup-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
 .transit-legs {
   margin-top: 16px;
   padding: 14px 16px;
@@ -1758,7 +1873,8 @@ footer {
   .disclaimer { background: #f2f2f2; }
   .js .day-panel:not(.is-active) { display: block !important; }
   .day-panel { display: block !important; break-inside: avoid; }
-  .card, .budget-line, .booking-item, .amap-card, .note-card {
+  .card, .budget-line, .booking-item, .amap-card, .note-card,
+  .weather-backup-item {
     box-shadow: none;
     break-inside: avoid;
   }
@@ -1970,6 +2086,45 @@ def render_itinerary_html(
             )
         return blocks
 
+    def weather_backup_html(day: ItineraryDay) -> list[str]:
+        if not day.weather_backups:
+            return []
+        blocks = [
+            '<div class="weather-backups" role="note">',
+            "<h4>雨天备选</h4>",
+            '<ul class="weather-backup-list">',
+        ]
+        for backup in day.weather_backups:
+            missing = backup.is_fallback_missing or not backup.backup_name.strip()
+            css_class = "weather-backup-item is-missing" if missing else "weather-backup-item"
+            blocks.append(f'<li class="{css_class}">')
+            if missing:
+                blocks.append("<strong>暂无合适室内备选</strong>")
+            else:
+                blocks.append(f"<strong>{text(backup.backup_name)}</strong>")
+            meta_parts = [text(_date_with_weekday(backup.date))]
+            if backup.weather.strip():
+                meta_parts.append(f"天气：{text(backup.weather)}")
+            blocks.append(
+                f'<span class="weather-backup-meta">{" · ".join(meta_parts)}</span>'
+            )
+            if not missing and backup.address:
+                blocks.append(
+                    f'<span class="weather-backup-meta">地址：{text(backup.address)}</span>'
+                )
+            if backup.reason:
+                blocks.append(
+                    f'<span class="weather-backup-meta">原因：{text(backup.reason)}</span>'
+                )
+            if not missing and backup.source_url:
+                blocks.append(
+                    '<span class="weather-backup-meta">来源：'
+                    f"{link('查看来源', backup.source_url)}</span>"
+                )
+            blocks.append("</li>")
+        blocks.extend(["</ul>", "</div>"])
+        return blocks
+
     parts: list[str] = [
         "<!DOCTYPE html>",
         '<html lang="zh-CN">',
@@ -2037,6 +2192,7 @@ def render_itinerary_html(
         parts.append('<div class="day-tabs" role="tablist" aria-label="按天切换行程">')
         for index, day in enumerate(itinerary.days):
             selected = index == 0
+            day_title = _display_day_title(day)
             parts.append(
                 f'<button type="button" class="day-tab" role="tab" id="day-tab-{index}" '
                 f'aria-controls="day-panel-{index}" '
@@ -2044,10 +2200,10 @@ def render_itinerary_html(
                 f'tabindex="{"0" if selected else "-1"}" '
                 f'data-day-target="day-panel-{index}">'
                 f'<span class="tab-day">第 {day.day} 天</span>'
-                f'<span class="tab-date">{text(day.date.isoformat())}</span>'
+                f'<span class="tab-date">{text(_date_with_weekday(day.date))}</span>'
                 + (
-                    f'<span class="tab-title">{text(day.title)}</span>'
-                    if day.title
+                    f'<span class="tab-title">{text(day_title)}</span>'
+                    if day_title
                     else ""
                 )
                 + "</button>"
@@ -2060,12 +2216,10 @@ def render_itinerary_html(
                 f'<section class="day-panel{active}" id="day-panel-{index}" '
                 f'role="tabpanel" aria-labelledby="day-tab-{index}" tabindex="0">'
             )
-            day_heading = f"第 {day.day} 天 · {day.date.isoformat()}"
             parts.append(
                 '<header class="day-header">'
-                f"<h3>{text(day_heading)}</h3>"
-                + (f'<p class="day-title">{text(day.title)}</p>' if day.title else "")
-                + "</header>"
+                f"<h3>{text(_day_heading_text(day))}</h3>"
+                "</header>"
             )
             if day.notes:
                 parts.append('<ul class="day-notes">')
@@ -2078,6 +2232,7 @@ def render_itinerary_html(
             )
             if not day.items:
                 parts.append('<p class="empty">当天无安排</p>')
+                parts.extend(weather_backup_html(day))
                 parts.extend(transit_html(day, is_last_day))
                 parts.append("</section>")
                 continue
@@ -2186,6 +2341,7 @@ def render_itinerary_html(
                     ]
                 )
             parts.append("</ol>")
+            parts.extend(weather_backup_html(day))
             parts.extend(transit_html(day, is_last_day))
             parts.append("</section>")
         parts.append("</div>")

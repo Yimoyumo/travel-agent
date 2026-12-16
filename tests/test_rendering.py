@@ -29,6 +29,7 @@ from travel_agent.domain.models import (
     ItineraryDay,
     ItineraryItem,
     TravelLeg,
+    WeatherBackup,
 )
 from travel_agent.rendering import (
     CORE_PACKAGE_FILES,
@@ -229,7 +230,7 @@ def make_itinerary() -> Itinerary:
     day_one = ItineraryDay(
         day=1,
         date=date(2026, 12, 20),
-        title="第 1 天：杭州",
+        title="杭州",
         items=[
             ItineraryItem(
                 item_id="transport-1",
@@ -272,7 +273,7 @@ def make_itinerary() -> Itinerary:
     day_two = ItineraryDay(
         day=2,
         date=date(2026, 12, 21),
-        title="第 2 天：杭州",
+        title="杭州",
         items=[
             ItineraryItem(
                 item_id="hotel-1",
@@ -400,17 +401,23 @@ def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> No
 
     for expected in (
         "杭州 2 日行程",
+        "## 第 1 天 · 2026-12-20（周日） · 杭州",
+        "## 第 2 天 · 2026-12-21（周一） · 杭州",
         "trip-render-001",
         "版本: 2",
         "2026-12-20 ~ 2026-12-21",
         "G7301 上海→杭州",
         "07:30–09:30",
-        "live_verified",
-        "cached_fresh",
-        "estimated",
-        "user_provided",
-        "requires_external_booking",
-        "not_booked",
+        "### 07:30–09:30 · 交通 · G7301 上海→杭州",
+        "### 10:30–12:30 · 景点 · 西湖",
+        "实时核验",
+        "缓存有效",
+        "估算",
+        "用户提供",
+        "需外部预订",
+        "未预订",
+        "预订链接",
+        "地图链接",
         "https://example.com/train/g7301",
         "https://example.com/book/g7301",
         "https://example.com/poi/xihu",
@@ -419,8 +426,6 @@ def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> No
         "ev-poi-1",
         "12306",
         "amap",
-        "booking",
-        "map",
         "CNY 473.00",
         "CNY 236.50",
         "价格为查询时点展示价",
@@ -429,6 +434,22 @@ def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> No
         "修改原因: 调整酒店",
     ):
         assert expected in markdown
+    for raw_code in (
+        "`transport`",
+        "`attraction`",
+        "`hotel`",
+        "`free_time`",
+        "`live_verified`",
+        "`cached_fresh`",
+        "`estimated`",
+        "`user_provided`",
+        "`requires_external_booking`",
+        "`not_booked`",
+        "`booking`",
+        "`map`",
+    ):
+        assert raw_code not in markdown
+    assert "第 1 天：杭州" not in markdown
     assert "已确认" not in markdown
     assert "已预订" not in markdown
 
@@ -443,8 +464,10 @@ def test_budget_markdown_renders_lines_and_totals() -> None:
     assert "西湖酒店" in markdown
     assert "CNY 473.00" in markdown
     assert "CNY 1000.00" in markdown
-    assert "live_verified" in markdown
-    assert "estimated" in markdown
+    assert "实时核验" in markdown
+    assert "估算" in markdown
+    assert "live_verified" not in markdown
+    assert "estimated" not in markdown
     assert "按 2 人分摊" in markdown
 
 
@@ -456,8 +479,10 @@ def test_booking_checklist_uses_booking_status_and_links() -> None:
 
     assert "G7301 上海→杭州" in markdown
     assert "西湖酒店" in markdown
-    assert "requires_external_booking" in markdown
-    assert "not_booked" in markdown
+    assert "需外部预订" in markdown
+    assert "未预订" in markdown
+    assert "requires_external_booking" not in markdown
+    assert "not_booked" not in markdown
     assert "https://example.com/book/g7301" in markdown
     assert "https://example.com/hotel/hotel-1" in markdown
     assert "杭州自由活动" not in markdown
@@ -604,8 +629,10 @@ def test_minimal_itinerary_does_not_invent_links_or_statuses() -> None:
     assert "https://" not in markdown
     assert "无待预订项" in checklist
     assert "无预算明细" in budget
-    assert "user_provided" in markdown
-    assert "not_booked" in markdown
+    assert "用户提供" in markdown
+    assert "未预订" in markdown
+    assert "user_provided" not in markdown
+    assert "not_booked" not in markdown
     assert "已确认" not in markdown
     assert "已预订" not in markdown
 
@@ -1146,16 +1173,17 @@ def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
     free_row = next(
         row
         for row in budget_markdown.splitlines()
-        if row.startswith("| `tickets` | 免费博物馆")
+        if row.startswith("| 门票 | 免费博物馆")
     )
     unknown_row = next(
         row
         for row in budget_markdown.splitlines()
-        if row.startswith("| `tickets` | 待确认展馆")
+        if row.startswith("| 门票 | 待确认展馆")
     )
     assert "免费" in free_row and "CNY" not in free_row
     assert "待确认" in unknown_row and "CNY" not in unknown_row
-    assert "estimated" in unknown_row
+    assert "估算" in unknown_row
+    assert "`tickets`" not in budget_markdown
     assert "已确认" not in budget_markdown
     assert "已预订" not in budget_markdown
 
@@ -1519,7 +1547,9 @@ def test_booking_and_html_mark_free_items_and_enrich_hotel_transport_ticket_fiel
         "## 第 1 天 · 2026-12-20 · 待确认展馆", 1
     )[1].split("## ", 1)[0]
     assert "费用: 费用待确认" in unknown_section
-    assert "未预订 (`not_booked`)" in unknown_section
+    assert "未预订" in unknown_section
+    assert "not_booked" not in unknown_section
+    assert "类型: 景点" in unknown_section
 
     assert "免费博物馆" in visible
     assert "待确认展馆" in visible
@@ -1858,3 +1888,153 @@ def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None
     assert "amapuri://navi?sourceApplication=travel-agent" in output
     assert "amapuri://drive/taketaxi?sourceApplication=travel-agent" in output
     assert "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent" in output
+
+
+def test_day_titles_strip_legacy_prefix_and_use_chinese_weekdays() -> None:
+    itinerary = make_itinerary()
+    legacy_day = itinerary.days[0].model_copy(update={"title": "第 1 天：杭州"})
+    untitled_day = itinerary.days[1].model_copy(update={"title": ""})
+    updated = itinerary.model_copy(update={"days": [legacy_day, untitled_day]})
+
+    markdown = render_itinerary_markdown(updated)
+    html_output = render_itinerary_html(updated)
+    visible = visible_html_text(html_output)
+
+    assert "## 第 1 天 · 2026-12-20（周日） · 杭州" in markdown
+    assert "## 第 2 天 · 2026-12-21（周一）" in markdown
+    assert "第 1 天：杭州" not in markdown
+    assert "第 1 天 · 2026-12-20（周日） · 杭州" in html_output
+    assert "2026-12-20（周日）" in visible
+    assert "2026-12-21（周一）" in visible
+    assert "第 1 天 · 2026-12-20（周日） · 第 1 天" not in markdown
+    assert "第 1 天 · 2026-12-20（周日） · 第 1 天" not in visible
+    assert "第 1 天：杭州" not in visible
+
+
+def test_markdown_and_html_render_real_weather_backups() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0].model_copy(
+        update={
+            "weather_backups": [
+                WeatherBackup(
+                    day=1,
+                    date=date(2026, 12, 20),
+                    weather="小雨/中雨",
+                    backup_name="浙江省博物馆",
+                    address="杭州市上城区孤山路25号",
+                    reason="第 1 天有雨，可优先安排室内备选 浙江省博物馆，请确认开放时间与预约。",
+                    evidence_ids=["ev-rain-indoor"],
+                    source_url="https://example.com/poi/zhejiang-museum",
+                )
+            ]
+        }
+    )
+    updated = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
+
+    markdown = render_itinerary_markdown(updated)
+    html_output = render_itinerary_html(updated)
+    visible = visible_html_text(html_output)
+
+    assert "## 雨天备选" in markdown
+    assert "### 第 1 天 · 2026-12-20（周日） · 杭州" in markdown
+    assert "- 日期: 2026-12-20（周日）" in markdown
+    assert "- 天气: 小雨/中雨" in markdown
+    assert "- 备选: 浙江省博物馆" in markdown
+    assert "- 地址: 杭州市上城区孤山路25号" in markdown
+    assert (
+        "- 原因: 第 1 天有雨，可优先安排室内备选 浙江省博物馆，"
+        "请确认开放时间与预约。" in markdown
+    )
+    assert "[查看来源](https://example.com/poi/zhejiang-museum)" in markdown
+
+    assert "雨天备选" in visible
+    assert "浙江省博物馆" in visible
+    assert "2026-12-20（周日）" in visible
+    assert "小雨/中雨" in visible
+    assert "杭州市上城区孤山路25号" in visible
+    assert "请确认开放时间与预约" in visible
+    assert "https://example.com/poi/zhejiang-museum" in html_output
+    assert "ev-rain-indoor" not in visible
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+
+
+def test_markdown_and_html_render_missing_weather_backup_warning() -> None:
+    itinerary = make_itinerary()
+    day_two = itinerary.days[1].model_copy(
+        update={
+            "weather_backups": [
+                WeatherBackup(
+                    day=2,
+                    date=date(2026, 12, 21),
+                    weather="大雨",
+                    backup_name="",
+                    reason=(
+                        "第 2 天有雨，但当前证据中暂无合适室内备选，请出行前确认或调整行程。"
+                    ),
+                    is_fallback_missing=True,
+                )
+            ]
+        }
+    )
+    updated = itinerary.model_copy(update={"days": [itinerary.days[0], day_two]})
+
+    markdown = render_itinerary_markdown(updated)
+    html_output = render_itinerary_html(updated)
+    visible = visible_html_text(html_output)
+
+    assert "## 雨天备选" in markdown
+    assert "- 备选: 暂无合适室内备选" in markdown
+    assert "第 2 天有雨，但当前证据中暂无合适室内备选，请出行前确认或调整行程。" in markdown
+    assert "雨天备选" in visible
+    assert "暂无合适室内备选" in visible
+    assert "第 2 天有雨，但当前证据中暂无合适室内备选" in visible
+    assert "weather-backup-item is-missing" in html_output
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+
+
+def test_html_weather_backups_escape_malicious_fields_and_block_unsafe_links() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0].model_copy(
+        update={
+            "weather_backups": [
+                WeatherBackup(
+                    day=1,
+                    date=date(2026, 12, 20),
+                    weather="<script>alert(31)</script>",
+                    backup_name='<img src=x onerror="alert(32)">',
+                    address='"><svg onload=alert(33)>',
+                    reason="<b>提醒</b>",
+                    evidence_ids=["ev-secret-indoor"],
+                    source_url="javascript:alert(34)",
+                )
+            ]
+        }
+    )
+    updated = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
+
+    output = render_itinerary_html(updated)
+    visible = visible_html_text(output)
+
+    for marker in (31, 32, 33):
+        assert f"<script>alert({marker})</script>" not in output
+    assert "<script>alert(31)</script>" not in output
+    assert "<script" not in output.split("<style>")[1].split("</style>")[0]
+    assert '<img src=x onerror="alert(32)">' not in output
+    assert "<img src=x" not in output
+    assert "<svg onload=alert(33)>" not in output
+    assert "<svg onload" not in output
+    assert 'href="javascript:' not in output
+    assert "&lt;script&gt;alert(31)&lt;/script&gt;" in output
+    assert "&lt;img src=x onerror=&quot;alert(32)&quot;&gt;" in output
+    assert "&lt;svg onload=alert(33)&gt;" in output
+    assert "&lt;b&gt;提醒&lt;/b&gt;" in output
+    assert "javascript:alert(34)" in output
+    assert "ev-secret-indoor" not in visible
+    assert "已确认" not in output
+    assert "已预订" not in output

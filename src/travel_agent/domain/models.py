@@ -274,6 +274,20 @@ class TravelLeg(DomainModel):
     status: str = "estimated"
 
 
+class WeatherBackup(DomainModel):
+    """Evidence-backed indoor alternative for a rainy itinerary day."""
+
+    day: int = Field(ge=1)
+    date: date
+    weather: str = ""
+    backup_name: str = ""
+    address: str | None = None
+    reason: str = ""
+    evidence_ids: list[str] = Field(default_factory=list)
+    source_url: str | None = None
+    is_fallback_missing: bool = False
+
+
 class ItineraryDay(DomainModel):
     """One day of the itinerary timeline."""
 
@@ -282,6 +296,7 @@ class ItineraryDay(DomainModel):
     title: str = ""
     items: list[ItineraryItem] = Field(default_factory=list)
     transit_legs: list[TravelLeg] = Field(default_factory=list)
+    weather_backups: list[WeatherBackup] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 

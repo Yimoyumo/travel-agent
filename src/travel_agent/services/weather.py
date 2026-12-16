@@ -29,6 +29,29 @@ _NESTED_DATE_KEYS: tuple[str, ...] = (
     "items",
 )
 _MAX_EXPANDED_DAYS = 31
+_WEATHER_TEXT_KEYS: tuple[str, ...] = (
+    "dayweather",
+    "nightweather",
+    "weather",
+    "condition",
+    "description",
+    "text",
+    "day_weather",
+    "night_weather",
+    "summary",
+)
+_NESTED_FORECAST_KEYS: tuple[str, ...] = (
+    "forecasts",
+    "forecast",
+    "casts",
+    "daily",
+    "results",
+    "items",
+    "list",
+    "data",
+    "weather",
+)
+_RAIN_OR_INDOOR_KEYWORDS: tuple[str, ...] = ("雨", "雪", "雷暴", "冰雹")
 
 
 def parse_date_value(value: object) -> date | None:
@@ -168,6 +191,113 @@ class WeatherDateCoverage:
         if self.start_date == self.end_date:
             return self.start_date.isoformat()
         return f"{self.start_date.isoformat()} ~ {self.end_date.isoformat()}"
+
+
+def _weather_descriptions(data: Mapping[str, Any]) -> list[str]:
+    descriptions: list[str] = []
+    for key in _WEATHER_TEXT_KEYS:
+        value = data.get(key)
+        if not isinstance(value, str):
+            continue
+        cleaned = " ".join(value.split())
+        if cleaned and cleaned not in descriptions:
+            descriptions.append(cleaned)
+    return descriptions
+
+
+def _add_forecast(
+    forecasts: dict[date, list[str]],
+    day: date,
+    descriptions: Sequence[str],
+) -> None:
+    bucket = forecasts.setdefault(day, [])
+    for description in descriptions:
+        if description not in bucket:
+            bucket.append(description)
+
+
+def _days_count(value: object) -> int | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        count = int(value)
+        if 1 <= count <= _MAX_EXPANDED_DAYS:
+            return count
+        return None
+    if isinstance(value, str):
+        match = re.fullmatch(r"\s*(\d+)\s*(?:天|d|day|days)?\s*", value.casefold())
+        if match is not None:
+            count = int(match.group(1))
+            if 1 <= count <= _MAX_EXPANDED_DAYS:
+                return count
+    return None
+
+
+def _collect_forecasts(
+    data: Mapping[str, Any],
+    forecasts: dict[date, list[str]],
+    *,
+    depth: int = 0,
+) -> None:
+    if depth > 4:
+        return
+    descriptions = _weather_descriptions(data)
+    direct_date = next(
+        (
+            candidate
+            for key in _DIRECT_DATE_KEYS
+            if (candidate := parse_date_value(data.get(key))) is not None
+        ),
+        None,
+    )
+    if direct_date is not None and descriptions:
+        count = _days_count(data.get("days"))
+        if count is not None:
+            for offset in range(count):
+                _add_forecast(forecasts, direct_date + timedelta(days=offset), descriptions)
+        else:
+            _add_forecast(forecasts, direct_date, descriptions)
+
+    days_value = data.get("days")
+    if isinstance(days_value, Mapping):
+        _collect_forecasts(days_value, forecasts, depth=depth + 1)
+    elif isinstance(days_value, Sequence) and not isinstance(days_value, (str, bytes)):
+        for entry in days_value:
+            if isinstance(entry, Mapping):
+                _collect_forecasts(entry, forecasts, depth=depth + 1)
+
+    for key in _NESTED_FORECAST_KEYS:
+        nested = data.get(key)
+        if nested is None:
+            continue
+        if isinstance(nested, Mapping):
+            _collect_forecasts(nested, forecasts, depth=depth + 1)
+        elif isinstance(nested, Sequence) and not isinstance(nested, (str, bytes)):
+            for entry in nested:
+                if isinstance(entry, Mapping):
+                    _collect_forecasts(entry, forecasts, depth=depth + 1)
+
+
+def extract_weather_forecasts(evidence: Sequence[Evidence]) -> dict[date, str]:
+    """Return real forecast descriptions keyed by their declared date."""
+
+    forecasts: dict[date, list[str]] = {}
+    for item in evidence:
+        if item.capability is not Capability.WEATHER:
+            continue
+        _collect_forecasts(item.data, forecasts)
+    return {
+        day: "/".join(descriptions)
+        for day, descriptions in sorted(forecasts.items())
+        if descriptions
+    }
+
+
+def is_rainy_weather(description: str) -> bool:
+    """Return whether a forecast description calls for indoor backup."""
+
+    cleaned = description.strip()
+    if not cleaned:
+        return False
+    return any(keyword in cleaned for keyword in _RAIN_OR_INDOOR_KEYWORDS)
 
 
 def summarize_weather_dates(evidence: Sequence[Evidence]) -> WeatherDateCoverage:

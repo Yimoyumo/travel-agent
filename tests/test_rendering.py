@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
@@ -399,3 +400,172 @@ def test_minimal_itinerary_does_not_invent_links_or_statuses() -> None:
     assert "not_booked" in markdown
     assert "已确认" not in markdown
     assert "已预订" not in markdown
+
+
+def test_interactive_html_structure_and_progressive_enhancement() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    assert output.startswith("<!DOCTYPE html>")
+    assert '<html lang="zh-CN">' in output
+    assert 'name="viewport"' in output
+    assert 'role="tablist"' in output
+    assert output.count('role="tab"') >= 2
+    assert 'role="tabpanel"' in output
+    assert 'aria-controls="day-panel-0"' in output
+    assert 'aria-labelledby="day-tab-0"' in output
+    assert 'aria-selected="true"' in output
+    assert 'aria-selected="false"' in output
+    assert 'tabindex="-1"' in output
+    # Day panels must stay readable without JavaScript.
+    assert not re.search(r'id="day-panel-\d+"[^>]*\bhidden\b', output)
+    assert 'class="day-panel is-active"' in output
+    assert "每日行程" in output
+    assert "G7301 上海→杭州" in output
+    assert "西湖酒店" in output
+    assert "杭州自由活动" in output
+    assert "<details" in output
+    assert "<summary" in output
+    assert "@media print" in output
+    assert "localStorage" in output
+    assert "JSON.parse" in output
+    assert "JSON.stringify" in output
+    # Self-contained: no external CSS/JS/fonts/images or remote imports.
+    assert "<link" not in output
+    assert "@import" not in output
+    assert "url(" not in output
+    assert not re.search(r"<script[^>]*\bsrc=", output)
+    assert not re.search(r"<img\b", output)
+    assert "cdn." not in output.casefold()
+
+
+def test_interactive_html_budget_booking_and_evidence_sections() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    # Overview and budget facts derived from the models.
+    assert "trip-render-001" in output
+    assert "杭州 2 日行程" in output
+    assert "修改原因" in output and "调整酒店" in output
+    assert "CNY 473.00" in output
+    assert "CNY 236.50" in output
+    assert "CNY 1000.00" in output
+    assert "在预算范围内" in output
+    assert "G7301 上海→杭州" in output
+    assert "西湖酒店" in output
+    assert "15.43%" in output
+    assert "84.57%" in output
+    assert "47.30%" in output
+    assert "预算使用比例" in output
+    assert "按 2 人分摊" in output
+    # Local-only booking checklist, keyed by trip and item in the inline script.
+    assert 'data-booking-trip="trip-render-001"' in output
+    assert 'data-item-id="transport-1"' in output
+    assert 'data-item-id="hotel-1"' in output
+    assert 'type="checkbox"' in output
+    assert "travel-agent:booking:" in output
+    assert "不代表已完成预订或支付" in output
+    assert "仅作为当前浏览器本地标记" in output
+    # Collapsible evidence retains provenance facts and links.
+    assert "证据与来源" in output
+    assert "ev-train-1" in output
+    assert "ev-poi-1" in output
+    assert "12306" in output
+    assert "amap" in output
+    assert "上海 到 杭州 2026-12-20" in output
+    assert "2026-12-15T09:00:00+00:00" in output
+    assert "900s" in output
+    assert "https://example.com/train/g7301" in output
+    assert "https://example.com/book/g7301" in output
+    assert "https://example.com/poi/xihu" in output
+
+
+def test_interactive_html_escapes_malicious_content_everywhere() -> None:
+    itinerary = make_itinerary().model_copy(
+        update={
+            "title": '行程 <img src=x onerror="alert(1)">',
+            "origin": "<script>alert(2)</script>",
+            "destinations": ['杭州"><script>alert(3)</script>'],
+            "change_reason": "<b>修改</b>",
+            "assumptions": ["假设 <script>alert(4)</script>"],
+            "risks": ['" onmouseover="alert(5)'],
+            "pending_confirmations": ["<svg onload=alert(6)>"],
+        }
+    )
+    evidence = make_evidence()
+    evidence[0] = evidence[0].model_copy(
+        update={
+            "title": "<script>alert(7)</script>",
+            "query": '"><script>alert(8)</script>',
+            "provider": "12306<script>alert(9)</script>",
+            "source_url": 'https://example.com/?q="><script>alert(10)</script>',
+            "action_url": "javascript:alert(11)",
+        }
+    )
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    for marker in range(1, 12):
+        assert f"<script>alert({marker})</script>" not in output
+    assert "<img src=x" not in output
+    assert "<svg onload" not in output
+    assert 'onmouseover="alert(5)"' not in output
+    assert 'href="javascript:' not in output
+    assert "javascript:alert(11)" in output  # Displayed as escaped plain text, not a link.
+    assert "&lt;script&gt;alert(2)&lt;/script&gt;" in output
+    assert "&lt;script&gt;alert(7)&lt;/script&gt;" in output
+    assert "杭州&quot;&gt;&lt;script&gt;alert(3)&lt;/script&gt;" in output
+    assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in output
+
+
+def test_interactive_html_is_deterministic_and_handles_zero_budget() -> None:
+    itinerary = Itinerary(
+        trip_id="trip-zero",
+        revision=1,
+        budget=Budget(
+            currency="CNY",
+            lines=[
+                BudgetLine(
+                    category=BudgetCategory.OTHER,
+                    label="免费项目",
+                    amount=0.0,
+                    quantity=1,
+                )
+            ],
+            total=0.0,
+            per_person=0.0,
+            limit=0.0,
+            within_budget=False,
+        ),
+        days=[
+            ItineraryDay(
+                day=1,
+                date=date(2026, 12, 20),
+                items=[
+                    ItineraryItem(
+                        item_id="free-zero",
+                        kind=ItineraryItemType.FREE_TIME,
+                        title="自由活动",
+                        start_at=datetime(2026, 12, 20, 9, 0, tzinfo=CST),
+                        information_status=InformationStatus.USER_PROVIDED,
+                    )
+                ],
+            )
+        ],
+    )
+
+    first = render_itinerary_html(itinerary)
+    second = render_itinerary_html(itinerary)
+
+    assert first == second
+    assert "CNY 0.00" in first
+    assert "0.00%" in first
+    assert "超出预算" in first
+    assert "无待预订项" in first
+    assert "免费项目" in first
+    assert "已确认" not in first
+    assert "已预订" not in first

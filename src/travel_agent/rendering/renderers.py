@@ -21,9 +21,10 @@ from travel_agent.domain.enums import (
     InformationStatus,
     ItineraryItemType,
 )
-from travel_agent.domain.models import Evidence, Itinerary, ItineraryItem
+from travel_agent.domain.models import Budget, BudgetLine, Evidence, Itinerary, ItineraryItem
 from travel_agent.rendering.calendar import render_itinerary_ics
 from travel_agent.services.idempotency import canonical_json
+from travel_agent.services.weather import summarize_weather_dates
 
 DEFAULT_PACKAGE_FORMATS: tuple[str, ...] = ("md", "json", "html", "ics")
 CORE_PACKAGE_FILES: tuple[str, ...] = (
@@ -172,6 +173,88 @@ def _money(amount: float, currency: str) -> str:
     return f"{currency} {amount:.2f}"
 
 
+def _item_cost_text(item: ItineraryItem) -> str:
+    if not item.cost_known:
+        return "费用待确认"
+    if item.cost <= 0:
+        return "免费"
+    return _money(item.cost, item.currency)
+
+
+def _budget_line_cost_text(
+    line: BudgetLine,
+    currency: str,
+    *,
+    subtotal: bool = False,
+) -> str:
+    if not line.cost_known:
+        return "待确认"
+    if line.amount <= 0:
+        return "免费"
+    amount = line.amount * line.quantity if subtotal else line.amount
+    return _money(amount, currency)
+
+
+def _dedupe_labels(labels: Iterable[str]) -> list[str]:
+    unique: list[str] = []
+    for label in labels:
+        cleaned = _clean(label)
+        if cleaned and cleaned not in unique:
+            unique.append(cleaned)
+    return unique
+
+
+def _budget_unconfirmed(budget: Budget) -> tuple[int, list[str]]:
+    line_labels = _dedupe_labels(
+        line.label for line in budget.lines if not line.cost_known
+    )
+    line_count = sum(1 for line in budget.lines if not line.cost_known)
+    labels = _dedupe_labels(budget.unconfirmed_labels)
+    if not labels:
+        labels = line_labels
+    count = budget.unconfirmed_count if budget.unconfirmed_count > 0 else line_count
+    if count == 0 and labels:
+        count = len(labels)
+    return count, labels
+
+
+def _budget_status_text(budget: Budget, unconfirmed_count: int) -> str:
+    if unconfirmed_count > 0:
+        if budget.within_budget is None:
+            return f"未设置预算上限（仍有 {unconfirmed_count} 项待确认）"
+        if budget.within_budget:
+            return f"已知费用在预算范围内（仍有 {unconfirmed_count} 项待确认）"
+        return f"已知费用超出预算（仍有 {unconfirmed_count} 项待确认）"
+    if budget.within_budget is None:
+        return "未设置预算上限"
+    if budget.within_budget:
+        return "在预算范围内"
+    return "超出预算"
+
+
+def _weather_notice(itinerary: Itinerary, evidence: Sequence[Evidence]) -> str | None:
+    weather_items = [
+        item for item in evidence if item.capability is Capability.WEATHER
+    ]
+    if not weather_items:
+        return None
+    coverage = summarize_weather_dates(weather_items)
+    if not coverage.has_dates:
+        return "天气日期未提供，请确认是否覆盖行程日期。"
+    if itinerary.date_range is None:
+        return "行程日期未提供，无法确认天气是否覆盖行程日期，请确认。"
+    if coverage.overlaps(itinerary.date_range):
+        return None
+    trip_range = (
+        f"{itinerary.date_range.start_date.isoformat()} ~ "
+        f"{itinerary.date_range.end_date.isoformat()}"
+    )
+    return (
+        f"注意：以下为近期天气预报（{coverage.range_text}），"
+        f"不覆盖本次行程日期（{trip_range}），请出行前重新确认。"
+    )
+
+
 def _info_status(status: InformationStatus) -> str:
     label = _INFORMATION_LABELS.get(status, status.value)
     return f"{label} (`{status.value}`)"
@@ -309,10 +392,14 @@ def _is_amap_deeplink(url: str | None) -> bool:
     return bool(url and url.strip().casefold().startswith("amapuri://"))
 
 
-def _render_amap_evidence_markdown(evidence: Sequence[Evidence]) -> list[str]:
+def _render_amap_evidence_markdown(
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence],
+) -> list[str]:
     groups = _amap_evidence_groups(evidence)
     if not groups:
         return []
+    weather_notice = _weather_notice(itinerary, evidence)
     lines: list[str] = [
         "## 高德出行增强",
         "",
@@ -322,6 +409,9 @@ def _render_amap_evidence_markdown(evidence: Sequence[Evidence]) -> list[str]:
     for title, items in groups:
         lines.append(f"### {title}")
         lines.append("")
+        if title == "天气" and weather_notice:
+            lines.append(f"> {_clean(weather_notice)}")
+            lines.append("")
         if title == "高德唤端链接":
             lines.append(f"- 提示：{_AMAP_DISCLAIMER}")
         for item in items:
@@ -425,7 +515,7 @@ def render_itinerary_markdown(
                 provider = _clean(item.provider) if item.provider else "未提供"
                 external = _clean(item.external_id) if item.external_id else "未提供"
                 lines.append(f"- 供应商/外部 ID: {provider} / {external}")
-            lines.append(f"- 费用: {_money(item.cost, item.currency)}")
+            lines.append(f"- 费用: {_item_cost_text(item)}")
             evidence_text = (
                 ", ".join(f"`{eid}`" for eid in item.evidence_ids)
                 if item.evidence_ids
@@ -437,7 +527,7 @@ def render_itinerary_markdown(
                 lines.append("- 备注: " + "；".join(_clean(note) for note in item.notes))
             lines.append("")
 
-    amap_lines = _render_amap_evidence_markdown(evidence)
+    amap_lines = _render_amap_evidence_markdown(itinerary, evidence)
     if amap_lines:
         if lines and lines[-1] != "":
             lines.append("")
@@ -447,22 +537,26 @@ def render_itinerary_markdown(
     limit_text = (
         _money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     )
-    if budget.within_budget is None:
-        within_text = "未设置预算上限"
-    elif budget.within_budget:
-        within_text = "在预算范围内"
-    else:
-        within_text = "超出预算"
+    unconfirmed_count, unconfirmed_labels = _budget_unconfirmed(budget)
+    within_text = _budget_status_text(budget, unconfirmed_count)
+    budget_summary_lines = [
+        f"- 币种: {budget.currency}",
+        f"- 已知费用小计: {_money(budget.total, budget.currency)}",
+        f"- 待确认项目: {unconfirmed_count} 项",
+        f"- 人均（已知费用）: {_money(budget.per_person, budget.currency)}",
+        f"- 预算上限: {limit_text}",
+        f"- 预算判断: {within_text}",
+        f"- 明细行数: {len(budget.lines)}",
+    ]
+    if unconfirmed_labels:
+        budget_summary_lines.append(
+            "- 待确认项目列表: " + "、".join(unconfirmed_labels)
+        )
     lines.extend(
         [
             "## 预算汇总",
             "",
-            f"- 币种: {budget.currency}",
-            f"- 总计: {_money(budget.total, budget.currency)}",
-            f"- 人均: {_money(budget.per_person, budget.currency)}",
-            f"- 预算上限: {limit_text}",
-            f"- 预算判断: {within_text}",
-            f"- 明细行数: {len(budget.lines)}",
+            *budget_summary_lines,
             "",
             "## 假设",
             "",
@@ -522,26 +616,23 @@ def render_budget_markdown(itinerary: Itinerary) -> str:
     limit_text = (
         _money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     )
-    if budget.within_budget is None:
-        within_text = "未设置预算上限"
-    elif budget.within_budget:
-        within_text = "在预算范围内"
-    else:
-        within_text = "超出预算"
+    unconfirmed_count, unconfirmed_labels = _budget_unconfirmed(budget)
+    within_text = _budget_status_text(budget, unconfirmed_count)
     lines: list[str] = [
         f"# 预算汇总 · {_clean(itinerary.title) if itinerary.title else itinerary.trip_id}",
         "",
         f"- 行程 ID: `{itinerary.trip_id}`",
         f"- 版本: {itinerary.revision}",
         f"- 币种: {budget.currency}",
-        f"- 总计: {_money(budget.total, budget.currency)}",
-        f"- 人均: {_money(budget.per_person, budget.currency)}",
+        f"- 已知费用小计: {_money(budget.total, budget.currency)}",
+        f"- 待确认项目数: {unconfirmed_count}",
+        f"- 人均（已知费用）: {_money(budget.per_person, budget.currency)}",
         f"- 预算上限: {limit_text}",
         f"- 预算判断: {within_text}",
-        "",
-        "## 预算明细",
-        "",
     ]
+    if unconfirmed_labels:
+        lines.append("- 待确认项目列表: " + "、".join(unconfirmed_labels))
+    lines.extend(["", "## 预算明细", ""])
     if not budget.lines:
         lines.append("- 无预算明细")
     else:
@@ -557,7 +648,6 @@ def render_budget_markdown(itinerary: Itinerary) -> str:
                 if line.information_status is not None
                 else "未提供"
             )
-            subtotal = line.amount * line.quantity
             lines.append(
                 "| "
                 + " | ".join(
@@ -565,14 +655,31 @@ def render_budget_markdown(itinerary: Itinerary) -> str:
                         f"`{line.category.value}`",
                         _md_cell(line.label),
                         str(line.quantity),
-                        _md_cell(_money(line.amount, budget.currency)),
-                        _md_cell(_money(subtotal, budget.currency)),
+                        _md_cell(
+                            _budget_line_cost_text(line, budget.currency)
+                        ),
+                        _md_cell(
+                            _budget_line_cost_text(
+                                line,
+                                budget.currency,
+                                subtotal=True,
+                            )
+                        ),
                         _md_cell(status),
                     ]
                 )
                 + " |"
             )
-    lines.extend(["", "## 预算说明", "", *_bullet_items(budget.notes)])
+    notes = list(budget.notes)
+    if unconfirmed_count > 0:
+        labels_text = (
+            "：" + "、".join(unconfirmed_labels) if unconfirmed_labels else ""
+        )
+        notes.append(
+            f"待确认项目 {unconfirmed_count} 项{labels_text}，"
+            "当前小计仅统计已知费用与已知免费项目，不含待确认项目。"
+        )
+    lines.extend(["", "## 预算说明", "", *_bullet_items(notes)])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -607,7 +714,7 @@ def render_booking_checklist_markdown(
         lines.append(f"- 时间: {_time_range(item)}")
         lines.append(f"- 预订状态: {_booking_status(item.booking_status)}")
         lines.append(f"- 信息状态: {_info_status(item.information_status)}")
-        lines.append(f"- 费用: {_money(item.cost, item.currency)}")
+        lines.append(f"- 费用: {_item_cost_text(item)}")
         if item.provider or item.external_id:
             provider = _clean(item.provider) if item.provider else "未提供"
             external = _clean(item.external_id) if item.external_id else "未提供"
@@ -1102,6 +1209,17 @@ code {
   display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 0.86rem;
 }
 .hint { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
+.weather-warning {
+  margin: 10px 0 12px;
+  padding: 11px 14px;
+  color: var(--warn);
+  background: var(--warn-soft);
+  border: 1px solid #efd39b;
+  border-left: 4px solid #d39a2c;
+  border-radius: 10px;
+  font-size: 0.9rem;
+  font-weight: 600;
+}
 .evidence-list { display: grid; gap: 10px; }
 .evidence-card {
   padding: 12px 15px;
@@ -1309,15 +1427,9 @@ def render_itinerary_html(
     budget_limit = (
         _money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     )
-    if budget.within_budget is None:
-        within_text = "未设置预算上限"
-        within_class = ""
-    elif budget.within_budget:
-        within_text = "在预算范围内"
-        within_class = ""
-    else:
-        within_text = "超出预算"
-        within_class = " is-over"
+    unconfirmed_count, unconfirmed_labels = _budget_unconfirmed(budget)
+    within_text = _budget_status_text(budget, unconfirmed_count)
+    within_class = " is-over" if budget.within_budget is False else ""
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -1352,11 +1464,13 @@ def render_itinerary_html(
         [
             "</dl>",
             '<div class="stat-row" aria-label="预算概览">',
-            '<div class="stat"><span class="stat-label">预算总计</span>'
+            '<div class="stat"><span class="stat-label">已知费用小计</span>'
             f'<span class="stat-value">{text(_money(budget.total, budget.currency))}</span></div>',
-            '<div class="stat"><span class="stat-label">人均</span>'
+            '<div class="stat"><span class="stat-label">人均（已知费用）</span>'
             f'<span class="stat-value">{text(_money(budget.per_person, budget.currency))}'
             "</span></div>",
+            '<div class="stat"><span class="stat-label">待确认项</span>'
+            f'<span class="stat-value">{text(unconfirmed_count)} 项</span></div>',
             '<div class="stat"><span class="stat-label">预算上限</span>'
             f'<span class="stat-value">{text(budget_limit)}</span></div>',
             '<div class="stat"><span class="stat-label">预算判断</span>'
@@ -1455,6 +1569,7 @@ def render_itinerary_html(
                     if item.notes
                     else '<span class="muted">无</span>'
                 )
+                item_cost_text = _item_cost_text(item)
                 parts.extend(
                     [
                         '<li class="timeline-item">',
@@ -1472,7 +1587,7 @@ def render_itinerary_html(
                         '<div class="badges">',
                         info_badge(item.information_status),
                         booking_badge(item.booking_status),
-                        f'<span class="badge">费用 {text(_money(item.cost, item.currency))}</span>',
+                        f'<span class="badge">费用 {text(item_cost_text)}</span>',
                         "</div>",
                         '<details class="item-details">',
                         "<summary>展开详情</summary>",
@@ -1487,7 +1602,7 @@ def render_itinerary_html(
                         f"<div><dt>预订状态</dt><dd>{text(booking_label)} "
                         f"(<code>{text(item.booking_status.value)}</code>)</dd></div>",
                         f"<div><dt>费用</dt><dd>"
-                        f"{text(_money(item.cost, item.currency))}</dd></div>",
+                        f"{text(item_cost_text)}</dd></div>",
                         f"<div><dt>供应商/外部 ID</dt><dd>{text(provider)} / "
                         f"{text(external)}</dd></div>",
                         f"<div><dt>证据 ID</dt><dd>{text(evidence_text)}</dd></div>",
@@ -1511,6 +1626,7 @@ def render_itinerary_html(
 
     amap_groups = _amap_evidence_groups(evidence)
     if amap_groups:
+        weather_notice = _weather_notice(itinerary, evidence)
         parts.extend(
             [
                 '<section class="amap-section" aria-labelledby="amap-heading">',
@@ -1520,6 +1636,11 @@ def render_itinerary_html(
         )
         for group_title, group_items in amap_groups:
             parts.append(f"<h3>{text(group_title)}</h3>")
+            if group_title == "天气" and weather_notice:
+                parts.append(
+                    f'<p class="weather-warning" role="alert">'
+                    f"{text(weather_notice)}</p>"
+                )
             if group_title == "高德唤端链接":
                 parts.append(f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>')
             parts.append('<div class="evidence-list">')
@@ -1575,12 +1696,14 @@ def render_itinerary_html(
             '<div class="budget-summary">',
             '<div class="budget-stat"><span class="budget-stat-label">币种</span>'
             f'<span class="budget-stat-value">{text(budget.currency)}</span></div>',
-            '<div class="budget-stat"><span class="budget-stat-label">总计</span>'
+            '<div class="budget-stat"><span class="budget-stat-label">已知费用小计</span>'
             f'<span class="budget-stat-value">{text(_money(budget.total, budget.currency))}'
             "</span></div>",
-            '<div class="budget-stat"><span class="budget-stat-label">人均</span>'
+            '<div class="budget-stat"><span class="budget-stat-label">人均（已知费用）</span>'
             f'<span class="budget-stat-value">{text(_money(budget.per_person, budget.currency))}'
             "</span></div>",
+            '<div class="budget-stat"><span class="budget-stat-label">待确认项</span>'
+            f'<span class="budget-stat-value">{text(unconfirmed_count)} 项</span></div>',
             '<div class="budget-stat"><span class="budget-stat-label">预算上限</span>'
             f'<span class="budget-stat-value">{text(budget_limit)}</span></div>',
             '<div class="budget-stat"><span class="budget-stat-label">预算判断</span>'
@@ -1588,6 +1711,11 @@ def render_itinerary_html(
             "</div>",
         ]
     )
+    if unconfirmed_labels:
+        parts.append(
+            f'<p class="budget-meta">待确认项目：'
+            f'{text("、".join(unconfirmed_labels))}</p>'
+        )
 
     total_dec = Decimal(str(budget.total))
     if budget.limit is not None and budget.limit > 0:
@@ -1605,7 +1733,7 @@ def render_itinerary_html(
                 'aria-label="预算使用比例" aria-valuemin="0" aria-valuemax="100" '
                 f'aria-valuenow="{bar_pct:.2f}">'
                 f'<span style="width: {bar_pct:.2f}%"></span></div>',
-                f'<p class="budget-meta">预算使用比例：{usage_pct:.2f}%</p>',
+                f'<p class="budget-meta">预算使用比例（按已知费用）：{usage_pct:.2f}%</p>',
             ]
         )
 
@@ -1624,7 +1752,10 @@ def render_itinerary_html(
             if line_pct < 0:
                 line_pct = Decimal("0.00")
             bar_width = min(line_pct, Decimal("100.00"))
-            subtotal_money = _money(float(subtotal), budget.currency)
+            subtotal_text = _budget_line_cost_text(
+                line, budget.currency, subtotal=True
+            )
+            unit_text = _budget_line_cost_text(line, budget.currency)
             line_status = (
                 _info_status(line.information_status)
                 if line.information_status is not None
@@ -1636,7 +1767,7 @@ def render_itinerary_html(
                     '<div class="budget-line-head">',
                     f'<span class="budget-label"><code>{text(line.category.value)}</code> '
                     f"{text(line.label)}</span>",
-                    f'<span class="budget-amount">{text(subtotal_money)}</span>',
+                    f'<span class="budget-amount">{text(subtotal_text)}</span>',
                     "</div>",
                     '<div class="bar-row">',
                     f'<div class="bar-track" role="img" '
@@ -1645,8 +1776,8 @@ def render_itinerary_html(
                     f'<span class="bar-pct">{line_pct:.2f}%</span>',
                     "</div>",
                     f'<p class="budget-meta">数量 {line.quantity} · 单价 '
-                    f"{text(_money(line.amount, budget.currency))} · 小计 "
-                    f"{text(subtotal_money)} · 信息状态 {text(line_status)}</p>",
+                    f"{text(unit_text)} · 小计 "
+                    f"{text(subtotal_text)} · 信息状态 {text(line_status)}</p>",
                     "</li>",
                 ]
             )
@@ -1710,7 +1841,7 @@ def render_itinerary_html(
                     f"(<code>{text(item.booking_status.value)}</code>) · "
                     f"信息状态：{text(info_label)} "
                     f"(<code>{text(item.information_status.value)}</code>) · 费用："
-                    f"{text(_money(item.cost, item.currency))} · 供应商/外部 ID："
+                    f"{text(_item_cost_text(item))} · 供应商/外部 ID："
                     f"{text(provider)} / {text(external)}</span>",
                     '<span class="booking-links">'
                     f"来源：{link(item.provider or '来源', item.source_url)} "

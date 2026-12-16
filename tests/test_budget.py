@@ -124,6 +124,76 @@ def test_recalculate_and_apply_budget_use_itinerary_lines() -> None:
     assert updated is not itinerary
 
 
+def test_budget_excludes_unconfirmed_cost_lines_and_tracks_labels() -> None:
+    lines = [
+        _line(50.0, quantity=2),
+        BudgetLine(
+            category=BudgetCategory.TICKETS,
+            label="待确认博物馆",
+            amount=0.0,
+            quantity=2,
+            information_status=InformationStatus.ESTIMATED,
+            cost_known=False,
+        ),
+        BudgetLine(
+            category=BudgetCategory.FOOD,
+            label="待确认餐厅",
+            amount=0.0,
+            information_status=InformationStatus.ESTIMATED,
+            cost_known=False,
+        ),
+        BudgetLine(
+            category=BudgetCategory.TICKETS,
+            label="待确认博物馆",
+            amount=0.0,
+            information_status=InformationStatus.ESTIMATED,
+            cost_known=False,
+        ),
+        BudgetLine(
+            category=BudgetCategory.TICKETS,
+            label="免费博物馆",
+            amount=0.0,
+            cost_known=True,
+        ),
+    ]
+
+    budget = calculate_budget(lines, travelers=2, limit=150.0)
+
+    assert budget.total == 100.0
+    assert budget.per_person == 50.0
+    assert budget.within_budget is True
+    assert budget.unconfirmed_count == 3
+    assert budget.unconfirmed_labels == ["待确认博物馆", "待确认餐厅"]
+    assert budget.lines == lines
+
+    recalculated = recalculate_budget(budget, travelers=4)
+    assert recalculated.total == 100.0
+    assert recalculated.per_person == 25.0
+    assert recalculated.unconfirmed_count == 3
+    assert recalculated.unconfirmed_labels == ["待确认博物馆", "待确认餐厅"]
+
+
+def test_budget_keeps_known_free_lines_without_counting_them_as_unconfirmed() -> None:
+    budget = calculate_budget(
+        [
+            BudgetLine(
+                category=BudgetCategory.TICKETS,
+                label="免费景点",
+                amount=0.0,
+            )
+        ],
+        travelers=2,
+        limit=0.0,
+    )
+
+    assert budget.total == 0.0
+    assert budget.per_person == 0.0
+    assert budget.within_budget is True
+    assert budget.unconfirmed_count == 0
+    assert budget.unconfirmed_labels == []
+    assert len(budget.lines) == 1
+
+
 def test_budget_rejects_non_positive_travelers() -> None:
     with pytest.raises(ValueError, match="travelers"):
         calculate_budget([_line(10.0)], travelers=0)

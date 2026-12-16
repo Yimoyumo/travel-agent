@@ -20,22 +20,29 @@ from travel_agent.domain.enums import (
     ItineraryItemType,
 )
 from travel_agent.domain.models import Evidence, Itinerary, ItineraryItem
+from travel_agent.rendering.calendar import render_itinerary_ics
 from travel_agent.services.idempotency import canonical_json
 
+DEFAULT_PACKAGE_FORMATS: tuple[str, ...] = ("md", "json", "html", "ics")
 CORE_PACKAGE_FILES: tuple[str, ...] = (
     "itinerary.md",
+    "itinerary.html",
+    "itinerary.ics",
     "trip.json",
     "evidence.json",
     "budget.md",
     "booking-checklist.md",
     "manifest.json",
 )
-SUPPORTED_FORMATS: tuple[str, ...] = ("md", "json", "html")
+SUPPORTED_FORMATS: tuple[str, ...] = ("md", "json", "html", "ics")
 _FORMAT_ALIASES: dict[str, str] = {
     "md": "md",
     "markdown": "md",
     "json": "json",
     "html": "html",
+    "ics": "ics",
+    "ical": "ics",
+    "icalendar": "ics",
 }
 _BOOKABLE_KINDS: frozenset[ItineraryItemType] = frozenset(
     {
@@ -481,7 +488,7 @@ def render_manifest_json(
             for name, content in _render_content_files(
                 itinerary,
                 evidence,
-                formats=("md", "json"),
+                formats=DEFAULT_PACKAGE_FORMATS,
             ).items()
         }
     resolved_hash = (
@@ -536,6 +543,8 @@ def _render_content_files(
         )
     if "html" in normalized:
         files["itinerary.html"] = render_itinerary_html(itinerary, evidence)
+    if "ics" in normalized:
+        files["itinerary.ics"] = render_itinerary_ics(itinerary)
     return files
 
 
@@ -543,7 +552,7 @@ def render_package(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
     *,
-    formats: Sequence[str] = ("md", "json"),
+    formats: Sequence[str] = DEFAULT_PACKAGE_FORMATS,
     content_hash: str | None = None,
 ) -> dict[str, str]:
     """Render all requested package files plus ``manifest.json``.

@@ -169,6 +169,8 @@ def test_approve_then_query_delivery_package(tmp_path: Path) -> None:
     assert package["output_dir"].endswith(trip_id)
     for filename in (
         "itinerary.md",
+        "itinerary.html",
+        "itinerary.ics",
         "trip.json",
         "evidence.json",
         "budget.md",
@@ -176,11 +178,14 @@ def test_approve_then_query_delivery_package(tmp_path: Path) -> None:
         "manifest.json",
     ):
         assert filename in package["files"]
+        assert Path(package["output_dir"], filename).is_file()
     assert package["manifest"]["trip_id"] == trip_id
     assert package["manifest"]["revision"] == 1
     assert package["manifest"]["content_hash"] == created["interrupts"][0]["params"]["content_hash"]
     assert {entry["path"] for entry in package["file_entries"]} == {
         "itinerary.md",
+        "itinerary.html",
+        "itinerary.ics",
         "trip.json",
         "evidence.json",
         "budget.md",

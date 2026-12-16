@@ -17,7 +17,7 @@ from travel_agent.domain.models import (
     ItineraryDay,
     ItineraryItem,
 )
-from travel_agent.rendering.calendar import render_itinerary_ics
+from travel_agent.rendering import render_itinerary_ics
 
 CST = timezone(timedelta(hours=8))
 

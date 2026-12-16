@@ -148,7 +148,7 @@ def make_params(
         trip_id=trip_id if trip_id is not None else itinerary.trip_id,
         revision=revision if revision is not None else itinerary.revision,
         output_dir=str(output_dir),
-        formats=formats if formats is not None else ["md", "json"],
+        formats=formats if formats is not None else ["md", "json", "html", "ics"],
         content_hash=(
             content_hash if content_hash is not None else compute_itinerary_content_hash(itinerary)
         ),
@@ -277,8 +277,10 @@ async def test_normal_write_through_gateway_writes_package_and_hashes(
     assert data["output_dir"] == str(target.resolve())
     assert data["replaced"] is False
     assert data["content_hash"] == params.content_hash
+    assert len(CORE_PACKAGE_FILES) == 8
     assert set(data["files"]) == set(CORE_PACKAGE_FILES)
     assert set(path.name for path in target.iterdir()) == set(CORE_PACKAGE_FILES)
+    assert {"itinerary.html", "itinerary.ics"} <= set(data["files"])
 
     for name in data["files"]:
         content = (target / name).read_bytes()
@@ -292,6 +294,7 @@ async def test_normal_write_through_gateway_writes_package_and_hashes(
             )
             assert manifest_entry["sha256"] == expected_hash
             assert manifest_entry["size_bytes"] == len(content)
+    assert b"\r\n" in (target / "itinerary.ics").read_bytes()
 
     manifest = json.loads((target / "manifest.json").read_text("utf-8"))
     assert manifest["content_hash"] == params.content_hash

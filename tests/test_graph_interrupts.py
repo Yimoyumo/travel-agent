@@ -230,7 +230,7 @@ def test_complete_request_skips_clarification_and_approval_is_structured(
         assert approval["action"] == "save-itinerary"
         assert params["trip_id"].startswith("trip-")
         assert params["revision"] == 1
-        assert params["formats"] == ["md", "json"]
+        assert params["formats"] == ["md", "json", "html", "ics"]
         assert params["content_hash"].startswith("sha256:")
         assert params["overwrite_policy"] == "reject_if_exists"
         assert params["output_dir"].endswith(params["trip_id"])

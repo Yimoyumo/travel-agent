@@ -9,6 +9,11 @@ from urllib.parse import ParseResult, urlparse
 
 from pydantic import Field
 
+from travel_agent.core.links import (
+    ALLOWED_AMAP_DEEPLINK_ENDPOINTS,
+    AMAP_URI_SCHEME,
+    is_allowed_amap_deeplink_endpoint,
+)
 from travel_agent.domain.enums import (
     Capability,
     ErrorLayer,
@@ -200,18 +205,11 @@ def _used_candidates(
     ]
 
 
-_ALLOWED_AMAP_DEEPLINKS: tuple[tuple[str, str], ...] = (
-    ("navi", ""),
-    ("navi", "/"),
-    ("drive", "/taketaxi"),
-    ("workinamap", "/createwithtoken"),
-)
+_ALLOWED_AMAP_DEEPLINKS = ALLOWED_AMAP_DEEPLINK_ENDPOINTS
 
 
 def _is_allowed_amap_deep_link(parsed: ParseResult) -> bool:
-    host = (parsed.hostname or "").casefold()
-    path = (parsed.path or "").casefold()
-    return (host, path) in _ALLOWED_AMAP_DEEPLINKS
+    return is_allowed_amap_deeplink_endpoint(parsed.hostname, parsed.path)
 
 
 def _link_problem(
@@ -228,7 +226,7 @@ def _link_problem(
     except ValueError as exc:
         return ("invalid_link_protocol", f"链接无法解析: {url!r} ({exc})")
     scheme = parsed.scheme.lower()
-    if scheme == "amapuri":
+    if scheme == AMAP_URI_SCHEME:
         try:
             has_credentials = parsed.username is not None or parsed.password is not None
             has_port = parsed.port is not None

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Sequence
 from datetime import time
 
 from pydantic import Field
 
+from travel_agent.core.hashing import compute_value_hash
 from travel_agent.domain.enums import Capability, OverwritePolicy
 from travel_agent.domain.models import (
     Candidate,
@@ -18,7 +18,6 @@ from travel_agent.domain.models import (
     TravelRequest,
 )
 from travel_agent.rendering import DEFAULT_PACKAGE_FORMATS
-from travel_agent.services.idempotency import canonical_json
 
 _FOOD_KEYWORDS: tuple[str, ...] = ("美食", "小吃", "餐厅", "火锅", "餐饮", "菜")
 
@@ -65,9 +64,7 @@ class PlannerPrivateState(DomainModel):
 def compute_itinerary_content_hash(itinerary: Itinerary) -> str:
     """Return a stable ``sha256:...`` digest for the itinerary content."""
 
-    payload = canonical_json(itinerary.model_dump(mode="json"))
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
+    return compute_value_hash(itinerary.model_dump(mode="json"))
 
 
 def build_save_itinerary_params(

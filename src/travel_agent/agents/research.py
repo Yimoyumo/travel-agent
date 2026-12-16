@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -11,6 +10,17 @@ from typing import Any
 
 from pydantic import Field
 
+from travel_agent.core.geo import (
+    coordinates_from_mapping,
+    format_coordinates,
+    valid_coordinates,
+)
+from travel_agent.core.hashing import canonical_json_params, compute_value_hash
+from travel_agent.core.links import extract_amap_uri as _extract_amap_uri
+from travel_agent.core.links import is_amap_deeplink
+from travel_agent.core.mapping import first_float
+from travel_agent.core.mapping import first_string as _first_string
+from travel_agent.core.text import scalar_text as _optional_str
 from travel_agent.domain.enums import (
     CandidateType,
     Capability,
@@ -37,10 +47,6 @@ from travel_agent.domain.protocols import (
     ItineraryEnrichmentResult,
     ResearchResult,
     ResearchTask,
-)
-from travel_agent.services.idempotency import (
-    canonical_json_params,
-    compute_value_hash,
 )
 from travel_agent.services.scheduler import normalize_datetime
 from travel_agent.services.transport import analyze_return_buffer
@@ -795,7 +801,7 @@ class ResearchAgent:
             coords = _item_coordinates(item)
             if coords is None:
                 continue
-            if item.map_url and item.map_url.strip().casefold().startswith("amapuri://"):
+            if item.map_url and is_amap_deeplink(item.map_url):
                 continue
             if nav_tool is None:
                 if not missing_warned:
@@ -1128,7 +1134,7 @@ class ResearchAgent:
             Capability.NEARBY,
             {
                 "keyword": keyword,
-                "location": f"{coords[0]},{coords[1]}",
+                "location": format_coordinates(coords),
                 "radius": 2000,
             },
             context,
@@ -1294,7 +1300,7 @@ class ResearchAgent:
                 )
                 params = {
                     "keyword": keyword,
-                    "location": f"{coordinates[0]},{coordinates[1]}",
+                    "location": format_coordinates(coordinates),
                     "radius": 2000,
                 }
                 calls.append(
@@ -1801,16 +1807,6 @@ def _find_detail_evidence(
         if _detail_identity_matches(evidence, external_id):
             matches.append(evidence)
     return matches
-
-
-def _first_string(data: Mapping[str, Any], keys: Sequence[str]) -> str | None:
-    """Return the first non-empty string field among keys."""
-
-    for key in keys:
-        value = data.get(key)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
-    return None
 
 
 def _looks_like_address(value: str) -> bool:
@@ -2349,58 +2345,21 @@ def _candidate_coordinates(candidate: Candidate) -> tuple[float, float] | None:
 
 
 def _coordinates_from_mapping(raw: Mapping[str, Any]) -> tuple[float, float] | None:
-    lng = _first_float(raw, ("lng", "lon", "longitude"))
-    lat = _first_float(raw, ("lat", "latitude"))
-    if lng is not None and lat is not None and _valid_coordinates(lng, lat):
-        return (lng, lat)
-    for key in ("location", "coordinates", "coordinate", "position"):
-        value = raw.get(key)
-        if isinstance(value, Mapping):
-            nested = _coordinates_from_mapping(value)
-            if nested is not None:
-                return nested
-        elif isinstance(value, str):
-            parts = [part.strip() for part in value.split(",")]
-            if len(parts) == 2:
-                try:
-                    pair = (float(parts[0]), float(parts[1]))
-                except ValueError:
-                    continue
-                if _valid_coordinates(*pair):
-                    return pair
-        elif isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-            if len(value) == 2:
-                try:
-                    pair = (float(value[0]), float(value[1]))
-                except (TypeError, ValueError):
-                    continue
-                if _valid_coordinates(*pair):
-                    return pair
-    return None
+    """Extract validated (longitude, latitude) from a nested mapping."""
+
+    return coordinates_from_mapping(raw)
 
 
 def _first_float(raw: Mapping[str, Any], keys: Sequence[str]) -> float | None:
-    for key in keys:
-        value = raw.get(key)
-        if isinstance(value, bool) or value is None:
-            continue
-        if isinstance(value, (int, float)):
-            return float(value)
-        if isinstance(value, str):
-            try:
-                return float(value.strip())
-            except ValueError:
-                continue
-    return None
+    """Return the first numeric or numeric-string field among keys."""
+
+    return first_float(raw, keys)
 
 
 def _valid_coordinates(lng: float, lat: float) -> bool:
-    return (
-        math.isfinite(lng)
-        and math.isfinite(lat)
-        and -180.0 <= lng <= 180.0
-        and -90.0 <= lat <= 90.0
-    )
+    """Return whether finite longitude/latitude values are within world bounds."""
+
+    return valid_coordinates(lng, lat)
 
 
 def _adapt_params(spec: ToolSpec, desired: dict[str, Any]) -> dict[str, Any]:
@@ -2482,46 +2441,11 @@ def _extract_items(
     return [{"value": data}]
 
 
-def _optional_str(value: Any) -> str | None:
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value)
-    return None
-
-
 def _optional_url(item: dict[str, Any], keys: tuple[str, ...]) -> str | None:
     for key in keys:
         value = item.get(key)
         if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
             return value.strip()
-    return None
-
-
-_AMAP_URI_RE = re.compile(r"amapuri://[^\s\"'<>]+", re.IGNORECASE)
-
-
-def _extract_amap_uri(value: Any, *, depth: int = 0) -> str | None:
-    """Extract the first complete ``amapuri://`` deep link from a payload."""
-
-    if depth > 4 or value is None:
-        return None
-    if isinstance(value, str):
-        match = _AMAP_URI_RE.search(value)
-        if match is None:
-            return None
-        return match.group(0).rstrip(".,;，。；）)]}")
-    if isinstance(value, Mapping):
-        for item in value.values():
-            found = _extract_amap_uri(item, depth=depth + 1)
-            if found is not None:
-                return found
-        return None
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            found = _extract_amap_uri(item, depth=depth + 1)
-            if found is not None:
-                return found
     return None
 
 
@@ -2543,7 +2467,7 @@ def _link_type(
         )
     )
     if resolved_action is not None:
-        if resolved_action.strip().casefold().startswith("amapuri://"):
+        if is_amap_deeplink(resolved_action):
             return LinkType.MAP
         return LinkType.BOOKING
     resolved_source = (

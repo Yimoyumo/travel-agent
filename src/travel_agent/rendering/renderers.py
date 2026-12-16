@@ -7,7 +7,6 @@ other facts that are not present in those models.
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import re
@@ -16,6 +15,10 @@ from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from travel_agent.core.hashing import compute_value_hash, sha256_hex, sha256_prefixed
+from travel_agent.core.links import is_amap_deeplink
+from travel_agent.core.text import dedupe, format_number, normalize_whitespace
+from travel_agent.core.time import date_with_weekday, format_time_text, weekday_label
 from travel_agent.domain.enums import (
     BookingStatus,
     BudgetCategory,
@@ -34,7 +37,6 @@ from travel_agent.domain.models import (
     ItineraryItem,
 )
 from travel_agent.rendering.calendar import render_itinerary_ics
-from travel_agent.services.idempotency import canonical_json
 from travel_agent.services.transport import ReturnBufferInfo, analyze_return_buffer
 from travel_agent.services.weather import summarize_weather_dates
 
@@ -91,15 +93,6 @@ _LINK_TYPE_LABELS: dict[LinkType, str] = {
     LinkType.REFERENCE: "参考链接",
     LinkType.NONE: "无",
 }
-_WEEKDAY_LABELS: tuple[str, ...] = (
-    "周一",
-    "周二",
-    "周三",
-    "周四",
-    "周五",
-    "周六",
-    "周日",
-)
 _DAY_TITLE_PREFIX_RE = re.compile(r"^第\s*\d+\s*天\s*[：:·\-]?\s*")
 
 _AMAP_EVIDENCE_GROUPS: tuple[tuple[str, frozenset[Capability]], ...] = (
@@ -271,14 +264,11 @@ def normalize_formats(formats: Iterable[str]) -> list[str]:
 def compute_render_content_hash(itinerary: Itinerary) -> str:
     """Return the stable ``sha256:...`` digest used for approved content."""
 
-    payload = canonical_json(itinerary.model_dump(mode="json"))
-    digest = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
+    return compute_value_hash(itinerary.model_dump(mode="json"))
 
 
 def _clean(value: object) -> str:
-    text = str(value).replace("\r\n", " ").replace("\n", " ").replace("\r", " ")
-    return " ".join(text.split())
+    return normalize_whitespace(value)
 
 
 def _md_cell(value: object) -> str:
@@ -312,12 +302,7 @@ def _budget_line_cost_text(
 
 
 def _dedupe_labels(labels: Iterable[str]) -> list[str]:
-    unique: list[str] = []
-    for label in labels:
-        cleaned = _clean(label)
-        if cleaned and cleaned not in unique:
-            unique.append(cleaned)
-    return unique
+    return dedupe(cleaned for label in labels if (cleaned := _clean(label)))
 
 
 def _budget_unconfirmed(budget: Budget) -> tuple[int, list[str]]:
@@ -393,11 +378,11 @@ def _link_type_label(link_type: LinkType) -> str:
 
 
 def _weekday_label(value: date) -> str:
-    return _WEEKDAY_LABELS[value.weekday()]
+    return weekday_label(value)
 
 
 def _date_with_weekday(value: date) -> str:
-    return f"{value.isoformat()}（{_weekday_label(value)}）"
+    return date_with_weekday(value)
 
 
 def _display_day_title(day: ItineraryDay) -> str:
@@ -508,7 +493,7 @@ def _markdown_link(label: str, url: str | None) -> str:
 
 
 def _time_text(value: datetime) -> str:
-    return value.isoformat()
+    return format_time_text(value)
 
 
 def _time_range(item: ItineraryItem) -> str:
@@ -555,10 +540,7 @@ def _item_link_lines(
 
 
 def _format_number(value: float) -> str:
-    rounded = round(float(value), 1)
-    if abs(rounded - round(rounded)) < 0.05:
-        return str(int(round(rounded)))
-    return f"{rounded:.1f}"
+    return format_number(value)
 
 
 def _distance_text(value: float | None) -> str:
@@ -686,7 +668,7 @@ def _amap_fact_pairs(data: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 
 def _is_amap_deeplink(url: str | None) -> bool:
-    return bool(url and url.strip().casefold().startswith("amapuri://"))
+    return is_amap_deeplink(url)
 
 
 def _point_text(value: object) -> str | None:
@@ -1294,7 +1276,7 @@ def render_manifest_json(
         file_entries.append(
             {
                 "path": name,
-                "sha256": f"sha256:{hashlib.sha256(encoded).hexdigest()}",
+                "sha256": sha256_prefixed(content),
                 "size_bytes": len(encoded),
             }
         )
@@ -2823,14 +2805,13 @@ _HTML_JS = """
 def _booking_scope_token(trip_id: str) -> str:
     """Return a stable, non-revealing local-storage scope token for a trip."""
 
-    return hashlib.sha256(trip_id.encode("utf-8")).hexdigest()[:12]
+    return sha256_hex(trip_id)[:12]
 
 
 def _booking_item_token(trip_id: str, item_id: str) -> str:
     """Return a stable, non-revealing local-storage key for one checklist row."""
 
-    payload = f"{trip_id}:{item_id}".encode()
-    return hashlib.sha256(payload).hexdigest()[:16]
+    return sha256_hex(f"{trip_id}:{item_id}")[:16]
 
 
 def render_itinerary_html(

@@ -12,6 +12,11 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
+from travel_agent.core.hashing import (
+    compute_idempotency_key,
+    compute_params_hash,
+    compute_value_hash,
+)
 from travel_agent.domain.enums import ErrorLayer
 from travel_agent.domain.models import new_id
 from travel_agent.services.audit import AuditLogger
@@ -20,9 +25,6 @@ from travel_agent.services.idempotency import (
     IdempotencyRecord,
     IdempotencyStore,
     InMemoryIdempotencyStore,
-    compute_idempotency_key,
-    compute_params_hash,
-    compute_value_hash,
 )
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import (

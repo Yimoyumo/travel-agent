@@ -30,10 +30,13 @@ from travel_agent.domain.models import (
 )
 from travel_agent.rendering import (
     CORE_PACKAGE_FILES,
+    DEFAULT_PACKAGE_FORMATS,
+    normalize_formats,
     render_booking_checklist_markdown,
     render_budget_markdown,
     render_evidence_json,
     render_itinerary_html,
+    render_itinerary_ics,
     render_itinerary_markdown,
     render_manifest_json,
     render_package,
@@ -197,13 +200,36 @@ def test_render_package_creates_core_files() -> None:
     itinerary = make_itinerary()
     evidence = make_evidence()
 
-    files = render_package(itinerary, evidence, formats=["md", "json"])
+    files = render_package(itinerary, evidence)
 
+    assert DEFAULT_PACKAGE_FORMATS == ("md", "json", "html", "ics")
+    assert len(CORE_PACKAGE_FILES) == 8
     assert set(files) == set(CORE_PACKAGE_FILES)
     assert all(content.endswith("\n") for content in files.values())
     assert files["itinerary.md"].startswith("# 杭州 2 日行程")
     assert files["budget.md"].startswith("# 预算汇总")
     assert files["booking-checklist.md"].startswith("# 待预订清单")
+    html_output = files["itinerary.html"]
+    assert html_output.startswith("<!DOCTYPE html>")
+    assert "localStorage" in html_output
+    assert 'role="tablist"' in html_output
+    ics_output = files["itinerary.ics"]
+    assert ics_output.startswith("BEGIN:VCALENDAR\r\n")
+    assert ics_output.endswith("END:VCALENDAR\r\n")
+    assert "BEGIN:VEVENT" in ics_output
+    assert "END:VEVENT" in ics_output
+    assert "\n" not in ics_output.replace("\r\n", "")
+    assert ics_output == render_itinerary_ics(itinerary)
+
+
+def test_normalize_formats_supports_ics_aliases_and_deduplicates() -> None:
+    assert normalize_formats(["HTML", "ical", "ics", "icalendar", "md"]) == [
+        "html",
+        "ics",
+        "md",
+    ]
+    with pytest.raises(ValueError, match="unsupported format"):
+        normalize_formats(["pdf"])
 
 
 def test_trip_and_evidence_json_are_pure_model_facts() -> None:
@@ -296,7 +322,7 @@ def test_manifest_lists_hashes_and_sizes_for_rendered_files() -> None:
     itinerary = make_itinerary()
     evidence = make_evidence()
 
-    files = render_package(itinerary, evidence, formats=["md", "json"])
+    files = render_package(itinerary, evidence)
     manifest: Any = json.loads(files["manifest.json"])
 
     assert manifest["trip_id"] == itinerary.trip_id
@@ -305,6 +331,9 @@ def test_manifest_lists_hashes_and_sizes_for_rendered_files() -> None:
     assert manifest["evidence_count"] == len(evidence)
     entries = {entry["path"]: entry for entry in manifest["files"]}
     assert set(entries) == set(files) - {"manifest.json"}
+    assert "manifest.json" not in entries
+    assert {"itinerary.html", "itinerary.ics"} <= set(entries)
+    assert b"\r\n" in files["itinerary.ics"].encode("utf-8")
     for name, entry in entries.items():
         encoded = files[name].encode("utf-8")
         assert entry["sha256"] == f"sha256:{hashlib.sha256(encoded).hexdigest()}"
@@ -318,12 +347,8 @@ def test_manifest_can_be_rendered_standalone() -> None:
     manifest: Any = json.loads(render_manifest_json(itinerary, evidence))
 
     assert manifest["trip_id"] == itinerary.trip_id
-    assert {entry["path"] for entry in manifest["files"]} == {
-        "itinerary.md",
-        "trip.json",
-        "evidence.json",
-        "budget.md",
-        "booking-checklist.md",
+    assert {entry["path"] for entry in manifest["files"]} == set(CORE_PACKAGE_FILES) - {
+        "manifest.json"
     }
 
 
@@ -331,7 +356,13 @@ def test_formats_filter_optional_files() -> None:
     itinerary = make_itinerary()
     evidence = make_evidence()
 
+    default_files = render_package(itinerary, evidence)
+    assert set(default_files) == set(CORE_PACKAGE_FILES)
+    assert "itinerary.html" in default_files
+    assert "itinerary.ics" in default_files
+
     md_only = render_package(itinerary, evidence, formats=["md"])
+    assert len(md_only) == 4
     assert set(md_only) == {
         "itinerary.md",
         "budget.md",
@@ -340,10 +371,26 @@ def test_formats_filter_optional_files() -> None:
     }
 
     json_only = render_package(itinerary, evidence, formats=["json"])
+    assert len(json_only) == 3
     assert set(json_only) == {"trip.json", "evidence.json", "manifest.json"}
+
+    md_json = render_package(itinerary, evidence, formats=["md", "json"])
+    assert "itinerary.html" not in md_json
+    assert "itinerary.ics" not in md_json
+
+    html_only = render_package(itinerary, evidence, formats=["html"])
+    assert set(html_only) == {"itinerary.html", "manifest.json"}
+    html_manifest: Any = json.loads(html_only["manifest.json"])
+    assert {entry["path"] for entry in html_manifest["files"]} == {"itinerary.html"}
+
+    ics_only = render_package(itinerary, evidence, formats=["ics"])
+    assert set(ics_only) == {"itinerary.ics", "manifest.json"}
+    ics_manifest: Any = json.loads(ics_only["manifest.json"])
+    assert {entry["path"] for entry in ics_manifest["files"]} == {"itinerary.ics"}
 
     with_html = render_package(itinerary, evidence, formats=["md", "json", "html"])
     assert "itinerary.html" in with_html
+    assert "itinerary.ics" not in with_html
     manifest: Any = json.loads(with_html["manifest.json"])
     assert any(entry["path"] == "itinerary.html" for entry in manifest["files"])
 

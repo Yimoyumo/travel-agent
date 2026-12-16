@@ -17,6 +17,7 @@ from travel_agent.domain.models import (
     SaveItineraryParams,
     TravelRequest,
 )
+from travel_agent.rendering import DEFAULT_PACKAGE_FORMATS
 from travel_agent.services.idempotency import canonical_json
 
 _FOOD_KEYWORDS: tuple[str, ...] = ("美食", "小吃", "餐厅", "火锅", "餐饮", "菜")
@@ -73,7 +74,7 @@ def build_save_itinerary_params(
     itinerary: Itinerary,
     *,
     output_dir: str,
-    formats: Sequence[str] = ("md", "json"),
+    formats: Sequence[str] = DEFAULT_PACKAGE_FORMATS,
     overwrite_policy: OverwritePolicy = OverwritePolicy.REJECT_IF_EXISTS,
 ) -> SaveItineraryParams:
     """Build the structured write parameters shown to the user for approval."""

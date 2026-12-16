@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from types import TracebackType
@@ -15,46 +13,14 @@ from typing import Any, Protocol
 
 from pydantic import Field
 
+from travel_agent.core.hashing import (
+    canonical_json,
+    canonical_json_params,
+    compute_idempotency_key,
+    compute_params_hash,
+    compute_value_hash,
+)
 from travel_agent.domain.models import DomainModel, utc_now
-
-
-def canonical_json(value: Any) -> str:
-    """Serialize a JSON-compatible value deterministically for hashing."""
-
-    return json.dumps(
-        value,
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        default=str,
-    )
-
-
-def canonical_json_params(params: Mapping[str, Any]) -> str:
-    """Canonical JSON representation of tool parameters."""
-
-    return canonical_json(dict(params))
-
-
-def compute_idempotency_key(tool_name: str, params: Mapping[str, Any]) -> str:
-    """Return sha256(tool_name + canonical_json_params(params)) as lowercase hex."""
-
-    payload = f"{tool_name}{canonical_json_params(params)}"
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
-def compute_params_hash(params: Mapping[str, Any]) -> str:
-    """Return a prefixed ``sha256:...`` digest of parameters for audit logs."""
-
-    digest = hashlib.sha256(canonical_json_params(params).encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
-
-
-def compute_value_hash(value: Any) -> str:
-    """Hash an arbitrary value when raw params are not a mapping."""
-
-    digest = hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
-    return f"sha256:{digest}"
 
 
 class IdempotencyRecord(DomainModel):

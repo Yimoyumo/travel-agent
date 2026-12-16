@@ -15,6 +15,8 @@ from travel_agent.agents.planner_common import (
     _capabilities_for_feedback,
     trip_id_for_request,
 )
+from travel_agent.core.text import clean_text, dedupe
+from travel_agent.core.time import utc_now
 from travel_agent.domain.enums import (
     AgentRole,
     AgentStatus,
@@ -39,7 +41,6 @@ from travel_agent.domain.models import (
     TravelRequest,
     ValidationReport,
     WeatherBackup,
-    utc_now,
 )
 from travel_agent.domain.protocols import (
     AgentResult,
@@ -173,10 +174,7 @@ class _IndoorOption:
 
 
 def _clean_text(value: object) -> str | None:
-    if not isinstance(value, str):
-        return None
-    cleaned = " ".join(value.split())
-    return cleaned or None
+    return clean_text(value)
 
 
 def _collect_text_values(value: object, *, depth: int = 0) -> list[str]:
@@ -425,12 +423,7 @@ def _evidence_has_attraction_info(item: Evidence) -> bool:
 
 
 def _unique_names(names: Sequence[str]) -> list[str]:
-    unique: list[str] = []
-    for name in names:
-        cleaned = name.strip()
-        if cleaned and cleaned not in unique:
-            unique.append(cleaned)
-    return unique
+    return dedupe(cleaned for name in names if (cleaned := name.strip()))
 
 
 def _preview_names(names: Sequence[str], *, limit: int = 5) -> str:

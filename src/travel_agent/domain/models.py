@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from travel_agent.core.time import utc_now as utc_now
 from travel_agent.domain.enums import (
     ApprovalDecision,
     ApprovalStatus,
@@ -27,12 +28,6 @@ from travel_agent.domain.enums import (
     ValidationStatus,
     WorkflowStatus,
 )
-
-
-def utc_now() -> datetime:
-    """Return the current timezone-aware UTC timestamp."""
-
-    return datetime.now(UTC)
 
 
 def new_id(prefix: str) -> str:

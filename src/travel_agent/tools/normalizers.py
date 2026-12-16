@@ -8,16 +8,28 @@ action URLs, and a canonical raw response hash.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
-from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
+from travel_agent.core.hashing import compute_value_hash, sha256_hex
+from travel_agent.core.links import (
+    AMAP_DEEPLINK_PREFIX,
+    AMAP_URI_RE,
+    BOOKING_DOMAINS,
+    GUIDE_DOMAINS,
+    MAP_DOMAINS,
+    OFFICIAL_DOMAINS,
+)
+from travel_agent.core.links import extract_amap_uri as _extract_amap_uri
+from travel_agent.core.links import infer_link_type as _infer_link_type_value
+from travel_agent.core.mapping import alias_get as _alias_get
+from travel_agent.core.mapping import jsonable as _jsonable
+from travel_agent.core.text import scalar_text as _clean_str
 from travel_agent.domain.enums import (
     BookingStatus,
     CandidateType,
@@ -27,7 +39,6 @@ from travel_agent.domain.enums import (
     LinkType,
 )
 from travel_agent.domain.models import Candidate, DomainModel, Evidence, utc_now
-from travel_agent.services.idempotency import compute_value_hash
 
 _TRAIN_KEYS = ("trains", "train_list", "trains_list", "车次", "results", "items", "data", "list")
 _ROUTE_KEYS = ("routes", "paths", "route", "result", "results", "items", "data", "list")
@@ -177,23 +188,12 @@ _ACTION_URL_ALIASES = (
     "purchaseUrl",
 )
 
-_AMAP_URI_RE = re.compile(r"amapuri://[^\s\"'<>]+", re.IGNORECASE)
-_AMAP_DEEPLINK_PREFIX = "amapuri://"
-
-_MAP_DOMAINS = ("amap.com", "gaode.com", "uri.amap.com")
-_BOOKING_DOMAINS = (
-    "12306.cn",
-    "fliggy.com",
-    "feizhu.com",
-    "alitrip.com",
-    "taobao.com",
-    "trip.com",
-    "trip.cn",
-    "ctrip.com",
-    "qunar.com",
-)
-_OFFICIAL_DOMAINS = ("mcp.pianam.cn", "12306.cn", "amap.com", "gaode.com")
-_GUIDE_DOMAINS = ("tavily.com", "mafengwo.cn")
+_AMAP_URI_RE = AMAP_URI_RE
+_AMAP_DEEPLINK_PREFIX = AMAP_DEEPLINK_PREFIX
+_MAP_DOMAINS = MAP_DOMAINS
+_BOOKING_DOMAINS = BOOKING_DOMAINS
+_OFFICIAL_DOMAINS = OFFICIAL_DOMAINS
+_GUIDE_DOMAINS = GUIDE_DOMAINS
 
 
 class NormalizedMCPResult(DomainModel):
@@ -213,18 +213,6 @@ class NormalizedMCPResult(DomainModel):
     candidates: list[Candidate] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     fallback_from: str | None = None
-
-
-def _jsonable(value: Any) -> Any:
-    if isinstance(value, BaseModel):
-        return value.model_dump(mode="json")
-    if isinstance(value, Mapping):
-        return {str(key): _jsonable(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_jsonable(item) for item in value]
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    return str(value)
 
 
 def _try_parse_json_text(text: str) -> Any:
@@ -325,30 +313,6 @@ def extract_structured_payload(raw: Any) -> Any:
     return _jsonable(raw)
 
 
-def _extract_amap_uri(value: Any, *, depth: int = 0) -> str | None:
-    """Extract the first complete ``amapuri://`` deep link from a payload."""
-
-    if depth > 4 or value is None:
-        return None
-    if isinstance(value, str):
-        match = _AMAP_URI_RE.search(value)
-        if match is None:
-            return None
-        return match.group(0).rstrip(".,;，。；）)]}")
-    if isinstance(value, Mapping):
-        for item in value.values():
-            found = _extract_amap_uri(item, depth=depth + 1)
-            if found is not None:
-                return found
-        return None
-    if isinstance(value, (list, tuple)):
-        for item in value:
-            found = _extract_amap_uri(item, depth=depth + 1)
-            if found is not None:
-                return found
-    return None
-
-
 def _find_items(payload: Any, capability: Capability, depth: int = 0) -> list[Any]:
     if depth > 3:
         return []
@@ -393,29 +357,6 @@ def _find_items(payload: Any, capability: Capability, depth: int = 0) -> list[An
     return []
 
 
-def _alias_get(mapping: Mapping[str, Any], aliases: Sequence[str]) -> Any:
-    for alias in aliases:
-        if alias in mapping and mapping[alias] not in (None, ""):
-            return mapping[alias]
-    lowered = {str(key).casefold(): value for key, value in mapping.items()}
-    for alias in aliases:
-        value = lowered.get(alias.casefold())
-        if value not in (None, ""):
-            return value
-    return None
-
-
-def _clean_str(value: Any) -> str | None:
-    if value is None:
-        return None
-    if isinstance(value, str):
-        stripped = value.strip()
-        return stripped or None
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return str(value)
-    return None
-
-
 def _parse_price(value: Any) -> float | None:
     if value is None or isinstance(value, bool):
         return None
@@ -443,28 +384,13 @@ def _infer_link_type(
     action_url: str | None,
     explicit: LinkType | None,
 ) -> LinkType:
-    if explicit is not None:
-        return explicit
-    urls = [url for url in (source_url, action_url) if url]
-    if not urls:
-        return LinkType.NONE
-    for url in urls:
-        if url.strip().casefold().startswith(_AMAP_DEEPLINK_PREFIX):
-            return LinkType.MAP
-        host = (urlparse(url).hostname or "").casefold()
-        if not host:
-            continue
-        if any(host == domain or host.endswith(f".{domain}") for domain in _MAP_DOMAINS):
-            if capability is Capability.ROUTE or capability is Capability.POI:
-                return LinkType.MAP
-        if action_url and capability in {Capability.HOTEL, Capability.TICKET, Capability.TRAIN}:
-            if any(host == domain or host.endswith(f".{domain}") for domain in _BOOKING_DOMAINS):
-                return LinkType.BOOKING
-        if any(host == domain or host.endswith(f".{domain}") for domain in _GUIDE_DOMAINS):
-            return LinkType.GUIDE if capability is Capability.WEB else LinkType.REFERENCE
-        if any(host == domain or host.endswith(f".{domain}") for domain in _OFFICIAL_DOMAINS):
-            return LinkType.OFFICIAL
-    return LinkType.REFERENCE if capability is not Capability.WEB else LinkType.GUIDE
+    value = _infer_link_type_value(
+        capability.value,
+        source_url,
+        action_url,
+        explicit.value if explicit is not None else None,
+    )
+    return LinkType(value)
 
 
 def _candidate_type(capability: Capability) -> CandidateType | None:
@@ -482,9 +408,7 @@ def _candidate_type(capability: Capability) -> CandidateType | None:
 
 
 def _stable_token(value: Any) -> str:
-    return hashlib.sha256(
-        json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
-    ).hexdigest()
+    return sha256_hex(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str))
 
 
 def _information_status(status: EvidenceStatus) -> InformationStatus:

@@ -12,6 +12,7 @@ from jsonschema.exceptions import SchemaError
 
 from travel_agent.domain.enums import Capability, ErrorLayer
 from travel_agent.tools.base import ToolError, ToolFailure, ToolHandler, ToolSpec
+from travel_agent.tools.mcp_schemas import normalize_canonical_params
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +78,7 @@ class ToolRegistry:
         parameter errors.
         """
 
-        self.get(tool_name)
+        spec = self.get(tool_name).spec
         if not isinstance(params, Mapping):
             raise ToolFailure(
                 ToolError(
@@ -109,6 +110,8 @@ class ToolRegistry:
             ) from exc
 
         validator = self._validators[tool_name]
+        if spec.capability is not None:
+            normalized = normalize_canonical_params(spec.capability, normalized)
         errors = sorted(
             validator.iter_errors(normalized),
             key=lambda error: [str(part) for part in error.absolute_path],

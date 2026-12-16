@@ -26,6 +26,14 @@ CANONICAL_TOOL_BY_CAPABILITY: dict[Capability, str] = {
     Capability.HOTEL: "search-hotels",
     Capability.TICKET: "search-tickets",
     Capability.WEB: "search-web",
+    Capability.GEOCODE: "geocode-address",
+    Capability.REVERSE_GEOCODE: "reverse-geocode",
+    Capability.POI_DETAIL: "get-poi-detail",
+    Capability.NEARBY: "search-nearby",
+    Capability.DISTANCE: "measure-distance",
+    Capability.NAV_LINK: "create-nav-link",
+    Capability.TAXI_LINK: "create-taxi-link",
+    Capability.PERSONAL_MAP: "create-personal-map",
 }
 
 CAPABILITY_BY_CANONICAL_TOOL: dict[str, Capability] = {
@@ -141,6 +149,43 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
             "num_results",
             "count",
         ),
+    },
+    Capability.GEOCODE: {
+        "address": ("address", "addr", "address_text", "location_text", "地址"),
+        "city": ("city", "city_name", "cityName", "region", "城市"),
+    },
+    Capability.REVERSE_GEOCODE: {
+        "location": ("location", "coords", "coordinate", "lnglat", "lng_lat"),
+    },
+    Capability.POI_DETAIL: {
+        "poi_id": ("poi_id", "poiId", "id", "poiID", "POI ID"),
+    },
+    Capability.NEARBY: {
+        "keyword": ("keyword", "keywords", "query", "q", "keyword_text", "关键词"),
+        "location": ("location", "center", "coords", "lnglat", "lng_lat"),
+        "radius": ("radius", "distance", "around_radius", "radius_meters"),
+        "strategy": ("strategy", "strategy_type", "strategyType"),
+    },
+    Capability.DISTANCE: {
+        "origin": ("origin", "origins", "from", "start", "source"),
+        "destination": ("destination", "dest", "to", "end", "target"),
+        "mode": ("mode", "type", "travel_mode", "travelMode"),
+    },
+    Capability.NAV_LINK: {
+        "lon": ("lon", "lng", "longitude", "经度"),
+        "lat": ("lat", "latitude", "纬度"),
+    },
+    Capability.TAXI_LINK: {
+        "slon": ("slon", "start_lon", "source_lon", "start_lng"),
+        "slat": ("slat", "start_lat", "source_lat"),
+        "sname": ("sname", "start_name", "source_name"),
+        "dlon": ("dlon", "dest_lon", "destination_lon", "dest_lng"),
+        "dlat": ("dlat", "dest_lat", "destination_lat"),
+        "dname": ("dname", "dest_name", "destination_name"),
+    },
+    Capability.PERSONAL_MAP: {
+        "org_name": ("org_name", "orgName", "organization", "organization_name"),
+        "line_list": ("line_list", "lineList", "lines"),
     },
 }
 
@@ -318,6 +363,238 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         cache_ttl_seconds=3600,
         max_retries=1,
     ),
+    Capability.GEOCODE: ToolSpec(
+        name="geocode-address",
+        description="使用高德 MCP 将地址解析为经纬度坐标（只读）。",
+        capability=Capability.GEOCODE,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "address": {"type": "string", "minLength": 1, "description": "待解析的地址。"},
+                "city": {"type": "string", "description": "可选城市名。"},
+            },
+            "required": ["address"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=10,
+        result_items_key="evidence",
+        cache_ttl_seconds=3600,
+        max_retries=1,
+    ),
+    Capability.REVERSE_GEOCODE: ToolSpec(
+        name="reverse-geocode",
+        description="使用高德 MCP 将经纬度坐标解析为地址（只读）。",
+        capability=Capability.REVERSE_GEOCODE,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "location": {
+                    "type": "string",
+                    "minLength": 1,
+                    "pattern": r"^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$",
+                    "description": "经纬度坐标，格式 lng,lat。",
+                },
+            },
+            "required": ["location"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=10,
+        result_items_key="evidence",
+        cache_ttl_seconds=3600,
+        max_retries=1,
+    ),
+    Capability.POI_DETAIL: ToolSpec(
+        name="get-poi-detail",
+        description="使用高德 MCP 按 POI ID 查询地点详情（只读）。",
+        capability=Capability.POI_DETAIL,
+        parameters_schema={
+            "type": "object",
+            "properties": {"poi_id": {"type": "string", "minLength": 1}},
+            "required": ["poi_id"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=10,
+        result_items_key="candidates",
+        cache_ttl_seconds=3600,
+        max_retries=1,
+    ),
+    Capability.NEARBY: ToolSpec(
+        name="search-nearby",
+        description="使用高德 MCP 按中心坐标搜索周边 POI（只读）。",
+        capability=Capability.NEARBY,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "keyword": {"type": "string", "minLength": 1},
+                "location": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "中心点坐标，格式 lng,lat。",
+                },
+                "radius": {"type": "integer", "minimum": 1, "maximum": 50000},
+                "strategy": {"type": "integer", "minimum": 0, "maximum": 10},
+            },
+            "required": ["keyword", "location"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=20.0,
+        max_results=20,
+        result_items_key="candidates",
+        cache_ttl_seconds=3600,
+        max_retries=1,
+    ),
+    Capability.DISTANCE: ToolSpec(
+        name="measure-distance",
+        description="使用高德 MCP 测算两点之间的直线、步行或驾车距离（只读）。",
+        capability=Capability.DISTANCE,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "origin": {
+                    "description": "起点坐标对象或 lng,lat 字符串。",
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "lng": {"type": "number"},
+                                "lat": {"type": "number"},
+                            },
+                            "required": ["lng", "lat"],
+                            "additionalProperties": False,
+                        },
+                        {"type": "string", "minLength": 1},
+                    ],
+                },
+                "destination": {
+                    "description": "终点坐标对象或 lng,lat 字符串。",
+                    "anyOf": [
+                        {
+                            "type": "object",
+                            "properties": {
+                                "name": {"type": "string"},
+                                "lng": {"type": "number"},
+                                "lat": {"type": "number"},
+                            },
+                            "required": ["lng", "lat"],
+                            "additionalProperties": False,
+                        },
+                        {"type": "string", "minLength": 1},
+                    ],
+                },
+                "mode": {
+                    "type": "string",
+                    "enum": ["straight", "driving", "walking"],
+                    "default": "straight",
+                },
+            },
+            "required": ["origin", "destination"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=20.0,
+        max_results=10,
+        result_items_key="evidence",
+        cache_ttl_seconds=3600,
+        max_retries=1,
+    ),
+    Capability.NAV_LINK: ToolSpec(
+        name="create-nav-link",
+        description="使用高德 MCP 生成高德地图导航唤端深链（只读）。",
+        capability=Capability.NAV_LINK,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "lon": {"type": ["string", "number"], "description": "终点经度。"},
+                "lat": {"type": ["string", "number"], "description": "终点纬度。"},
+            },
+            "required": ["lon", "lat"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=5,
+        result_items_key="evidence",
+        cache_ttl_seconds=0,
+        max_retries=1,
+    ),
+    Capability.TAXI_LINK: ToolSpec(
+        name="create-taxi-link",
+        description="使用高德 MCP 生成高德打车唤端深链（只读，不自动下单）。",
+        capability=Capability.TAXI_LINK,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "slon": {"type": ["string", "number"], "description": "上车点经度。"},
+                "slat": {"type": ["string", "number"], "description": "上车点纬度。"},
+                "sname": {"type": "string", "description": "上车点名称。"},
+                "dlon": {"type": ["string", "number"], "description": "下车点经度。"},
+                "dlat": {"type": ["string", "number"], "description": "下车点纬度。"},
+                "dname": {"type": "string", "minLength": 1, "description": "下车点名称。"},
+            },
+            "required": ["dlon", "dlat", "dname"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=5,
+        result_items_key="evidence",
+        cache_ttl_seconds=0,
+        max_retries=1,
+    ),
+    Capability.PERSONAL_MAP: ToolSpec(
+        name="create-personal-map",
+        description="使用高德 MCP 生成个性化地图唤端深链（只读）。",
+        capability=Capability.PERSONAL_MAP,
+        parameters_schema={
+            "type": "object",
+            "properties": {
+                "org_name": {"type": "string", "minLength": 1},
+                "line_list": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string", "minLength": 1},
+                            "pointInfoList": {
+                                "type": "array",
+                                "minItems": 1,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string", "minLength": 1},
+                                        "lon": {"type": "number"},
+                                        "lat": {"type": "number"},
+                                        "poiId": {"type": "string", "minLength": 1},
+                                    },
+                                    "required": ["name", "lon", "lat", "poiId"],
+                                    "additionalProperties": False,
+                                },
+                            },
+                        },
+                        "required": ["title", "pointInfoList"],
+                        "additionalProperties": False,
+                    },
+                },
+            },
+            "required": ["org_name", "line_list"],
+            "additionalProperties": False,
+        },
+        side_effect=SideEffectLevel.READ,
+        timeout_seconds=15.0,
+        max_results=5,
+        result_items_key="evidence",
+        cache_ttl_seconds=0,
+        max_retries=1,
+    ),
 }
 
 
@@ -481,6 +758,42 @@ def _route_point(value: Any, prop_schema: Any, *, field_name: str) -> Any:
     )
 
 
+_DISTANCE_MODE_TO_AMAP: dict[str, str] = {
+    "straight": "0",
+    "driving": "1",
+    "walking": "3",
+}
+
+_STRING_SCHEMA_TYPES = frozenset({"string"})
+
+
+def _prop_schema_type(prop_schema: Any) -> Any:
+    if isinstance(prop_schema, Mapping):
+        return prop_schema.get("type")
+    return None
+
+
+def _coordinate_to_string(value: Any, prop_schema: Any) -> Any:
+    if isinstance(value, str):
+        return value
+    prop_type = _prop_schema_type(prop_schema)
+    if prop_type in {"number", "integer"}:
+        return value
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, (int, float)):
+        return str(value)
+    return value
+
+
+def _stringify_for_string_schema(value: Any, prop_schema: Any) -> Any:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        prop_type = _prop_schema_type(prop_schema)
+        if prop_type in _STRING_SCHEMA_TYPES:
+            return str(value)
+    return value
+
+
 def _transform_value(
     capability: Capability,
     canonical_key: str,
@@ -489,7 +802,45 @@ def _transform_value(
 ) -> Any:
     if capability is Capability.ROUTE and canonical_key in {"origin", "destination"}:
         return _route_point(value, prop_schema, field_name=canonical_key)
+    if capability is Capability.DISTANCE:
+        if canonical_key == "origin":
+            return _route_point(value, prop_schema, field_name="origin")
+        if canonical_key == "destination":
+            return _route_point(value, prop_schema, field_name="destination")
+        if canonical_key == "mode":
+            return _DISTANCE_MODE_TO_AMAP.get(str(value), value)
+    if capability is Capability.NEARBY and canonical_key == "radius":
+        return _stringify_for_string_schema(value, prop_schema)
+    if capability is Capability.NAV_LINK and canonical_key in {"lon", "lat"}:
+        return _coordinate_to_string(value, prop_schema)
+    if capability is Capability.TAXI_LINK and canonical_key in {
+        "slon",
+        "slat",
+        "dlon",
+        "dlat",
+    }:
+        return _coordinate_to_string(value, prop_schema)
     return value
+
+
+def normalize_canonical_params(
+    capability: Capability,
+    params: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Resolve alias input keys (for example camelCase) to canonical names."""
+
+    normalized = dict(params)
+    aliases_map = PARAM_ALIASES.get(capability, {})
+    for canonical_key, aliases in aliases_map.items():
+        if canonical_key in normalized and normalized[canonical_key] is not None:
+            continue
+        for alias in aliases:
+            if alias == canonical_key:
+                continue
+            if alias in normalized and normalized[alias] is not None:
+                normalized[canonical_key] = normalized.pop(alias)
+                break
+    return normalized
 
 
 def map_canonical_params(
@@ -499,6 +850,7 @@ def map_canonical_params(
 ) -> dict[str, Any]:
     """Translate canonical tool parameters into MCP tool arguments and validate."""
 
+    params = normalize_canonical_params(capability, params)
     compatibility = check_schema_compatibility(capability, mcp_schema)
     if not compatibility.compatible:
         raise ToolFailure(
@@ -589,8 +941,9 @@ def validate_canonical_params(capability: Capability, params: Mapping[str, Any])
 
     spec = _CANONICAL_SPECS[capability]
     validator = Draft202012Validator(spec.parameters_schema)
+    normalized_params = normalize_canonical_params(capability, params)
     errors = sorted(
-        validator.iter_errors(dict(params)),
+        validator.iter_errors(normalized_params),
         key=lambda error: [str(part) for part in error.absolute_path],
     )
     if not errors:
@@ -640,6 +993,31 @@ def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
         )
     if capability is Capability.TICKET:
         return f"{params.get('poi_id', '')} {params.get('date', '')} x{params.get('quantity', '')}"
+    if capability is Capability.GEOCODE:
+        return f"{params.get('address', '')} {params.get('city', '')}".strip()
+    if capability is Capability.REVERSE_GEOCODE:
+        return str(params.get("location", ""))
+    if capability is Capability.POI_DETAIL:
+        return str(params.get("poi_id", ""))
+    if capability is Capability.NEARBY:
+        return f"{params.get('keyword', '')} @{params.get('location', '')}"
+    if capability is Capability.DISTANCE:
+        return (
+            f"{params.get('mode', 'straight')}: "
+            f"{json.dumps(params.get('origin'), ensure_ascii=False, sort_keys=True)}->"
+            f"{json.dumps(params.get('destination'), ensure_ascii=False, sort_keys=True)}"
+        )
+    if capability is Capability.NAV_LINK:
+        return f"navi {params.get('lon', '')},{params.get('lat', '')}"
+    if capability is Capability.TAXI_LINK:
+        return (
+            f"taxi {params.get('slon', '')},{params.get('slat', '')}->"
+            f"{params.get('dlon', '')},{params.get('dlat', '')}"
+        )
+    if capability is Capability.PERSONAL_MAP:
+        line_list = params.get("line_list")
+        line_count = len(line_list) if isinstance(line_list, (list, tuple)) else 0
+        return f"personal_map {params.get('org_name', '')} lines={line_count}"
     return str(params.get("query", ""))
 
 __all__ = [
@@ -652,5 +1030,6 @@ __all__ = [
     "canonical_tool_specs",
     "check_schema_compatibility",
     "map_canonical_params",
+    "normalize_canonical_params",
     "validate_canonical_params",
 ]

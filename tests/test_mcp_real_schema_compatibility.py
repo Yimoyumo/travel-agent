@@ -8,7 +8,11 @@ from typing import Any
 import pytest
 
 from travel_agent.domain.enums import Capability
-from travel_agent.tools.mcp_adapter import MCPToolAdapter, map_canonical_params
+from travel_agent.tools.mcp_adapter import (
+    MCPToolAdapter,
+    check_schema_compatibility,
+    map_canonical_params,
+)
 
 
 class FakeMCPTool:
@@ -192,3 +196,358 @@ async def test_fliggy_hotel_maps_dest_name_and_stay_dates() -> None:
         }
     ]
     assert result["candidates"][0]["external_id"] == "hotel-1"
+
+
+def _amap_schema(
+    properties: dict[str, Any],
+    required: Sequence[str] = (),
+) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+    }
+
+
+def _point_properties() -> dict[str, Any]:
+    return {
+        "title": {"type": "string"},
+        "pointInfoList": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "lon": {"type": "number"},
+                    "lat": {"type": "number"},
+                    "poiId": {"type": "string"},
+                },
+                "required": ["name", "lon", "lat", "poiId"],
+            },
+        },
+    }
+
+
+def _assert_compatible(capability: Capability, schema: dict[str, Any]) -> None:
+    compatibility = check_schema_compatibility(capability, schema)
+    assert compatibility.compatible is True
+    assert compatibility.errors == []
+
+
+def test_amap_geo_real_schema_is_compatible_and_maps_city() -> None:
+    schema = _amap_schema(
+        {"address": {"type": "string"}, "city": {"type": "string"}},
+        ["address"],
+    )
+    _assert_compatible(Capability.GEOCODE, schema)
+    assert map_canonical_params(
+        Capability.GEOCODE,
+        {"address": "杭州市西湖区断桥残雪", "city": "杭州"},
+        schema,
+    ) == {"address": "杭州市西湖区断桥残雪", "city": "杭州"}
+
+
+def test_amap_regeocode_real_schema_maps_location() -> None:
+    schema = _amap_schema({"location": {"type": "string"}}, ["location"])
+    _assert_compatible(Capability.REVERSE_GEOCODE, schema)
+    assert map_canonical_params(
+        Capability.REVERSE_GEOCODE,
+        {"location": "120.15,30.28"},
+        schema,
+    ) == {"location": "120.15,30.28"}
+
+
+def test_amap_search_detail_real_schema_maps_poi_id_to_id() -> None:
+    schema = _amap_schema({"id": {"type": "string"}}, ["id"])
+    _assert_compatible(Capability.POI_DETAIL, schema)
+    compatibility = check_schema_compatibility(Capability.POI_DETAIL, schema)
+    assert compatibility.property_map["poi_id"] == "id"
+    assert map_canonical_params(
+        Capability.POI_DETAIL,
+        {"poi_id": "B0FFH3ABCD"},
+        schema,
+    ) == {"id": "B0FFH3ABCD"}
+
+
+def test_amap_around_search_real_schema_maps_keyword_and_stringifies_radius() -> None:
+    schema = _amap_schema(
+        {
+            "keywords": {"type": "string"},
+            "location": {"type": "string"},
+            "radius": {"type": "string"},
+            "strategy": {"type": "integer"},
+        },
+        ["keywords", "location"],
+    )
+    _assert_compatible(Capability.NEARBY, schema)
+    compatibility = check_schema_compatibility(Capability.NEARBY, schema)
+    assert compatibility.property_map["keyword"] == "keywords"
+    assert map_canonical_params(
+        Capability.NEARBY,
+        {
+            "keyword": "美食",
+            "location": "120.15,30.28",
+            "radius": 1000,
+            "strategy": 1,
+        },
+        schema,
+    ) == {
+        "keywords": "美食",
+        "location": "120.15,30.28",
+        "radius": "1000",
+        "strategy": 1,
+    }
+
+
+def test_amap_distance_real_schema_maps_points_and_modes() -> None:
+    schema = _amap_schema(
+        {
+            "origins": {"type": "string"},
+            "destination": {"type": "string"},
+            "type": {"type": "string"},
+        },
+        ["origins", "destination"],
+    )
+    _assert_compatible(Capability.DISTANCE, schema)
+    compatibility = check_schema_compatibility(Capability.DISTANCE, schema)
+    assert compatibility.property_map["origin"] == "origins"
+    assert compatibility.property_map["mode"] == "type"
+    assert map_canonical_params(
+        Capability.DISTANCE,
+        {
+            "origin": {"name": "西湖", "lng": 120.15, "lat": 30.28},
+            "destination": {"lng": 120.13, "lat": 30.24},
+            "mode": "driving",
+        },
+        schema,
+    ) == {
+        "origins": "120.15,30.28",
+        "destination": "120.13,30.24",
+        "type": "1",
+    }
+    assert map_canonical_params(
+        Capability.DISTANCE,
+        {
+            "origin": "120.15,30.28|120.16,30.29",
+            "destination": "120.13,30.24",
+        },
+        schema,
+    ) == {
+        "origins": "120.15,30.28|120.16,30.29",
+        "destination": "120.13,30.24",
+        "type": "0",
+    }
+    assert map_canonical_params(
+        Capability.DISTANCE,
+        {
+            "origin": "120.15,30.28",
+            "destination": "120.13,30.24",
+            "mode": "walking",
+        },
+        schema,
+    )["type"] == "3"
+
+
+def test_amap_navi_real_schema_stringifies_coordinates() -> None:
+    schema = _amap_schema(
+        {"lon": {"type": "string"}, "lat": {"type": "string"}},
+        ["lon", "lat"],
+    )
+    _assert_compatible(Capability.NAV_LINK, schema)
+    assert map_canonical_params(
+        Capability.NAV_LINK,
+        {"lon": 120.15, "lat": "30.28"},
+        schema,
+    ) == {"lon": "120.15", "lat": "30.28"}
+
+
+def test_amap_taxi_real_schema_requires_destination_and_maps_flat_fields() -> None:
+    schema = _amap_schema(
+        {
+            "slon": {"type": "string"},
+            "slat": {"type": "string"},
+            "sname": {"type": "string"},
+            "dlon": {"type": "string"},
+            "dlat": {"type": "string"},
+            "dname": {"type": "string"},
+        },
+        ["dlon", "dlat", "dname"],
+    )
+    _assert_compatible(Capability.TAXI_LINK, schema)
+    assert map_canonical_params(
+        Capability.TAXI_LINK,
+        {
+            "slon": 120.15,
+            "slat": 30.28,
+            "sname": "西湖",
+            "dlon": 120.13,
+            "dlat": 30.24,
+            "dname": "灵隐寺",
+        },
+        schema,
+    ) == {
+        "slon": "120.15",
+        "slat": "30.28",
+        "sname": "西湖",
+        "dlon": "120.13",
+        "dlat": "30.24",
+        "dname": "灵隐寺",
+    }
+
+
+def test_amap_personal_map_real_schema_maps_snake_case_and_accepts_camel_aliases() -> None:
+    schema = _amap_schema(
+        {
+            "orgName": {"type": "string"},
+            "lineList": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": _point_properties(),
+                    "required": ["title", "pointInfoList"],
+                },
+            },
+        },
+        ["orgName", "lineList"],
+    )
+    _assert_compatible(Capability.PERSONAL_MAP, schema)
+    compatibility = check_schema_compatibility(Capability.PERSONAL_MAP, schema)
+    assert compatibility.property_map["org_name"] == "orgName"
+    assert compatibility.property_map["line_list"] == "lineList"
+    line_list = [
+        {
+            "title": "第一天",
+            "pointInfoList": [
+                {"name": "西湖", "lon": 120.15, "lat": 30.28, "poiId": "B0FF0001"}
+            ],
+        }
+    ]
+    expected = {"orgName": "杭州两日游", "lineList": line_list}
+    assert map_canonical_params(
+        Capability.PERSONAL_MAP,
+        {"org_name": "杭州两日游", "line_list": line_list},
+        schema,
+    ) == expected
+    assert map_canonical_params(
+        Capability.PERSONAL_MAP,
+        {"orgName": "杭州两日游", "lineList": line_list},
+        schema,
+    ) == expected
+
+
+@pytest.mark.asyncio
+async def test_amap_15_real_tools_infer_correct_capabilities_and_bindings() -> None:
+    tools = [
+        FakeMCPTool(
+            "maps_geo",
+            {"address": {"type": "string"}, "city": {"type": "string"}},
+            ["address"],
+            description="地理编码",
+        ),
+        FakeMCPTool(
+            "maps_regeocode",
+            {"location": {"type": "string"}},
+            ["location"],
+            description="逆地理编码",
+        ),
+        FakeMCPTool(
+            "maps_search_detail",
+            {"id": {"type": "string"}},
+            ["id"],
+            description="查询地标详情",
+        ),
+        FakeMCPTool(
+            "maps_around_search",
+            {
+                "keywords": {"type": "string"},
+                "location": {"type": "string"},
+                "radius": {"type": "string"},
+                "strategy": {"type": "integer"},
+            },
+            ["keywords", "location"],
+            description="周边搜索",
+        ),
+        FakeMCPTool(
+            "maps_distance",
+            {
+                "origins": {"type": "string"},
+                "destination": {"type": "string"},
+                "type": {"type": "string"},
+            },
+            ["origins", "destination"],
+            description="距离测量",
+        ),
+        FakeMCPTool(
+            "maps_schema_navi",
+            {"lon": {"type": "string"}, "lat": {"type": "string"}},
+            ["lon", "lat"],
+            description="导航唤端",
+        ),
+        FakeMCPTool(
+            "maps_schema_take_taxi",
+            {
+                "slon": {"type": "string"},
+                "slat": {"type": "string"},
+                "sname": {"type": "string"},
+                "dlon": {"type": "string"},
+                "dlat": {"type": "string"},
+                "dname": {"type": "string"},
+            },
+            ["dlon", "dlat", "dname"],
+            description="打车唤端",
+        ),
+        FakeMCPTool(
+            "maps_schema_personal_map",
+            {
+                "orgName": {"type": "string"},
+                "lineList": {"type": "array"},
+            },
+            ["orgName", "lineList"],
+            description="个性化地图唤端",
+        ),
+        FakeMCPTool(
+            "maps_weather",
+            {"city": {"type": "string"}},
+            ["city"],
+            description="天气查询",
+        ),
+        FakeMCPTool(
+            "maps_direction_driving",
+            {"origin": {"type": "string"}, "destination": {"type": "string"}},
+            ["origin", "destination"],
+            description="驾车路径规划",
+        ),
+        FakeMCPTool(
+            "maps_direction_walking",
+            {"origin": {"type": "string"}, "destination": {"type": "string"}},
+            ["origin", "destination"],
+            description="步行路径规划",
+        ),
+        FakeMCPTool(
+            "maps_text_search",
+            {"city": {"type": "string"}, "query": {"type": "string"}},
+            ["city", "query"],
+            description="关键词搜索",
+        ),
+    ]
+    adapter = MCPToolAdapter(FakeMCPClient({"amap": tools}))
+    discovery = await adapter.discover()
+    bound_tools = {
+        capability: [binding.tool_name for binding in bindings]
+        for capability, bindings in discovery.bindings.items()
+        if bindings
+    }
+    assert bound_tools == {
+        Capability.WEATHER: ["maps_weather"],
+        Capability.ROUTE: ["maps_direction_driving", "maps_direction_walking"],
+        Capability.POI: ["maps_text_search"],
+        Capability.GEOCODE: ["maps_geo"],
+        Capability.REVERSE_GEOCODE: ["maps_regeocode"],
+        Capability.POI_DETAIL: ["maps_search_detail"],
+        Capability.NEARBY: ["maps_around_search"],
+        Capability.DISTANCE: ["maps_distance"],
+        Capability.NAV_LINK: ["maps_schema_navi"],
+        Capability.TAXI_LINK: ["maps_schema_take_taxi"],
+        Capability.PERSONAL_MAP: ["maps_schema_personal_map"],
+    }

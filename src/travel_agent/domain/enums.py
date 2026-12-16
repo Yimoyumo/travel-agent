@@ -104,6 +104,14 @@ class Capability(StrEnum):
     HOTEL = "hotel"
     TICKET = "ticket"
     WEB = "web"
+    GEOCODE = "geocode"
+    REVERSE_GEOCODE = "reverse_geocode"
+    POI_DETAIL = "poi_detail"
+    NEARBY = "nearby"
+    DISTANCE = "distance"
+    NAV_LINK = "nav_link"
+    TAXI_LINK = "taxi_link"
+    PERSONAL_MAP = "personal_map"
 
 
 class CandidateType(StrEnum):

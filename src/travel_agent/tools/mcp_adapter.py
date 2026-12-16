@@ -46,6 +46,7 @@ from travel_agent.tools.mcp_schemas import (
     canonical_tool_specs,
     check_schema_compatibility,
     map_canonical_params,
+    normalize_canonical_params,
     validate_canonical_params,
 )
 from travel_agent.tools.normalizers import NormalizedMCPResult, normalize_mcp_result
@@ -142,12 +143,57 @@ _SERVER_KEYWORDS: dict[str, tuple[str, ...]] = {
 }
 
 
+_AMAP_CAPABILITIES: frozenset[Capability] = frozenset(
+    {
+        Capability.ROUTE,
+        Capability.WEATHER,
+        Capability.POI,
+        Capability.GEOCODE,
+        Capability.REVERSE_GEOCODE,
+        Capability.POI_DETAIL,
+        Capability.NEARBY,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+    }
+)
+
+
 def _infer_capability(server_name: str, tool_name: str, description: str) -> Capability | None:
     text = f"{tool_name} {description}".casefold()
     name = tool_name.casefold()
 
     if server_name == SERVER_TRIP and name == "search_attractions":
         return Capability.POI
+    if any(token in name for token in ("regeocode", "reverse_geocode", "reverse-geocode")):
+        return Capability.REVERSE_GEOCODE
+    if any(token in name for token in ("personal_map", "personalmap", "personal-map")):
+        return Capability.PERSONAL_MAP
+    if any(
+        token in name
+        for token in ("maps_schema_navi", "nav_link", "nav-link", "create_nav")
+    ):
+        return Capability.NAV_LINK
+    if any(token in name for token in ("take_taxi", "take-taxi", "taxi_link", "taxi-link")) or (
+        server_name == SERVER_AMAP and "taxi" in name
+    ):
+        return Capability.TAXI_LINK
+    if any(
+        token in name
+        for token in ("search_detail", "search-detail", "poi_detail", "poi-detail")
+    ):
+        return Capability.POI_DETAIL
+    if any(token in name for token in ("around_search", "around-search", "nearby")):
+        return Capability.NEARBY
+    if "distance" in name and (server_name == SERVER_AMAP or "maps_distance" in name):
+        return Capability.DISTANCE
+    if "maps_distance" in name:
+        return Capability.DISTANCE
+    if any(token in name for token in ("maps_geo", "geocode", "geo_code")) or (
+        server_name == SERVER_AMAP and "geo" in name
+    ):
+        return Capability.GEOCODE
     if any(token in name for token in ("weather", "forecast", "tianqi", "天气")):
         return Capability.WEATHER
     if any(token in name for token in ("train", "12306", "车次", "余票", "train_no")):
@@ -221,7 +267,7 @@ def _server_priority(capability: Capability, server_name: str) -> int:
         if server_name == SERVER_TRIP:
             return 1
         return 2
-    if capability in {Capability.ROUTE, Capability.WEATHER, Capability.POI}:
+    if capability in _AMAP_CAPABILITIES:
         return 0 if server_name == SERVER_AMAP else 1
     if capability is Capability.TRAIN:
         return 0 if server_name == SERVER_TRAIN else 1
@@ -240,6 +286,14 @@ def _tool_priority(capability: Capability, tool_name: str) -> int:
         Capability.HOTEL: ("hotel", "search", "酒店"),
         Capability.TICKET: ("ticket", "search", "门票"),
         Capability.WEB: ("search", "tavily"),
+        Capability.GEOCODE: ("maps_geo", "geo"),
+        Capability.REVERSE_GEOCODE: ("regeocode",),
+        Capability.POI_DETAIL: ("search_detail", "detail"),
+        Capability.NEARBY: ("around_search", "nearby"),
+        Capability.DISTANCE: ("distance",),
+        Capability.NAV_LINK: ("navi",),
+        Capability.TAXI_LINK: ("taxi",),
+        Capability.PERSONAL_MAP: ("personal_map",),
     }
     tokens = preferred_tokens.get(capability, ())
     matched = sum(1 for token in tokens if token in name)
@@ -656,9 +710,10 @@ class MCPToolAdapter:
         capability: Capability,
         params: Mapping[str, Any],
     ) -> dict[str, Any]:
-        validate_canonical_params(capability, params)
+        resolved_params = normalize_canonical_params(capability, params)
+        validate_canonical_params(capability, resolved_params)
         await self.discover()
-        bindings = self._ordered_bindings(capability, params)
+        bindings = self._ordered_bindings(capability, resolved_params)
         if not bindings:
             raise ToolFailure(
                 ToolError(
@@ -671,10 +726,10 @@ class MCPToolAdapter:
             )
 
         spec = _CANONICAL_SPECS[capability]
-        query = build_query(capability, params)
-        city_param = params.get("city")
+        query = build_query(capability, resolved_params)
+        city_param = resolved_params.get("city")
         if not isinstance(city_param, str):
-            city_param = params.get("destination")
+            city_param = resolved_params.get("destination")
         resolved_city = city_param.strip() if isinstance(city_param, str) else None
         fetched_at = self._now()
         ttl = spec.cache_ttl_seconds if spec.cache_ttl_seconds > 0 else None
@@ -686,7 +741,11 @@ class MCPToolAdapter:
             if first_provider is None:
                 first_provider = binding.provider
             try:
-                arguments = map_canonical_params(capability, params, binding.input_schema)
+                arguments = map_canonical_params(
+                    capability,
+                    resolved_params,
+                    binding.input_schema,
+                )
                 raw = await _invoke_mcp_tool(binding.tool, arguments)
                 is_error, error_message = _result_is_error(raw)
                 if is_error:

@@ -387,6 +387,30 @@ def test_invalid_link_protocol_and_domain_are_hard_errors() -> None:
     assert validate_link("https://example.org/x", options=custom) is None
 
 
+def test_only_allowlisted_amap_deep_links_are_valid() -> None:
+    assert validate_link("amapuri://navi") is None
+    assert validate_link("amapuri://navi?sourceApplication=travel&lon=120&lat=30") is None
+    assert validate_link("amapuri://drive/takeTaxi?dlon=120&dlat=30") is None
+    assert validate_link("amapuri://workInAmap/createWithToken?token=abc") is None
+    assert validate_link("AMAPURI://navi?lon=120&lat=30") is None
+
+    for invalid in (
+        "amapuri://",
+        "amapuri://evil.com/navi",
+        "amapuri://navi.evil.com?x=1",
+        "amapuri://navi2?x=1",
+        "amapuri://navi/extra",
+        "amapuri://drive/other",
+        "amapuri://drive/takeTaxi/extra",
+        "amapuri://workInAmap/other",
+        "amapuri://other/createWithToken?token=abc",
+    ):
+        issue = validate_link(invalid)
+        assert issue is not None, invalid
+        assert issue.code in {"invalid_link_protocol", "invalid_link_domain"}
+        assert issue.layer is ErrorLayer.RESULT
+
+
 def test_status_mismatch_and_unsupported_booking_claim_are_hard_errors() -> None:
     evidence = _base_evidence()
     cached = _evidence(

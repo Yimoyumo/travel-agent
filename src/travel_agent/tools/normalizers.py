@@ -65,6 +65,12 @@ _HOTEL_KEYS = (
 )
 _TICKET_KEYS = ("tickets", "ticket_list", "products", "skus", "results", "items", "data", "list")
 _WEB_KEYS = ("results", "items", "web_results", "pages", "data", "list", "records")
+_GEOCODE_KEYS = ("results", "geocodes", "result", "data", "items", "list")
+_REVERSE_GEOCODE_KEYS = ("results", "regeocode", "result", "data", "items", "list")
+_POI_DETAIL_KEYS = ("poi", "pois", "result", "results", "data", "items", "list")
+_NEARBY_KEYS = ("pois", "results", "poi_list", "data", "items", "list")
+_DISTANCE_KEYS = ("results", "routes", "paths", "result", "data", "items", "list")
+_DEEPLINK_KEYS = ("results", "result", "links", "data", "items", "list")
 
 _CAPABILITY_LIST_KEYS: dict[Capability, tuple[str, ...]] = {
     Capability.TRAIN: _TRAIN_KEYS,
@@ -74,6 +80,14 @@ _CAPABILITY_LIST_KEYS: dict[Capability, tuple[str, ...]] = {
     Capability.HOTEL: _HOTEL_KEYS,
     Capability.TICKET: _TICKET_KEYS,
     Capability.WEB: _WEB_KEYS,
+    Capability.GEOCODE: _GEOCODE_KEYS,
+    Capability.REVERSE_GEOCODE: _REVERSE_GEOCODE_KEYS,
+    Capability.POI_DETAIL: _POI_DETAIL_KEYS,
+    Capability.NEARBY: _NEARBY_KEYS,
+    Capability.DISTANCE: _DISTANCE_KEYS,
+    Capability.NAV_LINK: _DEEPLINK_KEYS,
+    Capability.TAXI_LINK: _DEEPLINK_KEYS,
+    Capability.PERSONAL_MAP: _DEEPLINK_KEYS,
 }
 
 _ITEM_ID_ALIASES = (
@@ -162,6 +176,9 @@ _ACTION_URL_ALIASES = (
     "purchase_url",
     "purchaseUrl",
 )
+
+_AMAP_URI_RE = re.compile(r"amapuri://[^\s\"'<>]+", re.IGNORECASE)
+_AMAP_DEEPLINK_PREFIX = "amapuri://"
 
 _MAP_DOMAINS = ("amap.com", "gaode.com", "uri.amap.com")
 _BOOKING_DOMAINS = (
@@ -308,6 +325,30 @@ def extract_structured_payload(raw: Any) -> Any:
     return _jsonable(raw)
 
 
+def _extract_amap_uri(value: Any, *, depth: int = 0) -> str | None:
+    """Extract the first complete ``amapuri://`` deep link from a payload."""
+
+    if depth > 4 or value is None:
+        return None
+    if isinstance(value, str):
+        match = _AMAP_URI_RE.search(value)
+        if match is None:
+            return None
+        return match.group(0).rstrip(".,;，。；）)]}")
+    if isinstance(value, Mapping):
+        for item in value.values():
+            found = _extract_amap_uri(item, depth=depth + 1)
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            found = _extract_amap_uri(item, depth=depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
 def _find_items(payload: Any, capability: Capability, depth: int = 0) -> list[Any]:
     if depth > 3:
         return []
@@ -327,7 +368,7 @@ def _find_items(payload: Any, capability: Capability, depth: int = 0) -> list[An
             nested = _find_items(value, capability, depth + 1)
             if nested:
                 return nested
-            if key in {"weather", "route", "result", "data"} and key != "data":
+            if key in {"weather", "route", "result", "poi", "data"} and key != "data":
                 return [value]
     for value in payload.values():
         if isinstance(value, Mapping):
@@ -408,6 +449,8 @@ def _infer_link_type(
     if not urls:
         return LinkType.NONE
     for url in urls:
+        if url.strip().casefold().startswith(_AMAP_DEEPLINK_PREFIX):
+            return LinkType.MAP
         host = (urlparse(url).hostname or "").casefold()
         if not host:
             continue
@@ -427,6 +470,8 @@ def _infer_link_type(
 def _candidate_type(capability: Capability) -> CandidateType | None:
     mapping = {
         Capability.POI: CandidateType.ATTRACTION,
+        Capability.POI_DETAIL: CandidateType.ATTRACTION,
+        Capability.NEARBY: CandidateType.ATTRACTION,
         Capability.TRAIN: CandidateType.INTERCITY_TRANSPORT,
         Capability.ROUTE: CandidateType.LOCAL_TRANSPORT,
         Capability.HOTEL: CandidateType.HOTEL,
@@ -485,6 +530,8 @@ def normalize_mcp_result(
             top_source_url = _clean_str(_alias_get(payload, _SOURCE_URL_ALIASES))
         if top_action_url is None:
             top_action_url = _clean_str(_alias_get(payload, _ACTION_URL_ALIASES))
+    if top_action_url is None:
+        top_action_url = _extract_amap_uri(jsonable_payload)
 
     items = _find_items(payload, capability)
     evidence_list: list[Evidence] = []
@@ -609,6 +656,8 @@ def normalize_mcp_result(
         item_city = _clean_str(_alias_get(item_map, ("city", "city_name", "cityName"))) or city
         item_source_url = _clean_str(_alias_get(item_map, _SOURCE_URL_ALIASES))
         item_action_url = _clean_str(_alias_get(item_map, _ACTION_URL_ALIASES))
+        if item_action_url is None:
+            item_action_url = _extract_amap_uri(jsonable_item)
         resolved_source_url = item_source_url or top_source_url
         resolved_action_url = item_action_url or top_action_url
         resolved_link_type = (

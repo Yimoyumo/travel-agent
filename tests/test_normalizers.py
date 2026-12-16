@@ -347,3 +347,148 @@ def test_normalize_real_fliggy_nested_hotel_list_and_masked_price() -> None:
     assert candidate.price is None
     assert candidate.action_url == "https://router.feizhu.com/hotel/52227361"
     assert candidate.link_type is LinkType.BOOKING
+
+
+def test_amap_geo_and_reverse_geo_results_are_evidence_only() -> None:
+    geo = normalize_mcp_result(
+        {"results": [{"location": "120.15,30.28", "formatted_address": "杭州市西湖区"}]},
+        provider="amap",
+        capability=Capability.GEOCODE,
+        query="杭州市西湖区 杭州",
+        fetched_at=FETCHED_AT,
+        ttl=3600,
+    )
+    assert geo.candidates == []
+    assert len(geo.evidence) == 1
+    assert geo.evidence[0].capability is Capability.GEOCODE
+    assert geo.evidence[0].data["location"] == "120.15,30.28"
+    assert geo.evidence[0].title is None
+
+    regeo = normalize_mcp_result(
+        {"results": [{"formatted_address": "杭州市西湖区北山街"}]},
+        provider="amap",
+        capability=Capability.REVERSE_GEOCODE,
+        query="120.15,30.28",
+        fetched_at=FETCHED_AT,
+        ttl=3600,
+    )
+    assert regeo.candidates == []
+    assert regeo.evidence[0].data["formatted_address"] == "杭州市西湖区北山街"
+
+
+def test_amap_poi_detail_and_nearby_generate_attraction_candidates() -> None:
+    detail = normalize_mcp_result(
+        {"poi": {"id": "B0FF1", "name": "西湖", "address": "西湖区"}},
+        provider="amap",
+        capability=Capability.POI_DETAIL,
+        query="B0FF1",
+        fetched_at=FETCHED_AT,
+        ttl=3600,
+    )
+    assert len(detail.evidence) == 1
+    assert len(detail.candidates) == 1
+    assert detail.candidates[0].category is CandidateType.ATTRACTION
+    assert detail.candidates[0].external_id == "B0FF1"
+    assert detail.candidates[0].name == "西湖"
+
+    nearby = normalize_mcp_result(
+        {"pois": [{"id": "B0FF2", "name": "楼外楼", "address": "孤山路30号"}]},
+        provider="amap",
+        capability=Capability.NEARBY,
+        query="美食 @120.15,30.28",
+        fetched_at=FETCHED_AT,
+        ttl=3600,
+    )
+    assert nearby.candidates[0].category is CandidateType.ATTRACTION
+    assert nearby.candidates[0].external_id == "B0FF2"
+    assert nearby.candidates[0].name == "楼外楼"
+
+
+def test_amap_distance_is_evidence_only() -> None:
+    result = normalize_mcp_result(
+        {"results": [{"distance": "1200", "duration": "300"}]},
+        provider="amap",
+        capability=Capability.DISTANCE,
+        query="driving: 120.15,30.28->120.13,30.24",
+        fetched_at=FETCHED_AT,
+        ttl=3600,
+    )
+    assert result.candidates == []
+    assert len(result.evidence) == 1
+    assert result.evidence[0].data["distance"] == "1200"
+
+
+def test_amap_deeplink_shapes_extract_action_url_and_map_link_type() -> None:
+    expected_uri = "amapuri://navi?sourceApplication=travel&lon=120.15&lat=30.28"
+    shapes: list[Any] = [
+        [{"type": "text", "text": expected_uri}],
+        {"text": expected_uri},
+        expected_uri,
+    ]
+    first = normalize_mcp_result(
+        shapes[0],
+        provider="amap",
+        capability=Capability.NAV_LINK,
+        query="navi 120.15,30.28",
+        fetched_at=FETCHED_AT,
+        ttl=None,
+    )
+    for raw in shapes:
+        result = normalize_mcp_result(
+            raw,
+            provider="amap",
+            capability=Capability.NAV_LINK,
+            query="navi 120.15,30.28",
+            fetched_at=FETCHED_AT,
+            ttl=None,
+        )
+        assert result.candidates == []
+        assert len(result.evidence) == 1
+        assert result.action_url == expected_uri
+        assert result.evidence[0].action_url == expected_uri
+        assert result.link_type is LinkType.MAP
+        assert result.evidence[0].link_type is LinkType.MAP
+        assert result.evidence[0].data["text"] == expected_uri
+    assert [item.evidence_id for item in first.evidence] == [
+        item.evidence_id
+        for item in normalize_mcp_result(
+            shapes[0],
+            provider="amap",
+            capability=Capability.NAV_LINK,
+            query="navi 120.15,30.28",
+            fetched_at=FETCHED_AT,
+            ttl=None,
+        ).evidence
+    ]
+
+
+def test_amap_taxi_and_personal_map_deeplinks_are_evidence_only() -> None:
+    taxi_uri = "amapuri://drive/takeTaxi?slon=120.15&slat=30.28&dlon=120.13&dlat=30.24"
+    taxi = normalize_mcp_result(
+        {"text": taxi_uri},
+        provider="amap",
+        capability=Capability.TAXI_LINK,
+        query="taxi 120.15,30.28->120.13,30.24",
+        fetched_at=FETCHED_AT,
+        ttl=None,
+    )
+    assert taxi.candidates == []
+    assert taxi.action_url == taxi_uri
+    assert taxi.evidence[0].action_url == taxi_uri
+    assert taxi.link_type is LinkType.MAP
+    assert taxi.evidence[0].data["text"] == taxi_uri
+
+    map_uri = "amapuri://workInAmap/createWithToken?token=abc123"
+    personal = normalize_mcp_result(
+        [{"type": "text", "text": map_uri}],
+        provider="amap",
+        capability=Capability.PERSONAL_MAP,
+        query="personal_map 杭州两日游 lines=1",
+        fetched_at=FETCHED_AT,
+        ttl=None,
+    )
+    assert personal.candidates == []
+    assert personal.action_url == map_uri
+    assert personal.evidence[0].action_url == map_uri
+    assert personal.link_type is LinkType.MAP
+    assert personal.evidence[0].data["text"] == map_uri

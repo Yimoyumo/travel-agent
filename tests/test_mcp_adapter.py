@@ -171,6 +171,90 @@ def _build_client() -> FakeMCPClient:
             }
         ],
     )
+    geo_tool = FakeMCPTool(
+        "maps_geo",
+        _object_schema(
+            {"address": {"type": "string"}, "city": {"type": "string"}},
+            ["address"],
+        ),
+        description="Amap geocode",
+        responses=[{"results": [{"location": "120.15,30.28", "formatted_address": "西湖"}]}],
+    )
+    regeo_tool = FakeMCPTool(
+        "maps_regeocode",
+        _object_schema({"location": {"type": "string"}}, ["location"]),
+        description="Amap reverse geocode",
+        responses=[{"results": [{"formatted_address": "杭州市西湖区"}]}],
+    )
+    poi_detail_tool = FakeMCPTool(
+        "maps_search_detail",
+        _object_schema({"id": {"type": "string"}}, ["id"]),
+        description="Amap POI detail",
+        responses=[{"poi": {"id": "poi-1", "name": "西湖"}}],
+    )
+    nearby_tool = FakeMCPTool(
+        "maps_around_search",
+        _object_schema(
+            {
+                "keywords": {"type": "string"},
+                "location": {"type": "string"},
+                "radius": {"type": "string"},
+                "strategy": {"type": "integer"},
+            },
+            ["keywords", "location"],
+        ),
+        description="Amap around search",
+        responses=[{"pois": [{"id": "poi-2", "name": "楼外楼"}]}],
+    )
+    distance_tool = FakeMCPTool(
+        "maps_distance",
+        _object_schema(
+            {
+                "origins": {"type": "string"},
+                "destination": {"type": "string"},
+                "type": {"type": "string"},
+            },
+            ["origins", "destination"],
+        ),
+        description="Amap distance",
+        responses=[{"results": [{"distance": "1200", "duration": "300"}]}],
+    )
+    navi_tool = FakeMCPTool(
+        "maps_schema_navi",
+        _object_schema({"lon": {"type": "string"}, "lat": {"type": "string"}}, ["lon", "lat"]),
+        description="Amap navigation deeplink",
+        responses=[[{"type": "text", "text": "amapuri://navi?lon=120.15&lat=30.28"}]],
+    )
+    taxi_tool = FakeMCPTool(
+        "maps_schema_take_taxi",
+        _object_schema(
+            {
+                "slon": {"type": "string"},
+                "slat": {"type": "string"},
+                "sname": {"type": "string"},
+                "dlon": {"type": "string"},
+                "dlat": {"type": "string"},
+                "dname": {"type": "string"},
+            },
+            ["dlon", "dlat", "dname"],
+        ),
+        description="Amap taxi deeplink",
+        responses=[[{"type": "text", "text": "amapuri://drive/takeTaxi?dlon=120.13&dlat=30.24"}]],
+    )
+    personal_map_tool = FakeMCPTool(
+        "maps_schema_personal_map",
+        _object_schema(
+            {
+                "orgName": {"type": "string"},
+                "lineList": {"type": "array"},
+            },
+            ["orgName", "lineList"],
+        ),
+        description="Amap personal map deeplink",
+        responses=[
+            [{"type": "text", "text": "amapuri://workInAmap/createWithToken?token=abc"}]
+        ],
+    )
     tavily_tool = FakeMCPTool(
         "tavily_search",
         _object_schema(
@@ -241,7 +325,19 @@ def _build_client() -> FakeMCPClient:
     return FakeMCPClient(
         {
             "train": [train_tool],
-            "amap": [weather_tool, route_tool, poi_tool],
+            "amap": [
+                weather_tool,
+                route_tool,
+                poi_tool,
+                geo_tool,
+                regeo_tool,
+                poi_detail_tool,
+                nearby_tool,
+                distance_tool,
+                navi_tool,
+                taxi_tool,
+                personal_map_tool,
+            ],
             "tavily": [tavily_tool],
             "fliggy": [fliggy_hotel, fliggy_ticket, ignored_flight],
             "trip": [trip_hotel],
@@ -265,6 +361,14 @@ async def test_discovery_maps_tools_to_canonical_capabilities() -> None:
     assert "driving" in discovery.bindings[Capability.ROUTE][0].modes
     assert discovery.bindings[Capability.POI][0].tool_name == "maps_text_search"
     assert discovery.bindings[Capability.WEB][0].tool_name == "tavily_search"
+    assert discovery.bindings[Capability.GEOCODE][0].tool_name == "maps_geo"
+    assert discovery.bindings[Capability.REVERSE_GEOCODE][0].tool_name == "maps_regeocode"
+    assert discovery.bindings[Capability.POI_DETAIL][0].tool_name == "maps_search_detail"
+    assert discovery.bindings[Capability.NEARBY][0].tool_name == "maps_around_search"
+    assert discovery.bindings[Capability.DISTANCE][0].tool_name == "maps_distance"
+    assert discovery.bindings[Capability.NAV_LINK][0].tool_name == "maps_schema_navi"
+    assert discovery.bindings[Capability.TAXI_LINK][0].tool_name == "maps_schema_take_taxi"
+    assert discovery.bindings[Capability.PERSONAL_MAP][0].tool_name == "maps_schema_personal_map"
 
     hotel_bindings = discovery.bindings[Capability.HOTEL]
     assert [binding.provider for binding in hotel_bindings] == ["fliggy", "trip.com"]
@@ -311,6 +415,27 @@ async def test_register_tools_registers_canonical_specs_and_schemas() -> None:
     hotel_spec = registry.get("search-hotels").spec
     assert hotel_spec.max_results == 20
     assert hotel_spec.timeout_seconds == 30.0
+
+    for tool_name in (
+        "geocode-address",
+        "reverse-geocode",
+        "get-poi-detail",
+        "search-nearby",
+        "measure-distance",
+        "create-nav-link",
+        "create-taxi-link",
+        "create-personal-map",
+    ):
+        spec = registry.get(tool_name).spec
+        assert spec.side_effect is SideEffectLevel.READ
+        assert spec.max_retries == 1
+        assert spec.timeout_seconds in {15.0, 20.0}
+        assert spec.max_results is not None and spec.max_results >= 5
+
+    for tool_name in ("create-nav-link", "create-taxi-link", "create-personal-map"):
+        assert registry.get(tool_name).spec.cache_ttl_seconds == 0
+    assert registry.get("geocode-address").spec.cache_ttl_seconds == 3600
+    assert registry.get("search-nearby").spec.cache_ttl_seconds == 3600
 
     fresh = canonical_tool_specs()
     assert set(fresh) == set(specs)
@@ -451,6 +576,55 @@ async def test_gateway_executes_mcp_tool_with_canonical_params_and_normalizes() 
 
     poi_tool = client._servers["amap"][2]
     assert poi_tool.calls == [{"city": "杭州", "query": "西湖"}]
+
+
+async def test_amap_new_capabilities_execute_with_mapped_params_and_deeplink_evidence() -> None:
+    client = _build_client()
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["amap"])
+    registry = ToolRegistry()
+    await adapter.register_tools(registry)
+    gateway = ToolGateway(registry)
+
+    nearby = await gateway.execute(
+        "search-nearby",
+        {"keyword": "美食", "location": "120.15,30.28", "radius": 1000},
+    )
+    assert nearby.success is True
+    assert nearby.data["candidates"][0]["name"] == "楼外楼"
+    nearby_tool = next(
+        tool for tool in client._servers["amap"] if tool.name == "maps_around_search"
+    )
+    assert nearby_tool.calls == [
+        {"keywords": "美食", "location": "120.15,30.28", "radius": "1000"}
+    ]
+
+    navi = await gateway.execute("create-nav-link", {"lon": 120.15, "lat": 30.28})
+    assert navi.success is True
+    assert navi.data["action_url"] == "amapuri://navi?lon=120.15&lat=30.28"
+    assert navi.data["link_type"] == "map"
+    assert navi.data["evidence"][0]["action_url"] == "amapuri://navi?lon=120.15&lat=30.28"
+    assert navi.data["candidates"] == []
+    navi_tool = next(tool for tool in client._servers["amap"] if tool.name == "maps_schema_navi")
+    assert navi_tool.calls == [{"lon": "120.15", "lat": "30.28"}]
+
+    line_list = [
+        {
+            "title": "第一天",
+            "pointInfoList": [
+                {"name": "西湖", "lon": 120.15, "lat": 30.28, "poiId": "B0FF0001"}
+            ],
+        }
+    ]
+    personal = await gateway.execute(
+        "create-personal-map",
+        {"orgName": "杭州两日游", "lineList": line_list},
+    )
+    assert personal.success is True
+    assert personal.data["action_url"] == "amapuri://workInAmap/createWithToken?token=abc"
+    personal_tool = next(
+        tool for tool in client._servers["amap"] if tool.name == "maps_schema_personal_map"
+    )
+    assert personal_tool.calls == [{"orgName": "杭州两日游", "lineList": line_list}]
 
 
 async def test_gateway_truncates_mcp_candidates_by_max_results() -> None:

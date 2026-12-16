@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from urllib.parse import urlparse
+from urllib.parse import ParseResult, urlparse
 
 from pydantic import Field
 
@@ -200,6 +200,20 @@ def _used_candidates(
     ]
 
 
+_ALLOWED_AMAP_DEEPLINKS: tuple[tuple[str, str], ...] = (
+    ("navi", ""),
+    ("navi", "/"),
+    ("drive", "/taketaxi"),
+    ("workinamap", "/createwithtoken"),
+)
+
+
+def _is_allowed_amap_deep_link(parsed: ParseResult) -> bool:
+    host = (parsed.hostname or "").casefold()
+    path = (parsed.path or "").casefold()
+    return (host, path) in _ALLOWED_AMAP_DEEPLINKS
+
+
 def _link_problem(
     url: str,
     options: ValidationOptions,
@@ -214,6 +228,18 @@ def _link_problem(
     except ValueError as exc:
         return ("invalid_link_protocol", f"链接无法解析: {url!r} ({exc})")
     scheme = parsed.scheme.lower()
+    if scheme == "amapuri":
+        try:
+            has_credentials = parsed.username is not None or parsed.password is not None
+            has_port = parsed.port is not None
+        except ValueError:
+            return ("invalid_link_domain", f"高德深链格式非法: {url}")
+        if not has_credentials and not has_port and _is_allowed_amap_deep_link(parsed):
+            return None
+        return (
+            "invalid_link_domain",
+            f"不支持的 amapuri 深链（仅允许高德导航/打车/个性化地图白名单前缀）: {url}",
+        )
     allowed_schemes = {item.casefold() for item in options.allowed_link_schemes}
     if scheme not in allowed_schemes:
         return (

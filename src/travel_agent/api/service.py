@@ -94,6 +94,14 @@ _CAPABILITY_SERVERS: dict[Capability, tuple[str, ...]] = {
     Capability.HOTEL: (SERVER_FLIGGY, SERVER_TRIP),
     Capability.TICKET: (SERVER_FLIGGY, SERVER_TRIP),
     Capability.WEB: (SERVER_TAVILY,),
+    Capability.GEOCODE: (SERVER_AMAP,),
+    Capability.REVERSE_GEOCODE: (SERVER_AMAP,),
+    Capability.POI_DETAIL: (SERVER_AMAP,),
+    Capability.NEARBY: (SERVER_AMAP,),
+    Capability.DISTANCE: (SERVER_AMAP,),
+    Capability.NAV_LINK: (SERVER_AMAP,),
+    Capability.TAXI_LINK: (SERVER_AMAP,),
+    Capability.PERSONAL_MAP: (SERVER_AMAP,),
 }
 
 

@@ -12,6 +12,7 @@ import html
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
 
 from travel_agent.domain.enums import (
     BookingStatus,
@@ -561,19 +562,580 @@ def render_package(
     return files
 
 
+_HTML_CSS = """
+:root {
+  color-scheme: light;
+  --bg: #f4f1ea;
+  --surface: #ffffff;
+  --surface-soft: #faf8f3;
+  --ink: #1f2933;
+  --muted: #5f6b76;
+  --line: #ddd6c8;
+  --accent: #0f6b66;
+  --accent-soft: #dcefed;
+  --accent-strong: #0a4f4b;
+  --warn: #9a5b00;
+  --warn-soft: #fdf1d8;
+  --danger: #a61b2b;
+  --danger-soft: #fbe4e7;
+  --radius: 14px;
+  --shadow: 0 10px 28px rgba(31, 41, 51, 0.08);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
+    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+}
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  line-height: 1.6;
+  -webkit-text-size-adjust: 100%;
+}
+a { color: var(--accent-strong); text-underline-offset: 2px; }
+a:hover { color: var(--accent); }
+:focus-visible {
+  outline: 3px solid #1d7f78;
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 20;
+  padding: 10px 16px;
+  background: var(--ink);
+  color: #fff;
+}
+.skip-link:focus { left: 12px; top: 12px; }
+.wrap { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
+.hero {
+  margin: 24px auto 20px;
+  padding: 28px;
+  color: #fff;
+  background: linear-gradient(135deg, #0d5c58 0%, #147d76 55%, #2b9b8e 100%);
+  border-radius: 22px;
+  box-shadow: var(--shadow);
+}
+.hero .eyebrow {
+  margin: 0 0 6px;
+  font-size: 0.82rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.88;
+}
+.hero h1 { margin: 0 0 16px; font-size: clamp(1.6rem, 3vw, 2.5rem); line-height: 1.2; }
+.overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px 18px;
+  margin: 0;
+}
+.overview-grid div {
+  padding: 10px 12px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 10px;
+}
+.overview-grid dt { margin: 0; font-size: 0.78rem; opacity: 0.85; }
+.overview-grid dd { margin: 3px 0 0; font-weight: 600; word-break: break-word; }
+.hero code { color: #fff; background: rgba(0, 0, 0, 0.18); }
+.hero a { color: #fff; }
+.stat-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+.stat {
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 12px;
+}
+.stat .stat-label { display: block; font-size: 0.78rem; opacity: 0.85; }
+.stat .stat-value { display: block; margin-top: 2px; font-size: 1.12rem; font-weight: 700; }
+.status-pill {
+  display: inline-block;
+  margin-top: 6px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--accent-strong);
+}
+.status-pill.is-over { color: var(--danger); }
+.disclaimer {
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  font-size: 0.86rem;
+  background: rgba(0, 0, 0, 0.14);
+  border-radius: 10px;
+}
+main { padding-bottom: 48px; }
+section { margin-top: 28px; }
+h2 { margin: 0 0 12px; font-size: 1.34rem; line-height: 1.3; }
+h3 { margin: 0; font-size: 1.12rem; }
+h4 { margin: 2px 0 0; font-size: 1.05rem; line-height: 1.35; }
+code {
+  padding: 1px 5px;
+  font-size: 0.86em;
+  background: #efeae0;
+  border-radius: 5px;
+  word-break: break-word;
+}
+.muted { color: var(--muted); }
+.empty {
+  padding: 14px 16px;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+}
+.day-tabs {
+  display: flex;
+  gap: 8px;
+  padding: 6px;
+  overflow-x: auto;
+  background: #e9e3d6;
+  border-radius: 14px;
+  scrollbar-width: thin;
+}
+.day-tab {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+  align-items: flex-start;
+  min-width: 132px;
+  padding: 10px 14px;
+  font: inherit;
+  color: var(--ink);
+  text-align: left;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.day-tab:hover { background: rgba(255, 255, 255, 0.55); }
+.day-tab[aria-selected="true"] {
+  background: var(--surface);
+  border-color: var(--line);
+  box-shadow: 0 3px 10px rgba(31, 41, 51, 0.08);
+}
+.day-tab .tab-day { font-weight: 700; }
+.day-tab .tab-date { color: var(--muted); font-size: 0.82rem; }
+.day-tab .tab-title { font-size: 0.78rem; }
+.day-panel { padding-top: 18px; }
+.js .day-panel:not(.is-active) { display: none; }
+.day-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 14px;
+  margin-bottom: 12px;
+}
+.day-header .day-title { margin: 0; color: var(--muted); }
+.day-notes {
+  margin: 0 0 14px;
+  padding: 10px 14px 10px 30px;
+  color: var(--muted);
+  background: var(--warn-soft);
+  border-left: 4px solid #d39a2c;
+  border-radius: 8px;
+}
+.timeline {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0 0 0 22px;
+  list-style: none;
+}
+.timeline::before {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 7px;
+  width: 2px;
+  background: var(--line);
+  content: "";
+}
+.timeline-item { position: relative; }
+.timeline-item::before {
+  position: absolute;
+  top: 24px;
+  left: -20px;
+  width: 12px;
+  height: 12px;
+  background: var(--accent);
+  border: 2px solid var(--bg);
+  border-radius: 50%;
+  content: "";
+}
+.card {
+  padding: 16px 18px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: 0 3px 10px rgba(31, 41, 51, 0.04);
+}
+.card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 14px;
+}
+.time-chip {
+  flex: 0 0 auto;
+  min-width: 82px;
+  padding: 5px 9px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  text-align: center;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-radius: 8px;
+}
+.card-title-wrap { flex: 1 1 240px; }
+.place-line { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+.badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 0.8rem;
+  color: var(--ink);
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.badge .badge-code { color: var(--muted); font-size: 0.74rem; }
+.badge.is-live { background: #e3f4ef; border-color: #b9dfd4; }
+.badge.is-warn { background: var(--warn-soft); border-color: #efd39b; }
+.badge.is-danger { background: var(--danger-soft); border-color: #efbcc3; }
+.item-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.item-details > summary,
+.evidence-card > summary {
+  cursor: pointer;
+  color: var(--accent-strong);
+  font-weight: 600;
+  list-style-position: outside;
+}
+.item-details > summary:hover { text-decoration: underline; }
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 8px 16px;
+  margin: 10px 0 0;
+}
+.facts > div {
+  padding: 8px 10px;
+  background: var(--surface-soft);
+  border: 1px solid #ece6da;
+  border-radius: 9px;
+}
+.facts dt { margin: 0; color: var(--muted); font-size: 0.76rem; }
+.facts dd { margin: 2px 0 0; word-break: break-word; }
+.note-list { margin: 6px 0 0; padding-left: 18px; }
+.budget-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.budget-stat {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.budget-stat .budget-stat-label { display: block; color: var(--muted); font-size: 0.82rem; }
+.budget-stat .budget-stat-value {
+  display: block; margin-top: 3px; font-size: 1.08rem; font-weight: 700;
+}
+.meter {
+  height: 12px;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  background: #e8e1d4;
+  border-radius: 999px;
+}
+.meter > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
+.meter.is-over > span { background: var(--danger); }
+.budget-lines { display: grid; gap: 12px; margin: 14px 0 0; padding: 0; list-style: none; }
+.budget-line {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.budget-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.budget-label { font-weight: 600; }
+.budget-amount { font-weight: 700; color: var(--accent-strong); }
+.bar-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
+.bar-track {
+  flex: 1;
+  height: 10px;
+  overflow: hidden;
+  background: #ece6da;
+  border-radius: 999px;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  min-width: 2px;
+  background: linear-gradient(90deg, #147d76, #4bb3a5);
+  border-radius: 999px;
+}
+.bar-pct { min-width: 54px; color: var(--muted); font-size: 0.8rem; text-align: right; }
+.budget-meta { margin: 7px 0 0; color: var(--muted); font-size: 0.84rem; }
+.note-card {
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.note-card ul { margin: 0; padding-left: 18px; }
+.insight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 14px;
+}
+.insight-grid h2 { font-size: 1.1rem; }
+.booking-list { display: grid; gap: 10px; }
+.booking-list ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.booking-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 12px;
+  padding: 13px 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.booking-check {
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.booking-body { flex: 1 1 260px; }
+.booking-title { display: block; font-weight: 600; }
+.booking-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 0.84rem; }
+.booking-links {
+  display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 0.86rem;
+}
+.hint { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
+.evidence-list { display: grid; gap: 10px; }
+.evidence-card {
+  padding: 12px 15px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.evidence-card > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.evidence-card .evidence-provider { color: var(--muted); font-weight: 500; }
+.evidence-card .evidence-title { font-weight: 500; }
+footer {
+  margin-top: 36px;
+  padding: 18px 0 32px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  border-top: 1px solid var(--line);
+}
+@media (max-width: 680px) {
+  .wrap { width: min(100% - 20px, 1120px); }
+  .hero { margin-top: 12px; padding: 20px 16px; border-radius: 16px; }
+  .card { padding: 14px; }
+  .timeline { padding-left: 18px; }
+  .timeline-item::before { left: -16px; }
+  .day-tab { min-width: 112px; padding: 9px 11px; }
+  .budget-line-head { align-items: flex-start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+}
+@media print {
+  :root { --bg: #fff; --surface: #fff; --line: #999; }
+  body { background: #fff; color: #000; }
+  .wrap { width: 100%; }
+  .skip-link, .day-tabs, .no-print { display: none !important; }
+  .hero { color: #000; background: #fff; border: 2px solid #333; box-shadow: none; }
+  .hero code, .hero a { color: #000; background: transparent; }
+  .overview-grid div, .stat {
+    color: #000;
+    background: #fff;
+    border: 1px solid #777;
+  }
+  .status-pill { color: #000; border: 1px solid #555; background: #fff; }
+  .disclaimer { background: #f2f2f2; }
+  .js .day-panel:not(.is-active) { display: block !important; }
+  .day-panel { display: block !important; break-inside: avoid; }
+  .card, .budget-line, .booking-item, .evidence-card, .note-card {
+    box-shadow: none;
+    break-inside: avoid;
+  }
+  details::details-content { content-visibility: visible !important; display: block !important; }
+  details > *:not(summary) { display: block !important; }
+  a { color: #000; }
+  a[href]::after { content: " (" attr(href) ")"; font-size: 0.85em; word-break: break-all; }
+}
+"""
+
+_HTML_JS = """
+(function () {
+  "use strict";
+  document.documentElement.classList.add("js");
+
+  var tabs = Array.prototype.slice.call(
+    document.querySelectorAll('[role="tab"][data-day-target]')
+  );
+  var panels = Array.prototype.slice.call(
+    document.querySelectorAll('[role="tabpanel"]')
+  );
+
+  function activateTab(tab, focusTab) {
+    var targetId = tab.getAttribute("data-day-target");
+    tabs.forEach(function (candidate) {
+      var selected = candidate === tab;
+      candidate.setAttribute("aria-selected", selected ? "true" : "false");
+      candidate.setAttribute("tabindex", selected ? "0" : "-1");
+    });
+    panels.forEach(function (panel) {
+      panel.classList.toggle("is-active", panel.id === targetId);
+    });
+    if (focusTab) {
+      tab.focus();
+    }
+  }
+
+  if (tabs.length > 0) {
+    var initialTab = tabs.filter(function (tab) {
+      return tab.getAttribute("aria-selected") === "true";
+    })[0] || tabs[0];
+    activateTab(initialTab, false);
+    tabs.forEach(function (tab, index) {
+      tab.addEventListener("click", function () {
+        activateTab(tab, false);
+      });
+      tab.addEventListener("keydown", function (event) {
+        var nextIndex = null;
+        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
+          nextIndex = (index + 1) % tabs.length;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
+          nextIndex = (index - 1 + tabs.length) % tabs.length;
+        } else if (event.key === "Home") {
+          nextIndex = 0;
+        } else if (event.key === "End") {
+          nextIndex = tabs.length - 1;
+        }
+        if (nextIndex !== null) {
+          event.preventDefault();
+          activateTab(tabs[nextIndex], true);
+        }
+      });
+    });
+  }
+
+  function readChecked(key) {
+    try {
+      var raw = window.localStorage.getItem(key);
+      if (raw === null) {
+        return false;
+      }
+      return JSON.parse(raw) === true;
+    } catch (error) {
+      return false;
+    }
+  }
+
+  function writeChecked(key, checked) {
+    try {
+      window.localStorage.setItem(key, JSON.stringify(checked === true));
+    } catch (error) {
+      return;
+    }
+  }
+
+  var bookingRoot = document.querySelector("[data-booking-trip]");
+  if (bookingRoot) {
+    var tripId = bookingRoot.getAttribute("data-booking-trip") || "";
+    var checks = bookingRoot.querySelectorAll("input.booking-check[data-item-id]");
+    Array.prototype.forEach.call(checks, function (box) {
+      var itemId = box.getAttribute("data-item-id") || "";
+      var storageKey = "travel-agent:booking:" + tripId + ":" + itemId;
+      box.checked = readChecked(storageKey);
+      box.addEventListener("change", function () {
+        writeChecked(storageKey, box.checked);
+      });
+    });
+  }
+})();
+"""
+
+
 def render_itinerary_html(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
 ) -> str:
-    """Render an optional standalone HTML version of the itinerary card."""
+    """Render a self-contained, interactive HTML guide using only model facts."""
 
     escape = html.escape
 
+    def text(value: object) -> str:
+        return escape(_clean(value), quote=True)
+
     def link(label: str, url: str | None) -> str:
         if url is None or not url.strip():
-            return "无"
-        href = escape(url.strip(), quote=True)
-        return f'<a href="{href}" rel="noopener noreferrer">{escape(_clean(label))}</a>'
+            return '<span class="muted">无</span>'
+        raw = url.strip()
+        if raw.casefold().startswith(("javascript:", "data:", "vbscript:")):
+            return f'<span class="muted">{escape(raw, quote=True)}</span>'
+        href = escape(raw, quote=True)
+        return (
+            f'<a href="{href}" rel="noopener noreferrer" target="_blank">'
+            f"{text(label)}</a>"
+        )
+
+    def info_badge(status: InformationStatus) -> str:
+        label = _INFORMATION_LABELS.get(status, status.value)
+        css_class = {
+            InformationStatus.LIVE_VERIFIED: "is-live",
+            InformationStatus.CACHED_FRESH: "is-live",
+            InformationStatus.STALE: "is-warn",
+            InformationStatus.CONFLICTING: "is-danger",
+            InformationStatus.UNAVAILABLE: "is-danger",
+        }.get(status, "")
+        return (
+            f'<span class="badge {css_class}">信息状态 {text(label)} '
+            f'<code class="badge-code">{text(status.value)}</code></span>'
+        )
+
+    def booking_badge(status: BookingStatus) -> str:
+        label = _BOOKING_LABELS.get(status, status.value)
+        css_class = "is-warn" if status is BookingStatus.REQUIRES_EXTERNAL_BOOKING else ""
+        if status is BookingStatus.UNAVAILABLE:
+            css_class = "is-danger"
+        return (
+            f'<span class="badge {css_class}">预订状态 {text(label)} '
+            f'<code class="badge-code">{text(status.value)}</code></span>'
+        )
 
     title = _clean(itinerary.title) if itinerary.title else f"行程 {itinerary.trip_id}"
     date_range = (
@@ -582,127 +1144,434 @@ def render_itinerary_html(
         if itinerary.date_range is not None
         else "未提供"
     )
+    destinations = "、".join(_clean(dest) for dest in itinerary.destinations) or "未提供"
+    budget = itinerary.budget
+    budget_limit = (
+        _money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
+    )
+    if budget.within_budget is None:
+        within_text = "未设置预算上限"
+        within_class = ""
+    elif budget.within_budget:
+        within_text = "在预算范围内"
+        within_class = ""
+    else:
+        within_text = "超出预算"
+        within_class = " is-over"
+
     parts: list[str] = [
         "<!DOCTYPE html>",
         '<html lang="zh-CN">',
         "<head>",
         '<meta charset="utf-8">',
-        f"<title>{escape(title)}</title>",
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        f"<title>{escape(title, quote=True)}</title>",
+        "<style>",
+        _HTML_CSS.strip(),
+        "</style>",
         "</head>",
         "<body>",
-        f"<h1>{escape(title)}</h1>",
-        "<ul>",
-        f"<li>行程 ID: <code>{escape(itinerary.trip_id)}</code></li>",
-        f"<li>版本: {itinerary.revision}</li>",
-        f"<li>出发地: {escape(itinerary.origin or '未提供')}</li>",
-        "<li>目的地: "
-        f"{escape('、'.join(itinerary.destinations) or '未提供')}</li>",
-        f"<li>日期范围: {escape(date_range)}</li>",
-        f"<li>生成时间: {escape(itinerary.generated_at.isoformat())}</li>",
+        '<a class="skip-link" href="#main">跳到主要内容</a>',
+        '<div class="wrap">',
+        '<header class="hero">',
+        '<p class="eyebrow">可复核旅行规划 · 行程交付包</p>',
+        f"<h1>{escape(title, quote=True)}</h1>",
+        '<dl class="overview-grid">',
+        f"<div><dt>行程 ID</dt><dd><code>{text(itinerary.trip_id)}</code></dd></div>",
+        f"<div><dt>版本</dt><dd>{escape(str(itinerary.revision), quote=True)}</dd></div>",
+        f"<div><dt>出发地</dt><dd>{text(itinerary.origin or '未提供')}</dd></div>",
+        f"<div><dt>目的地</dt><dd>{text(destinations)}</dd></div>",
+        f"<div><dt>日期范围</dt><dd>{text(date_range)}</dd></div>",
+        f"<div><dt>生成时间</dt><dd>{text(itinerary.generated_at.isoformat())}</dd></div>",
     ]
     if itinerary.change_reason:
-        parts.append(f"<li>修改原因: {escape(itinerary.change_reason)}</li>")
+        parts.append(
+            f"<div><dt>修改原因</dt><dd>{text(itinerary.change_reason)}</dd></div>"
+        )
     parts.extend(
         [
-            "</ul>",
-            "<p>说明：信息状态反映查询结果，预订状态以实际为准；"
+            "</dl>",
+            '<div class="stat-row" aria-label="预算概览">',
+            '<div class="stat"><span class="stat-label">预算总计</span>'
+            f'<span class="stat-value">{text(_money(budget.total, budget.currency))}</span></div>',
+            '<div class="stat"><span class="stat-label">人均</span>'
+            f'<span class="stat-value">{text(_money(budget.per_person, budget.currency))}'
+            "</span></div>",
+            '<div class="stat"><span class="stat-label">预算上限</span>'
+            f'<span class="stat-value">{text(budget_limit)}</span></div>',
+            '<div class="stat"><span class="stat-label">预算判断</span>'
+            f'<span class="stat-value">{text(within_text)}</span>'
+            f'<span class="status-pill{within_class}">{text(within_text)}</span></div>',
+            "</div>",
+            '<p class="disclaimer">说明：信息状态反映查询结果，预订状态以实际为准；'
             "本交付包不代表已完成预订或支付。</p>",
-            "<h2>每日行程</h2>",
+            "</header>",
+            '<main id="main">',
+            '<section aria-labelledby="days-heading">',
+            '<h2 id="days-heading">每日行程</h2>',
         ]
     )
+
     if not itinerary.days:
-        parts.append("<p>无每日行程安排</p>")
-    for day in itinerary.days:
-        parts.append(
-            f"<h3>第 {day.day} 天 · {escape(day.date.isoformat())}"
-            f" · {escape(day.title)}</h3>"
-        )
-        if not day.items:
-            parts.append("<p>当天无安排</p>")
-            continue
-        parts.append("<ul>")
-        for item in day.items:
+        parts.append('<p class="empty">无每日行程安排</p>')
+    else:
+        parts.append('<div class="day-tabs" role="tablist" aria-label="按天切换行程">')
+        for index, day in enumerate(itinerary.days):
+            selected = index == 0
             parts.append(
-                "<li>"
-                f"<strong>{escape(item.title)}</strong> "
-                f"[{escape(item.kind.value)}] "
-                f"{escape(_time_range(item))} — "
-                f"信息状态 {escape(_info_status(item.information_status))}; "
-                f"预订状态 {escape(_booking_status(item.booking_status))}; "
-                f"费用 {escape(_money(item.cost, item.currency))}; "
-                f"证据 {escape(', '.join(item.evidence_ids) or '无')}; "
-                f"来源 {link(item.provider or '来源', item.source_url)}; "
-                f"跳转 {link(item.action_url or '跳转', item.action_url)}"
-                "</li>"
+                f'<button type="button" class="day-tab" role="tab" id="day-tab-{index}" '
+                f'aria-controls="day-panel-{index}" '
+                f'aria-selected="{"true" if selected else "false"}" '
+                f'tabindex="{"0" if selected else "-1"}" '
+                f'data-day-target="day-panel-{index}">'
+                f'<span class="tab-day">第 {day.day} 天</span>'
+                f'<span class="tab-date">{text(day.date.isoformat())}</span>'
+                + (
+                    f'<span class="tab-title">{text(day.title)}</span>'
+                    if day.title
+                    else ""
+                )
+                + "</button>"
+            )
+        parts.append("</div>")
+        parts.append('<div class="day-panels">')
+        for index, day in enumerate(itinerary.days):
+            active = " is-active" if index == 0 else ""
+            parts.append(
+                f'<section class="day-panel{active}" id="day-panel-{index}" '
+                f'role="tabpanel" aria-labelledby="day-tab-{index}" tabindex="0">'
+            )
+            day_heading = f"第 {day.day} 天 · {day.date.isoformat()}"
+            parts.append(
+                '<header class="day-header">'
+                f"<h3>{text(day_heading)}</h3>"
+                + (f'<p class="day-title">{text(day.title)}</p>' if day.title else "")
+                + "</header>"
+            )
+            if day.notes:
+                parts.append('<ul class="day-notes">')
+                parts.extend(f"<li>{text(note)}</li>" for note in day.notes)
+                parts.append("</ul>")
+            if not day.items:
+                parts.append('<p class="empty">当天无安排</p>')
+                parts.append("</section>")
+                continue
+            parts.append('<ol class="timeline">')
+            for item in day.items:
+                start_label = item.start_at.strftime("%H:%M")
+                end_label = (
+                    item.end_at.strftime("%H:%M") if item.end_at is not None else None
+                )
+                short_time = (
+                    f"{start_label}–{end_label}" if end_label is not None else start_label
+                )
+                location_parts: list[str] = []
+                if item.city:
+                    location_parts.append(_clean(item.city))
+                if item.location:
+                    location_parts.append(_clean(item.location))
+                place_line = ""
+                if location_parts:
+                    place_line = (
+                        f'<p class="place-line">{text(" · ".join(location_parts))}</p>'
+                    )
+                info_label = _INFORMATION_LABELS.get(
+                    item.information_status, item.information_status.value
+                )
+                booking_label = _BOOKING_LABELS.get(
+                    item.booking_status, item.booking_status.value
+                )
+                provider = _clean(item.provider) if item.provider else "未提供"
+                external = _clean(item.external_id) if item.external_id else "未提供"
+                evidence_text = (
+                    "、".join(_clean(eid) for eid in item.evidence_ids)
+                    if item.evidence_ids
+                    else "无"
+                )
+                notes_html = (
+                    '<ul class="note-list">'
+                    + "".join(f"<li>{text(note)}</li>" for note in item.notes)
+                    + "</ul>"
+                    if item.notes
+                    else '<span class="muted">无</span>'
+                )
+                parts.extend(
+                    [
+                        '<li class="timeline-item">',
+                        f'<article class="card kind-{text(item.kind.value)}">',
+                        '<header class="card-head">',
+                        f'<div class="time-chip"><time datetime="'
+                        f'{escape(item.start_at.isoformat(), quote=True)}">'
+                        f"{text(short_time)}</time></div>",
+                        '<div class="card-title-wrap">',
+                        f'<span class="badge"><code>{text(item.kind.value)}</code></span>',
+                        f"<h4>{text(item.title)}</h4>",
+                        place_line,
+                        "</div>",
+                        "</header>",
+                        '<div class="badges">',
+                        info_badge(item.information_status),
+                        booking_badge(item.booking_status),
+                        f'<span class="badge">费用 {text(_money(item.cost, item.currency))}</span>',
+                        "</div>",
+                        '<details class="item-details">',
+                        "<summary>展开详情</summary>",
+                        '<dl class="facts">',
+                        f"<div><dt>项目 ID</dt><dd><code>{text(item.item_id)}</code></dd></div>",
+                        f"<div><dt>时间</dt><dd>{text(_time_range(item))}</dd></div>",
+                        f"<div><dt>类型</dt><dd><code>{text(item.kind.value)}</code></dd></div>",
+                        f"<div><dt>城市</dt><dd>{text(item.city or '未提供')}</dd></div>",
+                        f"<div><dt>地点</dt><dd>{text(item.location or '未提供')}</dd></div>",
+                        f"<div><dt>信息状态</dt><dd>{text(info_label)} "
+                        f"(<code>{text(item.information_status.value)}</code>)</dd></div>",
+                        f"<div><dt>预订状态</dt><dd>{text(booking_label)} "
+                        f"(<code>{text(item.booking_status.value)}</code>)</dd></div>",
+                        f"<div><dt>费用</dt><dd>"
+                        f"{text(_money(item.cost, item.currency))}</dd></div>",
+                        f"<div><dt>供应商/外部 ID</dt><dd>{text(provider)} / "
+                        f"{text(external)}</dd></div>",
+                        f"<div><dt>证据 ID</dt><dd>{text(evidence_text)}</dd></div>",
+                        f"<div><dt>来源链接</dt><dd>"
+                        f"{link(item.provider or '来源', item.source_url)}</dd></div>",
+                        f"<div><dt>跳转链接</dt><dd>"
+                        f"{link(item.action_url or '跳转', item.action_url)}</dd></div>",
+                        f"<div><dt>链接类型</dt><dd>"
+                        f"<code>{text(item.link_type.value)}</code></dd></div>",
+                        f"<div><dt>备注</dt><dd>{notes_html}</dd></div>",
+                        "</dl>",
+                        "</details>",
+                        "</article>",
+                        "</li>",
+                    ]
+                )
+            parts.append("</ol>")
+            parts.append("</section>")
+        parts.append("</div>")
+    parts.append("</section>")
+
+    parts.extend(
+        [
+            '<section aria-labelledby="budget-heading">',
+            '<h2 id="budget-heading">预算汇总</h2>',
+            '<div class="budget-summary">',
+            '<div class="budget-stat"><span class="budget-stat-label">币种</span>'
+            f'<span class="budget-stat-value">{text(budget.currency)}</span></div>',
+            '<div class="budget-stat"><span class="budget-stat-label">总计</span>'
+            f'<span class="budget-stat-value">{text(_money(budget.total, budget.currency))}'
+            "</span></div>",
+            '<div class="budget-stat"><span class="budget-stat-label">人均</span>'
+            f'<span class="budget-stat-value">{text(_money(budget.per_person, budget.currency))}'
+            "</span></div>",
+            '<div class="budget-stat"><span class="budget-stat-label">预算上限</span>'
+            f'<span class="budget-stat-value">{text(budget_limit)}</span></div>',
+            '<div class="budget-stat"><span class="budget-stat-label">预算判断</span>'
+            f'<span class="budget-stat-value">{text(within_text)}</span></div>',
+            "</div>",
+        ]
+    )
+
+    total_dec = Decimal(str(budget.total))
+    if budget.limit is not None and budget.limit > 0:
+        limit_dec = Decimal(str(budget.limit))
+        usage_pct = (total_dec / limit_dec * Decimal("100")).quantize(
+            Decimal("0.01"), rounding=ROUND_HALF_UP
+        )
+        if usage_pct < 0:
+            usage_pct = Decimal("0.00")
+        bar_pct = min(usage_pct, Decimal("100.00"))
+        meter_class = " is-over" if usage_pct > 100 else ""
+        parts.extend(
+            [
+                f'<div class="meter{meter_class}" role="progressbar" '
+                'aria-label="预算使用比例" aria-valuemin="0" aria-valuemax="100" '
+                f'aria-valuenow="{bar_pct:.2f}">'
+                f'<span style="width: {bar_pct:.2f}%"></span></div>',
+                f'<p class="budget-meta">预算使用比例：{usage_pct:.2f}%</p>',
+            ]
+        )
+
+    if not budget.lines:
+        parts.append('<p class="empty">无预算明细</p>')
+    else:
+        parts.append('<ul class="budget-lines">')
+        for line in budget.lines:
+            subtotal = Decimal(str(line.amount)) * Decimal(line.quantity)
+            if total_dec > 0:
+                line_pct = (subtotal / total_dec * Decimal("100")).quantize(
+                    Decimal("0.01"), rounding=ROUND_HALF_UP
+                )
+            else:
+                line_pct = Decimal("0.00")
+            if line_pct < 0:
+                line_pct = Decimal("0.00")
+            bar_width = min(line_pct, Decimal("100.00"))
+            subtotal_money = _money(float(subtotal), budget.currency)
+            line_status = (
+                _info_status(line.information_status)
+                if line.information_status is not None
+                else "未提供"
+            )
+            parts.extend(
+                [
+                    '<li class="budget-line">',
+                    '<div class="budget-line-head">',
+                    f'<span class="budget-label"><code>{text(line.category.value)}</code> '
+                    f"{text(line.label)}</span>",
+                    f'<span class="budget-amount">{text(subtotal_money)}</span>',
+                    "</div>",
+                    '<div class="bar-row">',
+                    f'<div class="bar-track" role="img" '
+                    f'aria-label="{text(line.label)} 占总预算 {line_pct:.2f}%">'
+                    f'<span class="bar-fill" style="width: {bar_width:.2f}%"></span></div>',
+                    f'<span class="bar-pct">{line_pct:.2f}%</span>',
+                    "</div>",
+                    f'<p class="budget-meta">数量 {line.quantity} · 单价 '
+                    f"{text(_money(line.amount, budget.currency))} · 小计 "
+                    f"{text(subtotal_money)} · 信息状态 {text(line_status)}</p>",
+                    "</li>",
+                ]
             )
         parts.append("</ul>")
-    budget = itinerary.budget
-    budget_limit = (
-        _money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
+    if budget.notes:
+        parts.append('<div class="note-card"><ul>')
+        parts.extend(f"<li>{text(note)}</li>" for note in budget.notes)
+        parts.append("</ul></div>")
+    parts.append("</section>")
+
+    parts.append('<div class="insight-grid">')
+    for heading, values in (
+        ("假设", itinerary.assumptions),
+        ("风险", itinerary.risks),
+        ("待确认项", itinerary.pending_confirmations),
+    ):
+        parts.append(f'<section aria-labelledby="heading-{heading}"><h2 id="heading-{heading}">'
+                     f"{text(heading)}</h2>")
+        if not values:
+            parts.append('<p class="empty">无</p>')
+        else:
+            parts.append('<div class="note-card"><ul>')
+            parts.extend(f"<li>{text(value)}</li>" for value in values)
+            parts.append("</ul></div>")
+        parts.append("</section>")
+    parts.append("</div>")
+
     parts.extend(
         [
-            "<h2>预算汇总</h2>",
-            "<ul>",
-            f"<li>币种: {escape(budget.currency)}</li>",
-            f"<li>总计: {escape(_money(budget.total, budget.currency))}</li>",
-            f"<li>人均: {escape(_money(budget.per_person, budget.currency))}</li>",
-            f"<li>预算上限: {escape(budget_limit)}</li>",
-            "</ul>",
+            '<section aria-labelledby="booking-heading">',
+            '<h2 id="booking-heading">待预订清单</h2>',
+            '<p class="hint">勾选仅作为当前浏览器本地标记，不代表已完成预订或支付。</p>',
         ]
     )
-
-    def bullet_section(heading: str, values: Sequence[str]) -> None:
-        parts.append(f"<h2>{escape(heading)}</h2>")
-        if not values:
-            parts.append("<p>无</p>")
-            return
-        parts.append("<ul>")
-        parts.extend(f"<li>{escape(value)}</li>" for value in values)
-        parts.append("</ul>")
-
-    bullet_section("假设", itinerary.assumptions)
-    bullet_section("风险", itinerary.risks)
-    bullet_section("待确认项", itinerary.pending_confirmations)
-
-    parts.append("<h2>待预订清单</h2>")
     booking_rows = _booking_relevant_items(itinerary)
     if not booking_rows:
-        parts.append("<p>无待预订项</p>")
+        parts.append('<p class="empty">无待预订项</p>')
     else:
+        parts.append(f'<div class="booking-list" data-booking-trip="{text(itinerary.trip_id)}">')
         parts.append("<ul>")
-        for day_number, day_date, item in booking_rows:
-            parts.append(
-                "<li>"
-                f"第 {day_number} 天（{escape(day_date)}） "
-                f"{escape(item.title)} — "
-                f"{escape(_booking_status(item.booking_status))}; "
-                f"来源 {link(item.provider or '来源', item.source_url)}; "
-                f"跳转 {link(item.action_url or '跳转', item.action_url)}"
-                "</li>"
+        for index, (day_number, day_date, item) in enumerate(booking_rows):
+            checkbox_id = f"booking-check-{index}"
+            booking_label = _BOOKING_LABELS.get(
+                item.booking_status, item.booking_status.value
+            )
+            info_label = _INFORMATION_LABELS.get(
+                item.information_status, item.information_status.value
+            )
+            provider = _clean(item.provider) if item.provider else "未提供"
+            external = _clean(item.external_id) if item.external_id else "未提供"
+            parts.extend(
+                [
+                    '<li class="booking-item">',
+                    f'<input class="booking-check" type="checkbox" id="{checkbox_id}" '
+                    f'data-item-id="{text(item.item_id)}">',
+                    '<div class="booking-body">',
+                    f'<label class="booking-title" for="{checkbox_id}">'
+                    f"第 {day_number} 天（{text(day_date)}）· "
+                    f"<code>{text(item.kind.value)}</code> {text(item.title)}</label>",
+                    f'<span class="booking-meta">预订状态：{text(booking_label)} '
+                    f"(<code>{text(item.booking_status.value)}</code>) · "
+                    f"信息状态：{text(info_label)} "
+                    f"(<code>{text(item.information_status.value)}</code>) · 费用："
+                    f"{text(_money(item.cost, item.currency))} · 供应商/外部 ID："
+                    f"{text(provider)} / {text(external)}</span>",
+                    '<span class="booking-links">'
+                    f"来源：{link(item.provider or '来源', item.source_url)} "
+                    f"跳转：{link(item.action_url or '跳转', item.action_url)}</span>",
+                    "</div>",
+                    "</li>",
+                ]
             )
         parts.append("</ul>")
+        parts.append("</div>")
+    parts.append("</section>")
 
-    parts.append("<h2>证据与来源</h2>")
+    parts.extend(
+        [
+            '<section aria-labelledby="evidence-heading">',
+            '<h2 id="evidence-heading">证据与来源</h2>',
+        ]
+    )
     if not evidence:
-        parts.append("<p>无</p>")
+        parts.append('<p class="empty">无</p>')
     else:
-        parts.append("<ul>")
+        parts.append('<div class="evidence-list">')
         for evidence_item in evidence:
             heading = f"{evidence_item.evidence_id} · {evidence_item.provider}"
             if evidence_item.title:
-                heading += f" · {evidence_item.title}"
-            parts.append(
-                "<li>"
-                f"<strong>{escape(heading)}</strong> "
-                f"能力 {escape(evidence_item.capability.value)}; "
-                f"状态 {escape(evidence_item.status.value)}; "
-                f"来源 {link(evidence_item.provider, evidence_item.source_url)}; "
-                "跳转 "
-                f"{link(evidence_item.action_url or '跳转', evidence_item.action_url)}"
-                "</li>"
+                heading += f" · {_clean(evidence_item.title)}"
+            ttl_text = (
+                f"{evidence_item.ttl}s" if evidence_item.ttl is not None else "未提供"
             )
-        parts.append("</ul>")
-
-    parts.extend(["</body>", "</html>"])
+            parts.extend(
+                [
+                    f'<details class="evidence-card" '
+                    f'id="evidence-{text(evidence_item.evidence_id)}">',
+                    "<summary>"
+                    f"<code>{text(evidence_item.evidence_id)}</code>"
+                    f'<span class="evidence-provider">{text(evidence_item.provider)}</span>'
+                    + (
+                        f'<span class="evidence-title">{text(evidence_item.title)}</span>'
+                        if evidence_item.title
+                        else ""
+                    )
+                    + "</summary>",
+                    '<dl class="facts">',
+                    f"<div><dt>证据 ID</dt><dd><code>{text(evidence_item.evidence_id)}</code>"
+                    "</dd></div>",
+                    f"<div><dt>供应商</dt><dd>{text(evidence_item.provider)}</dd></div>",
+                    f"<div><dt>能力</dt><dd><code>{text(evidence_item.capability.value)}</code>"
+                    "</dd></div>",
+                    f"<div><dt>证据状态</dt><dd><code>{text(evidence_item.status.value)}</code>"
+                    "</dd></div>",
+                    f"<div><dt>查询</dt><dd>{text(evidence_item.query or '无')}</dd></div>",
+                    f'<div><dt>获取时间</dt><dd><time datetime="'
+                    f'{escape(evidence_item.fetched_at.isoformat(), quote=True)}">'
+                    f"{text(evidence_item.fetched_at.isoformat())}</time></dd></div>",
+                    f"<div><dt>有效期 (TTL)</dt><dd>{text(ttl_text)}</dd></div>",
+                    f"<div><dt>链接类型</dt><dd><code>{text(evidence_item.link_type.value)}"
+                    "</code></dd></div>",
+                    f"<div><dt>来源链接</dt><dd>"
+                    f"{link(evidence_item.provider, evidence_item.source_url)}</dd></div>",
+                    f"<div><dt>跳转链接</dt><dd>"
+                    f"{link(evidence_item.action_url or '跳转', evidence_item.action_url)}"
+                    "</dd></div>",
+                    "</dl>",
+                    "</details>",
+                ]
+            )
+        parts.append("</div>")
+    parts.append("</section>")
+    parts.extend(
+        [
+            "</main>",
+            '<footer><div class="wrap">行程 ID <code>'
+            f"{text(itinerary.trip_id)}</code> · 版本 {escape(str(itinerary.revision), quote=True)}"
+            " · 本页为离线自包含交付文件，不发起网络请求。</div></footer>",
+            "</div>",
+            "<script>",
+            _HTML_JS.strip(),
+            "</script>",
+            "</body>",
+            "</html>",
+        ]
+    )
     return "\n".join(parts) + "\n"

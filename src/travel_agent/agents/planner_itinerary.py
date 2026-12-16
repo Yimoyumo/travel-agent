@@ -45,6 +45,10 @@ from travel_agent.domain.protocols import (
 from travel_agent.services.budget import calculate_budget
 from travel_agent.services.evidence import is_stale
 from travel_agent.services.scheduler import CHINA_TZ, repair_schedule
+from travel_agent.services.weather import (
+    summarize_weather_dates,
+    weather_evidence_exists,
+)
 
 
 class PlannerItineraryMixin(ABC):
@@ -292,9 +296,9 @@ class PlannerItineraryMixin(ABC):
         }
         for day in days:
             for item in day.items:
-                if item.cost <= 0:
+                category = category_for_kind.get(item.kind)
+                if category is None:
                     continue
-                category = category_for_kind.get(item.kind, BudgetCategory.OTHER)
                 quantity = (
                     max(1, date_range.nights)
                     if item.kind is ItineraryItemType.HOTEL
@@ -312,10 +316,11 @@ class PlannerItineraryMixin(ABC):
                     BudgetLine(
                         category=category,
                         label=item.title,
-                        amount=item.cost,
+                        amount=item.cost if item.cost_known else 0.0,
                         quantity=quantity,
                         source_item_id=item.item_id,
                         information_status=item.information_status,
+                        cost_known=item.cost_known,
                     )
                 )
 
@@ -350,6 +355,35 @@ class PlannerItineraryMixin(ABC):
             for item in evidence
         ):
             risks.append("部分证据来自缓存或估算，请以出行前实时查询为准。")
+
+        reminders: list[str] = []
+        if budget.unconfirmed_count > 0:
+            preview_labels = budget.unconfirmed_labels[:5]
+            preview = "、".join(preview_labels)
+            if len(budget.unconfirmed_labels) > 5:
+                preview += " 等"
+            detail = f"：{preview}" if preview else ""
+            reminders.append(
+                f"以下 {budget.unconfirmed_count} 项费用待确认，"
+                f"当前预算仅统计已知费用与已知免费项目{detail}。"
+            )
+        if weather_evidence_exists(evidence):
+            coverage = summarize_weather_dates(evidence)
+            if not coverage.has_dates:
+                reminders.append(
+                    "天气证据未提供可解析日期，无法确认是否覆盖出行日期，请出行前再次确认。"
+                )
+            elif not coverage.overlaps(date_range):
+                reminders.append(
+                    f"出行日期内暂无天气预报（当前仅有 {coverage.range_text}），"
+                    "请出行前再次确认。"
+                )
+        pending = pending[:10]
+        for reminder in reminders:
+            if reminder not in pending:
+                pending.append(reminder)
+            if reminder not in risks:
+                risks.append(reminder)
 
         notes = list(private.repair_notes)
         if feedback:
@@ -513,6 +547,12 @@ class PlannerItineraryMixin(ABC):
         end_at: datetime,
         city: str | None,
     ) -> ItineraryItem:
+        if candidate.price is None:
+            cost = 0.0
+            cost_known = False
+        else:
+            cost = candidate.price
+            cost_known = True
         return ItineraryItem(
             item_id=item_id,
             kind=kind,
@@ -526,7 +566,8 @@ class PlannerItineraryMixin(ABC):
             evidence_ids=list(candidate.evidence_ids),
             information_status=candidate.information_status,
             booking_status=candidate.booking_status,
-            cost=candidate.price or 0.0,
+            cost=cost,
+            cost_known=cost_known,
             currency=candidate.currency,
             source_url=candidate.source_url,
             action_url=candidate.action_url,

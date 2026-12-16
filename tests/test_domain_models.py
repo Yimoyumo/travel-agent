@@ -177,6 +177,30 @@ def test_travel_request_schema_and_json_roundtrip() -> None:
     assert TravelRequest.model_validate(dumped) == request
 
 
+def test_cost_known_and_budget_unconfirmed_fields_default_for_compatibility() -> None:
+    item = ItineraryItem(
+        item_id="item-default",
+        kind=ItineraryItemType.ATTRACTION,
+        title="免费博物馆",
+        start_at=_dt(9),
+        information_status=InformationStatus.LIVE_VERIFIED,
+    )
+    line = BudgetLine(
+        category=BudgetCategory.TICKETS,
+        label="免费博物馆",
+        amount=0.0,
+    )
+    budget = Budget()
+
+    assert item.cost_known is True
+    assert line.cost_known is True
+    assert budget.unconfirmed_count == 0
+    assert budget.unconfirmed_labels == []
+
+    unknown_item = item.model_copy(update={"cost_known": False})
+    assert unknown_item.model_dump(mode="json")["cost_known"] is False
+
+
 def test_schema_validation_rejects_invalid_values() -> None:
     with pytest.raises(ValidationError):
         DateRange(start_date=date(2026, 12, 24), end_date=date(2026, 12, 20))

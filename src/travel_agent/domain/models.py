@@ -208,6 +208,7 @@ class BudgetLine(DomainModel):
     quantity: int = Field(default=1, ge=1)
     source_item_id: str | None = None
     information_status: InformationStatus | None = None
+    cost_known: bool = True
 
 
 class Budget(DomainModel):
@@ -220,6 +221,8 @@ class Budget(DomainModel):
     limit: float | None = Field(default=None, ge=0)
     within_budget: bool | None = None
     notes: list[str] = Field(default_factory=list)
+    unconfirmed_count: int = Field(default=0, ge=0)
+    unconfirmed_labels: list[str] = Field(default_factory=list)
 
 
 class ItineraryItem(DomainModel):
@@ -238,6 +241,7 @@ class ItineraryItem(DomainModel):
     information_status: InformationStatus
     booking_status: BookingStatus = BookingStatus.NOT_BOOKED
     cost: float = Field(default=0.0, ge=0)
+    cost_known: bool = True
     currency: str = "CNY"
     source_url: str | None = None
     action_url: str | None = None

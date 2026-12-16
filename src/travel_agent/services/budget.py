@@ -41,13 +41,24 @@ def calculate_budget(
 ) -> Budget:
     """Compute total, per-person amount and budget status from budget lines.
 
-    Each line contributes ``amount * quantity``. All arithmetic uses Decimal
-    and rounds to two decimal places with half-up rounding.
+    Only lines whose ``cost_known`` flag is true contribute to totals, per-person
+    amount and budget status. Lines with unknown cost are reported separately
+    through ``unconfirmed_count`` and deduplicated ``unconfirmed_labels``. Known
+    free lines (``cost_known=True`` and zero amount) remain in ``lines`` but add
+    nothing to the totals. All arithmetic uses Decimal and rounds to two decimal
+    places with half-up rounding.
     """
 
     traveler_count = _validate_travelers(travelers)
     total_decimal = _ZERO
+    unconfirmed_count = 0
+    unconfirmed_labels: list[str] = []
     for line in lines:
+        if not line.cost_known:
+            unconfirmed_count += 1
+            if line.label not in unconfirmed_labels:
+                unconfirmed_labels.append(line.label)
+            continue
         total_decimal += _decimal(line.amount) * Decimal(line.quantity)
     total_decimal = total_decimal.quantize(_CENT, rounding=ROUND_HALF_UP)
     per_person_decimal = (total_decimal / Decimal(traveler_count)).quantize(
@@ -69,6 +80,8 @@ def calculate_budget(
         limit=_money(limit_decimal) if limit_decimal is not None else None,
         within_budget=within_budget,
         notes=list(notes),
+        unconfirmed_count=unconfirmed_count,
+        unconfirmed_labels=unconfirmed_labels,
     )
 
 

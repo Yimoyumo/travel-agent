@@ -978,3 +978,226 @@ def test_amap_enhancement_escapes_malicious_fields_and_blocks_unsafe_links() -> 
     assert "高德出行增强" in output
     assert "已确认" not in output
     assert "已预订" not in output
+
+
+def make_cost_mixed_itinerary() -> Itinerary:
+    """Build an itinerary with known-free, priced and unknown-cost items."""
+
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0]
+    free_item = ItineraryItem(
+        item_id="free-museum",
+        kind=ItineraryItemType.ATTRACTION,
+        title="免费博物馆",
+        start_at=datetime(2026, 12, 20, 14, 0, tzinfo=CST),
+        end_at=datetime(2026, 12, 20, 15, 0, tzinfo=CST),
+        city="杭州",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        booking_status=BookingStatus.NOT_BOOKED,
+        cost=0.0,
+        cost_known=True,
+    )
+    unknown_item = ItineraryItem(
+        item_id="unknown-venue",
+        kind=ItineraryItemType.ATTRACTION,
+        title="待确认展馆",
+        start_at=datetime(2026, 12, 20, 15, 30, tzinfo=CST),
+        end_at=datetime(2026, 12, 20, 16, 30, tzinfo=CST),
+        city="杭州",
+        information_status=InformationStatus.ESTIMATED,
+        booking_status=BookingStatus.NOT_BOOKED,
+        cost=0.0,
+        cost_known=False,
+    )
+    updated_day_one = day_one.model_copy(
+        update={"items": [*day_one.items, free_item, unknown_item]}
+    )
+    budget = itinerary.budget.model_copy(
+        update={
+            "lines": [
+                *itinerary.budget.lines,
+                BudgetLine(
+                    category=BudgetCategory.TICKETS,
+                    label="免费博物馆",
+                    amount=0.0,
+                    quantity=1,
+                    source_item_id="free-museum",
+                    information_status=InformationStatus.LIVE_VERIFIED,
+                    cost_known=True,
+                ),
+                BudgetLine(
+                    category=BudgetCategory.TICKETS,
+                    label="待确认展馆",
+                    amount=0.0,
+                    quantity=1,
+                    source_item_id="unknown-venue",
+                    information_status=InformationStatus.ESTIMATED,
+                    cost_known=False,
+                ),
+            ],
+            "unconfirmed_count": 1,
+            "unconfirmed_labels": ["待确认展馆"],
+        }
+    )
+    return itinerary.model_copy(
+        update={"days": [updated_day_one, itinerary.days[1]], "budget": budget}
+    )
+
+
+def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
+    itinerary = make_cost_mixed_itinerary()
+
+    markdown = render_itinerary_markdown(itinerary)
+    html_output = render_itinerary_html(itinerary)
+    budget_markdown = render_budget_markdown(itinerary)
+    checklist = render_booking_checklist_markdown(itinerary)
+
+    assert "费用: 免费" in markdown
+    assert "费用: 费用待确认" in markdown
+    assert "CNY 0.00" not in markdown
+    assert "已知费用小计: CNY 473.00" in markdown
+    assert "待确认项目: 1 项" in markdown
+    assert "人均（已知费用）: CNY 236.50" in markdown
+    assert "已知费用在预算范围内（仍有 1 项待确认）" in markdown
+    assert "待确认项目列表: 待确认展馆" in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+
+    assert "已知费用小计: CNY 473.00" in budget_markdown
+    assert "待确认项目数: 1" in budget_markdown
+    assert "人均（已知费用）: CNY 236.50" in budget_markdown
+    assert "待确认项目 1 项：待确认展馆" in budget_markdown
+    free_row = next(
+        row
+        for row in budget_markdown.splitlines()
+        if row.startswith("| `tickets` | 免费博物馆")
+    )
+    unknown_row = next(
+        row
+        for row in budget_markdown.splitlines()
+        if row.startswith("| `tickets` | 待确认展馆")
+    )
+    assert "免费" in free_row and "CNY" not in free_row
+    assert "待确认" in unknown_row and "CNY" not in unknown_row
+    assert "estimated" in unknown_row
+    assert "已确认" not in budget_markdown
+    assert "已预订" not in budget_markdown
+
+    assert "免费博物馆" in checklist
+    assert "待确认展馆" in checklist
+    assert "费用: 免费" in checklist
+    assert "费用: 费用待确认" in checklist
+    assert "CNY 0.00" not in checklist
+    assert "已确认" not in checklist
+    assert "已预订" not in checklist
+
+    assert "费用 免费" in html_output
+    assert "费用待确认" in html_output
+    assert "已知费用小计" in html_output
+    assert "已知费用在预算范围内（仍有 1 项待确认）" in html_output
+    assert "待确认项目：待确认展馆" in html_output
+    assert "费用：免费" in html_output
+    assert "费用：费用待确认" in html_output
+    assert "CNY 0.00" not in html_output
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+
+
+def make_weather_evidence(dates: list[str] | None) -> list[Evidence]:
+    if dates is None:
+        data: dict[str, Any] = {"city": "杭州", "condition": "晴", "temperature": 18}
+    else:
+        data = {"city": "杭州", "condition": "晴", "temperature": 18}
+        if len(dates) == 1:
+            data["date"] = dates[0]
+        else:
+            data["start_date"] = dates[0]
+            data["days"] = len(dates)
+    return [
+        Evidence(
+            evidence_id="ev-weather-coverage",
+            provider="amap",
+            capability=Capability.WEATHER,
+            query="杭州天气",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="杭州天气",
+            data=data,
+        )
+    ]
+
+
+def test_weather_out_of_range_shows_explicit_warning_in_markdown_and_html() -> None:
+    itinerary = make_itinerary()
+    evidence = make_weather_evidence(
+        ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"]
+    )
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+
+    expected = (
+        "注意：以下为近期天气预报（2026-12-16 ~ 2026-12-19），"
+        "不覆盖本次行程日期（2026-12-20 ~ 2026-12-21），请出行前重新确认。"
+    )
+    assert expected in markdown
+    assert "不覆盖本次行程日期" in html_output
+    assert "2026-12-16 ~ 2026-12-19" in html_output
+    assert "weather-warning" in html_output
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+
+
+def test_weather_matching_range_does_not_warn_and_missing_dates_are_generic() -> None:
+    itinerary = make_itinerary()
+    matching = make_weather_evidence(["2026-12-20"])
+    missing_dates = make_weather_evidence(None)
+
+    matching_markdown = render_itinerary_markdown(itinerary, matching)
+    matching_html = render_itinerary_html(itinerary, matching)
+    missing_markdown = render_itinerary_markdown(itinerary, missing_dates)
+    missing_html = render_itinerary_html(itinerary, missing_dates)
+
+    assert "不覆盖本次行程日期" not in matching_markdown
+    assert "天气日期未提供" not in matching_markdown
+    assert "不覆盖本次行程日期" not in matching_html
+    assert "天气日期未提供" not in matching_html
+    assert "天气日期未提供，请确认是否覆盖行程日期。" in missing_markdown
+    assert "天气日期未提供，请确认是否覆盖行程日期。" in missing_html
+
+
+def test_html_escapes_unknown_cost_labels_and_item_titles() -> None:
+    itinerary = make_cost_mixed_itinerary()
+    budget = itinerary.budget.model_copy(
+        update={"unconfirmed_labels": ['<script>alert(12)</script>']}
+    )
+    day_one = itinerary.days[0].model_copy(
+        update={
+            "items": [
+                *itinerary.days[0].items,
+                ItineraryItem(
+                    item_id="xss-unknown",
+                    kind=ItineraryItemType.ATTRACTION,
+                    title='"><svg onload=alert(13)>',
+                    start_at=datetime(2026, 12, 20, 17, 0, tzinfo=CST),
+                    information_status=InformationStatus.ESTIMATED,
+                    cost_known=False,
+                ),
+            ]
+        }
+    )
+    malicious = itinerary.model_copy(
+        update={"budget": budget, "days": [day_one, itinerary.days[1]]}
+    )
+
+    output = render_itinerary_html(malicious)
+
+    assert "<script>alert(12)</script>" not in output
+    assert "<svg onload=alert(13)>" not in output
+    assert "&lt;script&gt;alert(12)&lt;/script&gt;" in output
+    assert "&lt;svg onload=alert(13)&gt;" in output
+    assert "已确认" not in output
+    assert "已预订" not in output

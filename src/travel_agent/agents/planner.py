@@ -568,21 +568,48 @@ class PlannerAgent(PlannerItineraryMixin):
             capabilities.append(Capability.TRAIN)
         capabilities.append(Capability.POI)
         capabilities.append(Capability.WEATHER)
+        capabilities.append(Capability.GEOCODE)
         if constraints.date_range.nights > 0:
             capabilities.append(Capability.HOTEL)
         if constraints.interests:
             capabilities.append(Capability.WEB)
-        capabilities.append(Capability.ROUTE)
-        capabilities.append(Capability.TICKET)
+        capabilities.extend(
+            [
+                Capability.ROUTE,
+                Capability.TICKET,
+                Capability.POI_DETAIL,
+                Capability.DISTANCE,
+                Capability.NAV_LINK,
+                Capability.TAXI_LINK,
+                Capability.PERSONAL_MAP,
+            ]
+        )
+        if constraints.interests:
+            capabilities.append(Capability.NEARBY)
+        capabilities = list(dict.fromkeys(capabilities))
 
         freshness = [
             FreshnessRequirement(capability=Capability.TRAIN, max_age_seconds=900),
             FreshnessRequirement(capability=Capability.ROUTE, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.TICKET, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.POI, max_age_seconds=86400),
+            FreshnessRequirement(capability=Capability.POI_DETAIL, max_age_seconds=3600),
+            FreshnessRequirement(capability=Capability.NEARBY, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.WEATHER, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.HOTEL, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.WEB, max_age_seconds=86400),
+            FreshnessRequirement(capability=Capability.GEOCODE, max_age_seconds=86400),
+            FreshnessRequirement(
+                capability=Capability.REVERSE_GEOCODE,
+                max_age_seconds=86400,
+            ),
+            FreshnessRequirement(capability=Capability.DISTANCE, max_age_seconds=600),
+            FreshnessRequirement(capability=Capability.NAV_LINK, max_age_seconds=600),
+            FreshnessRequirement(capability=Capability.TAXI_LINK, max_age_seconds=600),
+            FreshnessRequirement(
+                capability=Capability.PERSONAL_MAP,
+                max_age_seconds=600,
+            ),
         ]
         task = ResearchTask(
             destinations=list(constraints.destinations),
@@ -596,7 +623,7 @@ class PlannerAgent(PlannerItineraryMixin):
             or LocalTransportPreference.FLEXIBLE,
             interests=list(constraints.interests),
             required_capabilities=capabilities,
-            tool_budget=max(16, len(constraints.destinations) * 6 + 6),
+            tool_budget=max(30, len(constraints.destinations) * 12 + 10),
             freshness_requirements=[
                 item for item in freshness if item.capability in capabilities
             ],

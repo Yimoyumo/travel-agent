@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import math
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -56,10 +57,25 @@ _CANDIDATE_CATEGORY: dict[Capability, CandidateType] = {
     Capability.TRAIN: CandidateType.INTERCITY_TRANSPORT,
     Capability.ROUTE: CandidateType.LOCAL_TRANSPORT,
     Capability.POI: CandidateType.ATTRACTION,
+    Capability.POI_DETAIL: CandidateType.ATTRACTION,
+    Capability.NEARBY: CandidateType.ATTRACTION,
     Capability.HOTEL: CandidateType.HOTEL,
     Capability.TICKET: CandidateType.TICKET,
     Capability.WEB: CandidateType.OTHER,
 }
+
+_NON_CANDIDATE_CAPABILITIES: frozenset[Capability] = frozenset(
+    {
+        Capability.WEATHER,
+        Capability.WEB,
+        Capability.GEOCODE,
+        Capability.REVERSE_GEOCODE,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+    }
+)
 
 _EVIDENCE_INFO_STATUS: dict[EvidenceStatus, InformationStatus] = {
     EvidenceStatus.LIVE: InformationStatus.LIVE_VERIFIED,
@@ -74,13 +90,30 @@ _DEFAULT_TTL: dict[Capability, int] = {
     Capability.ROUTE: 3600,
     Capability.WEATHER: 3600,
     Capability.POI: 86400,
+    Capability.POI_DETAIL: 3600,
+    Capability.NEARBY: 3600,
     Capability.HOTEL: 3600,
     Capability.TICKET: 3600,
     Capability.WEB: 86400,
+    Capability.GEOCODE: 86400,
+    Capability.REVERSE_GEOCODE: 86400,
+    Capability.DISTANCE: 600,
+    Capability.NAV_LINK: 600,
+    Capability.TAXI_LINK: 600,
+    Capability.PERSONAL_MAP: 600,
 }
 
 _SECOND_PHASE_CAPABILITIES: frozenset[Capability] = frozenset(
-    {Capability.ROUTE, Capability.TICKET}
+    {
+        Capability.ROUTE,
+        Capability.TICKET,
+        Capability.POI_DETAIL,
+        Capability.NEARBY,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+    }
 )
 _ENVELOPE_KEYS: frozenset[str] = frozenset(
     {"provider", "capability", "evidence", "candidates"}
@@ -342,6 +375,12 @@ class ResearchAgent:
         if not capabilities:
             return []
         selected_pois = list(poi_candidates[:_MAX_POIS_FOR_SECOND_PHASE])
+        located: list[tuple[Candidate, tuple[float, float]]] = []
+        for poi in selected_pois:
+            coordinates = _candidate_coordinates(poi)
+            if coordinates is not None:
+                located.append((poi, coordinates))
+        missing_names = ", ".join(poi.name for poi in selected_pois) or "无"
         calls: list[_PlannedCall] = []
         for capability in capabilities:
             registered = self.gateway.registry.find_by_capability(capability)
@@ -379,14 +418,181 @@ class ResearchAgent:
                         )
                     )
                 continue
-            if capability is Capability.ROUTE:
-                located: list[tuple[Candidate, tuple[float, float]]] = []
+            if capability is Capability.POI_DETAIL:
+                if not selected_pois:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        "没有 POI 候选，跳过 POI_DETAIL 查询",
+                    )
+                    continue
                 for poi in selected_pois:
-                    coordinates = _candidate_coordinates(poi)
-                    if coordinates is not None:
-                        located.append((poi, coordinates))
+                    params = {"poi_id": poi.external_id}
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+            if capability is Capability.NEARBY:
+                if not located:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 NEARBY 查询: {missing_names}",
+                    )
+                    continue
+                _, coordinates = located[0]
+                keyword = next(
+                    (
+                        interest.strip()
+                        for interest in task.interests
+                        if isinstance(interest, str) and interest.strip()
+                    ),
+                    "景点",
+                )
+                params = {
+                    "keyword": keyword,
+                    "location": f"{coordinates[0]},{coordinates[1]}",
+                    "radius": 2000,
+                }
+                calls.append(
+                    _PlannedCall(
+                        capability=capability,
+                        tool_name=tool.spec.name,
+                        params=_adapt_params(tool.spec, params),
+                    )
+                )
+                continue
+            if capability is Capability.DISTANCE:
                 if len(located) < 2:
-                    missing_names = ", ".join(poi.name for poi in selected_pois) or "无"
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 DISTANCE 查询: {missing_names}",
+                    )
+                    continue
+                origin, origin_coord = located[0]
+                destination, destination_coord = located[1]
+                params = {
+                    "origin": {
+                        "name": origin.name,
+                        "lng": origin_coord[0],
+                        "lat": origin_coord[1],
+                    },
+                    "destination": {
+                        "name": destination.name,
+                        "lng": destination_coord[0],
+                        "lat": destination_coord[1],
+                    },
+                    "mode": "straight",
+                }
+                calls.append(
+                    _PlannedCall(
+                        capability=capability,
+                        tool_name=tool.spec.name,
+                        params=_adapt_params(tool.spec, params),
+                    )
+                )
+                continue
+            if capability is Capability.NAV_LINK:
+                if not located:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 NAV_LINK 查询: {missing_names}",
+                    )
+                    continue
+                for _, coordinates in located:
+                    params = {"lon": coordinates[0], "lat": coordinates[1]}
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+            if capability is Capability.TAXI_LINK:
+                if len(located) < 2:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 TAXI_LINK 查询: {missing_names}",
+                    )
+                    continue
+                for (origin, origin_coord), (destination, destination_coord) in zip(
+                    located,
+                    located[1:],
+                    strict=False,
+                ):
+                    params = {
+                        "slon": origin_coord[0],
+                        "slat": origin_coord[1],
+                        "sname": origin.name,
+                        "dlon": destination_coord[0],
+                        "dlat": destination_coord[1],
+                        "dname": destination.name,
+                    }
+                    calls.append(
+                        _PlannedCall(
+                            capability=capability,
+                            tool_name=tool.spec.name,
+                            params=_adapt_params(tool.spec, params),
+                        )
+                    )
+                continue
+            if capability is Capability.PERSONAL_MAP:
+                if not located:
+                    self._record_failure(
+                        capability,
+                        failures,
+                        failed_capabilities,
+                        private,
+                        f"POI 缺少坐标，跳过 PERSONAL_MAP 查询: {missing_names}",
+                    )
+                    continue
+                destination_city = task.destinations[0] if task.destinations else "目的地"
+                point_info_list = [
+                    {
+                        "name": poi.name,
+                        "lon": coordinates[0],
+                        "lat": coordinates[1],
+                        "poiId": poi.external_id,
+                    }
+                    for poi, coordinates in located
+                ]
+                params = {
+                    "org_name": f"{destination_city}行程点位",
+                    "line_list": [
+                        {
+                            "title": "推荐点位",
+                            "pointInfoList": point_info_list,
+                        }
+                    ],
+                }
+                calls.append(
+                    _PlannedCall(
+                        capability=capability,
+                        tool_name=tool.spec.name,
+                        params=_adapt_params(tool.spec, params),
+                    )
+                )
+                continue
+            if capability is Capability.ROUTE:
+                if len(located) < 2:
                     self._record_failure(
                         capability,
                         failures,
@@ -463,6 +669,8 @@ class ResearchAgent:
                 {"city": city, "start_date": start, "days": days}
                 for city in destinations
             ]
+        if capability is Capability.GEOCODE:
+            return [{"address": city, "city": city} for city in destinations]
         if capability is Capability.HOTEL:
             return [
                 {
@@ -526,6 +734,7 @@ class ResearchAgent:
         query_text: str,
     ) -> tuple[list[Evidence], list[Candidate]]:
         items = _extract_items(data, call.capability)
+        top_level_amap_uri = _extract_amap_uri(data)
         evidence_items: list[Evidence] = []
         candidate_items: list[Candidate] = []
         provider = call.tool_name
@@ -545,6 +754,10 @@ class ResearchAgent:
                         pass
             payload_hash = compute_value_hash(item)
             evidence_id = f"ev-{call.capability.value}-{payload_hash.split(':', 1)[1][:12]}"
+            source_url = _optional_url(item, ("source_url", "url", "link"))
+            action_url = _optional_url(item, ("action_url", "booking_url", "deeplink"))
+            if action_url is None:
+                action_url = _extract_amap_uri(item) or top_level_amap_uri
             evidence = Evidence(
                 evidence_id=evidence_id,
                 provider=provider,
@@ -555,14 +768,18 @@ class ResearchAgent:
                 status=evidence_status,
                 data=item,
                 title=_optional_str(item.get("title") or item.get("name")),
-                source_url=_optional_url(item, ("source_url", "url", "link")),
-                action_url=_optional_url(item, ("action_url", "booking_url", "deeplink")),
-                link_type=_link_type(item),
+                source_url=source_url,
+                action_url=action_url,
+                link_type=_link_type(
+                    item,
+                    source_url=source_url,
+                    action_url=action_url,
+                ),
                 raw_hash=payload_hash,
             )
             evidence_items.append(evidence)
 
-            if call.capability in {Capability.WEATHER, Capability.WEB}:
+            if call.capability in _NON_CANDIDATE_CAPABILITIES:
                 continue
             category = _CANDIDATE_CATEGORY.get(call.capability, CandidateType.OTHER)
             external_id = _external_id(item, call.capability, index, payload_hash)
@@ -673,7 +890,12 @@ def _adapt_params(spec: ToolSpec, desired: dict[str, Any]) -> dict[str, Any]:
     return dict(desired)
 
 
-def _extract_items(data: Any, capability: Capability) -> list[dict[str, Any]]:
+def _extract_items(
+    data: Any,
+    capability: Capability,
+    *,
+    depth: int = 0,
+) -> list[dict[str, Any]]:
     if data is None:
         return []
     if isinstance(data, list):
@@ -683,6 +905,27 @@ def _extract_items(data: Any, capability: Capability) -> list[dict[str, Any]]:
             key in data for key in ("condition", "alerts", "weather", "temperature")
         ):
             return [dict(data)]
+        capability_keys: dict[Capability, tuple[str, ...]] = {
+            Capability.GEOCODE: ("results", "geocodes", "result", "data"),
+            Capability.REVERSE_GEOCODE: ("results", "regeocode", "result", "data"),
+            Capability.POI_DETAIL: ("poi", "pois", "result", "results", "data"),
+            Capability.NEARBY: ("pois", "results", "poi_list", "data"),
+            Capability.DISTANCE: ("results", "routes", "paths", "result", "data"),
+            Capability.NAV_LINK: ("results", "result", "links", "data"),
+            Capability.TAXI_LINK: ("results", "result", "links", "data"),
+            Capability.PERSONAL_MAP: ("results", "result", "links", "data"),
+        }
+        if depth < 4:
+            for key in capability_keys.get(capability, ()):
+                value = data.get(key)
+                if isinstance(value, list):
+                    return [
+                        item if isinstance(item, dict) else {"value": item} for item in value
+                    ]
+                if isinstance(value, dict):
+                    nested = _extract_items(value, capability, depth=depth + 1)
+                    if nested:
+                        return nested
         for key in (
             "items",
             "results",
@@ -726,18 +969,58 @@ def _optional_url(item: dict[str, Any], keys: tuple[str, ...]) -> str | None:
     return None
 
 
-def _link_type(item: dict[str, Any]) -> LinkType:
+_AMAP_URI_RE = re.compile(r"amapuri://[^\s\"'<>]+", re.IGNORECASE)
+
+
+def _extract_amap_uri(value: Any, *, depth: int = 0) -> str | None:
+    """Extract the first complete ``amapuri://`` deep link from a payload."""
+
+    if depth > 4 or value is None:
+        return None
+    if isinstance(value, str):
+        match = _AMAP_URI_RE.search(value)
+        if match is None:
+            return None
+        return match.group(0).rstrip(".,;，。；）)]}")
+    if isinstance(value, Mapping):
+        for item in value.values():
+            found = _extract_amap_uri(item, depth=depth + 1)
+            if found is not None:
+                return found
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            found = _extract_amap_uri(item, depth=depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _link_type(
+    item: dict[str, Any],
+    *,
+    source_url: str | None = None,
+    action_url: str | None = None,
+) -> LinkType:
     raw = item.get("link_type")
     if isinstance(raw, str):
         try:
             return LinkType(raw)
         except ValueError:
             pass
-    action = _optional_url(item, ("action_url", "booking_url", "deeplink"))
-    if action is not None:
+    resolved_action = (
+        action_url if action_url is not None else _optional_url(
+            item, ("action_url", "booking_url", "deeplink")
+        )
+    )
+    if resolved_action is not None:
+        if resolved_action.strip().casefold().startswith("amapuri://"):
+            return LinkType.MAP
         return LinkType.BOOKING
-    source = _optional_url(item, ("source_url", "url", "link"))
-    if source is not None:
+    resolved_source = (
+        source_url if source_url is not None else _optional_url(item, ("source_url", "url", "link"))
+    )
+    if resolved_source is not None:
         return LinkType.REFERENCE
     return LinkType.NONE
 

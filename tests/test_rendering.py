@@ -78,6 +78,141 @@ def make_evidence() -> list[Evidence]:
     ]
 
 
+def make_amap_evidence() -> list[Evidence]:
+    return [
+        Evidence(
+            evidence_id="ev-route-1",
+            provider="amap",
+            capability=Capability.ROUTE,
+            query="bus: 西湖->灵隐寺",
+            fetched_at=datetime(2026, 12, 15, 9, 10, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="西湖→灵隐寺路线",
+            source_url="https://uri.amap.com/route?p=120.15,30.28",
+            data={
+                "distance": 5200,
+                "duration": 900,
+                "origin": "西湖",
+                "destination": "灵隐寺",
+            },
+        ),
+        Evidence(
+            evidence_id="ev-distance-1",
+            provider="amap",
+            capability=Capability.DISTANCE,
+            query="straight: 西湖->灵隐寺",
+            fetched_at=datetime(2026, 12, 15, 9, 11, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="直线距离",
+            data={"distance": 1200, "duration": 300, "mode": "straight"},
+        ),
+        Evidence(
+            evidence_id="ev-geo-1",
+            provider="amap",
+            capability=Capability.GEOCODE,
+            query="杭州 杭州",
+            fetched_at=datetime(2026, 12, 15, 9, 12, tzinfo=UTC),
+            ttl=86400,
+            status=EvidenceStatus.LIVE,
+            title="杭州坐标",
+            source_url="https://example.com/geo/hangzhou",
+            data={
+                "formatted_address": "浙江省杭州市西湖区",
+                "location": "120.15,30.28",
+                "city": "杭州",
+            },
+        ),
+        Evidence(
+            evidence_id="ev-poi-detail-1",
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query="B0POI001",
+            fetched_at=datetime(2026, 12, 15, 9, 13, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.CACHED,
+            title="西湖详情",
+            source_url="https://uri.amap.com/marker?p=120.15,30.28",
+            data={"name": "西湖", "address": "浙江省杭州市西湖区"},
+        ),
+        Evidence(
+            evidence_id="ev-nearby-1",
+            provider="amap",
+            capability=Capability.NEARBY,
+            query="博物馆 @120.15,30.28",
+            fetched_at=datetime(2026, 12, 15, 9, 14, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="周边博物馆",
+            data={
+                "name": "浙江省博物馆",
+                "keyword": "博物馆",
+                "radius": 2000,
+            },
+        ),
+        Evidence(
+            evidence_id="ev-weather-1",
+            provider="amap",
+            capability=Capability.WEATHER,
+            query="杭州 2026-12-20 3d",
+            fetched_at=datetime(2026, 12, 15, 9, 15, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="杭州天气",
+            data={"city": "杭州", "condition": "晴", "temperature": 18},
+        ),
+        Evidence(
+            evidence_id="ev-nav-1",
+            provider="amap",
+            capability=Capability.NAV_LINK,
+            query="navi 120.15,30.28",
+            fetched_at=datetime(2026, 12, 15, 9, 16, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="高德导航",
+            action_url=(
+                "amapuri://navi?sourceApplication=travel-agent"
+                "&lat=30.28&lon=120.15"
+            ),
+            link_type=LinkType.MAP,
+            data={"name": "西湖"},
+        ),
+        Evidence(
+            evidence_id="ev-taxi-1",
+            provider="amap",
+            capability=Capability.TAXI_LINK,
+            query="taxi 120.15,30.28->120.13,30.24",
+            fetched_at=datetime(2026, 12, 15, 9, 17, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="高德打车",
+            action_url=(
+                "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                "&slon=120.15&slat=30.28&dlon=120.13&dlat=30.24"
+            ),
+            link_type=LinkType.MAP,
+            data={"distance": 3500},
+        ),
+        Evidence(
+            evidence_id="ev-map-1",
+            provider="amap",
+            capability=Capability.PERSONAL_MAP,
+            query="personal_map 杭州行程点位 lines=1",
+            fetched_at=datetime(2026, 12, 15, 9, 18, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="杭州行程点位",
+            action_url=(
+                "amapuri://workinamap/createwithtoken"
+                "?sourceApplication=travel-agent&orgName=Hangzhou"
+            ),
+            link_type=LinkType.MAP,
+            data={"name": "推荐点位", "org_name": "杭州行程点位"},
+        ),
+    ]
+
+
 def make_itinerary() -> Itinerary:
     day_one = ItineraryDay(
         day=1,
@@ -616,3 +751,164 @@ def test_interactive_html_is_deterministic_and_handles_zero_budget() -> None:
     assert "免费项目" in first
     assert "已确认" not in first
     assert "已预订" not in first
+
+
+def test_markdown_amap_enhancement_groups_facts_and_deeplinks() -> None:
+    itinerary = make_itinerary()
+    evidence = make_amap_evidence()
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+
+    assert "## 高德出行增强" in markdown
+    assert "### 路线/距离" in markdown
+    assert "### 地理与地点" in markdown
+    assert "### 天气" in markdown
+    assert "### 高德唤端链接" in markdown
+    for expected in (
+        "`route`",
+        "`distance`",
+        "`geocode`",
+        "`poi_detail`",
+        "`nearby`",
+        "`weather`",
+        "`nav_link`",
+        "`taxi_link`",
+        "`personal_map`",
+        "amap",
+        "live",
+        "cached",
+        "5200",
+        "900",
+        "1200",
+        "浙江省杭州市西湖区",
+        "120.15,30.28",
+        "西湖",
+        "博物馆",
+        "晴",
+        "18",
+        "https://example.com/geo/hangzhou",
+        "amapuri://navi?sourceApplication=travel-agent&lat=30.28&lon=120.15",
+        "amapuri://drive/taketaxi?sourceApplication=travel-agent&slon=120.15",
+        "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent",
+        "仅用于跳转/唤起高德，不自动下单或支付",
+    ):
+        assert expected in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+    assert render_itinerary_markdown(itinerary, evidence) == markdown
+
+
+def test_html_amap_enhancement_groups_facts_and_deeplinks() -> None:
+    itinerary = make_itinerary()
+    evidence = make_amap_evidence()
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    assert 'id="amap-heading"' in output
+    assert "高德出行增强" in output
+    for expected in (
+        "路线/距离",
+        "地理与地点",
+        "天气",
+        "高德唤端链接",
+        "route",
+        "distance",
+        "geocode",
+        "poi_detail",
+        "nearby",
+        "weather",
+        "nav_link",
+        "taxi_link",
+        "personal_map",
+        "5200",
+        "900",
+        "浙江省杭州市西湖区",
+        "120.15,30.28",
+        "西湖",
+        "博物馆",
+        "晴",
+        "18",
+        "https://example.com/geo/hangzhou",
+        "amapuri://navi?sourceApplication=travel-agent",
+        "amapuri://drive/taketaxi?sourceApplication=travel-agent",
+        "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent",
+        "仅用于跳转/唤起高德，不自动下单或支付",
+    ):
+        assert expected in output
+    assert (
+        'href="amapuri://navi?sourceApplication=travel-agent&amp;lat=30.28&amp;lon=120.15"'
+        in output
+    )
+    assert "已确认" not in output
+    assert "已预订" not in output
+    assert "<link" not in output
+    assert "url(" not in output
+    assert render_itinerary_html(itinerary, evidence) == output
+
+
+def test_amap_enhancement_section_omitted_without_amap_evidence() -> None:
+    itinerary = make_itinerary()
+    evidence = make_evidence()
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+
+    assert "高德出行增强" not in markdown
+    assert "高德出行增强" not in html_output
+
+
+def test_amap_enhancement_escapes_malicious_fields_and_blocks_unsafe_links() -> None:
+    itinerary = make_itinerary()
+    evidence = [
+        Evidence(
+            evidence_id="ev-amap-xss",
+            provider='<script>alert(1)</script>',
+            capability=Capability.NAV_LINK,
+            query='"><script>alert(2)</script>',
+            fetched_at=datetime(2026, 12, 15, 9, 20, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title='<img src=x onerror="alert(3)">',
+            source_url='https://example.com/?q="><script>alert(4)</script>',
+            action_url="javascript:alert(5)",
+            link_type=LinkType.MAP,
+            data={
+                "name": "<script>alert(6)</script>",
+                "address": '"><svg onload=alert(7)>',
+            },
+        ),
+        Evidence(
+            evidence_id="ev-amap-safe",
+            provider="amap",
+            capability=Capability.NAV_LINK,
+            query="navi",
+            fetched_at=datetime(2026, 12, 15, 9, 21, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="安全深链",
+            action_url=(
+                "amapuri://navi?sourceApplication=travel-agent"
+                "&lat=30.28&lon=120.15"
+            ),
+            link_type=LinkType.MAP,
+            data={"name": "西湖"},
+        ),
+    ]
+
+    output = render_itinerary_html(itinerary, evidence)
+
+    for marker in range(1, 8):
+        assert f"<script>alert({marker})</script>" not in output
+    assert "<img src=x" not in output
+    assert "<svg onload" not in output
+    assert 'href="javascript:' not in output
+    assert "javascript:alert(5)" in output
+    assert "&lt;script&gt;alert(6)&lt;/script&gt;" in output
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in output
+    assert (
+        'href="amapuri://navi?sourceApplication=travel-agent&amp;lat=30.28&amp;lon=120.15"'
+        in output
+    )
+    assert "高德出行增强" in output
+    assert "已确认" not in output
+    assert "已预订" not in output

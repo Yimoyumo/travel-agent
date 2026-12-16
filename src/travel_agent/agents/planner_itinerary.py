@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from travel_agent.agents.planner_common import (
     _FOOD_KEYWORDS,
@@ -49,6 +50,102 @@ from travel_agent.services.weather import (
     summarize_weather_dates,
     weather_evidence_exists,
 )
+
+_ATTRACTION_INFO_KEYS: frozenset[str] = frozenset(
+    {
+        "opening_hours",
+        "openinghours",
+        "opening_time",
+        "opening_hours_text",
+        "营业时间",
+        "business_hours",
+        "businesshours",
+        "open_hours",
+        "openhours",
+        "open_time",
+        "close_time",
+        "hours",
+        "reservation",
+        "reservation_required",
+        "reservation_info",
+        "appointment",
+        "appointment_required",
+        "booking_required",
+        "advance_reservation",
+        "预约",
+        "预约信息",
+        "预约要求",
+        "是否需要预约",
+    }
+)
+_MUSEUM_KEYWORDS: tuple[str, ...] = (
+    "博物馆",
+    "纪念馆",
+    "博物院",
+    "美术馆",
+    "展览馆",
+    "科技馆",
+    "陈列馆",
+    "故居",
+)
+
+
+def _has_informative_value(value: object) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        return bool(value)
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return bool(value)
+    return True
+
+
+def _contains_attraction_info(value: object, *, depth: int = 0) -> bool:
+    if depth > 4:
+        return False
+    if isinstance(value, Mapping):
+        for raw_key, raw_value in value.items():
+            key = str(raw_key).strip()
+            key_folded = key.casefold()
+            if (
+                key in _ATTRACTION_INFO_KEYS
+                or key_folded in _ATTRACTION_INFO_KEYS
+            ) and _has_informative_value(raw_value):
+                return True
+            if isinstance(raw_value, (Mapping, Sequence)) and not isinstance(
+                raw_value, (str, bytes)
+            ):
+                if _contains_attraction_info(raw_value, depth=depth + 1):
+                    return True
+        return False
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        return any(
+            _contains_attraction_info(entry, depth=depth + 1) for entry in value
+        )
+    return False
+
+
+def _evidence_has_attraction_info(item: Evidence) -> bool:
+    data: Any = item.data
+    return _contains_attraction_info(data)
+
+
+def _unique_names(names: Sequence[str]) -> list[str]:
+    unique: list[str] = []
+    for name in names:
+        cleaned = name.strip()
+        if cleaned and cleaned not in unique:
+            unique.append(cleaned)
+    return unique
+
+
+def _preview_names(names: Sequence[str], *, limit: int = 5) -> str:
+    preview = "、".join(names[:limit])
+    if len(names) > limit:
+        preview += f" 等 {len(names)} 个"
+    return preview
 
 
 class PlannerItineraryMixin(ABC):
@@ -357,33 +454,115 @@ class PlannerItineraryMixin(ABC):
             risks.append("部分证据来自缓存或估算，请以出行前实时查询为准。")
 
         reminders: list[str] = []
+        existing_reminders = [*risks, *pending]
+
+        def _add_reminder(message: str, marker: str) -> None:
+            if any(marker in item for item in existing_reminders) or any(
+                marker in item for item in reminders
+            ):
+                return
+            reminders.append(message)
+
         if budget.unconfirmed_count > 0:
             preview_labels = budget.unconfirmed_labels[:5]
             preview = "、".join(preview_labels)
             if len(budget.unconfirmed_labels) > 5:
                 preview += " 等"
             detail = f"：{preview}" if preview else ""
-            reminders.append(
+            _add_reminder(
                 f"以下 {budget.unconfirmed_count} 项费用待确认，"
-                f"当前预算仅统计已知费用与已知免费项目{detail}。"
+                f"当前预算仅统计已知费用与已知免费项目{detail}。",
+                "费用待确认，当前预算仅统计",
             )
         if weather_evidence_exists(evidence):
             coverage = summarize_weather_dates(evidence)
             if not coverage.has_dates:
-                reminders.append(
-                    "天气证据未提供可解析日期，无法确认是否覆盖出行日期，请出行前再次确认。"
+                _add_reminder(
+                    "天气证据未提供可解析日期，无法确认是否覆盖出行日期，请出行前再次确认。",
+                    "天气证据未提供可解析日期",
                 )
             elif not coverage.overlaps(date_range):
-                reminders.append(
+                _add_reminder(
                     f"出行日期内暂无天气预报（当前仅有 {coverage.range_text}），"
-                    "请出行前再次确认。"
+                    "请出行前再次确认。",
+                    "出行日期内暂无天气预报",
                 )
-        pending = pending[:10]
+
+        attraction_names: list[str] = []
+        for day in days:
+            for item in day.items:
+                if item.kind not in {
+                    ItineraryItemType.ATTRACTION,
+                    ItineraryItemType.TICKET,
+                }:
+                    continue
+                linked = [
+                    evidence_by_id[evidence_id]
+                    for evidence_id in item.evidence_ids
+                    if evidence_id in evidence_by_id
+                ]
+                if not any(
+                    _evidence_has_attraction_info(evidence_item)
+                    for evidence_item in linked
+                ):
+                    attraction_names.append(item.title)
+        unique_attractions = _unique_names(attraction_names)
+        if unique_attractions:
+            attraction_message = (
+                "以下景点开放时间/预约要求待确认，请出行前核实："
+                f"{_preview_names(unique_attractions)}"
+            )
+            if any(
+                keyword in name
+                for name in unique_attractions
+                for keyword in _MUSEUM_KEYWORDS
+            ):
+                attraction_message += (
+                    "；博物馆/纪念馆等场馆可能需要预约，请以官方要求为准"
+                )
+            _add_reminder(attraction_message, "开放时间/预约要求待确认")
+
+        hotel_names = _unique_names(
+            [
+                item.title
+                for day in days
+                for item in day.items
+                if item.kind is ItineraryItemType.HOTEL
+            ]
+        )
+        if hotel_names:
+            _add_reminder(
+                "酒店房型、是否含税、取消政策与最终价格待确认，"
+                f"请通过预订链接核实：{_preview_names(hotel_names)}",
+                "酒店房型、是否含税、取消政策与最终价格待确认",
+            )
+
+        unknown_transport_names = _unique_names(
+            [
+                item.title
+                for day in days
+                for item in day.items
+                if item.kind is ItineraryItemType.TRANSPORT and not item.cost_known
+            ]
+        )
+        if unknown_transport_names:
+            _add_reminder(
+                "城际交通票价、余票及座席信息待确认，"
+                f"请以 12306 或承运方为准：{_preview_names(unknown_transport_names)}",
+                "城际交通票价、余票及座席信息待确认",
+            )
+
+        base_pending: list[str] = []
+        for pending_item in pending:
+            if pending_item not in base_pending:
+                base_pending.append(pending_item)
+        final_pending = base_pending[: max(0, 10 - len(reminders))]
         for reminder in reminders:
-            if reminder not in pending:
-                pending.append(reminder)
+            if reminder not in final_pending:
+                final_pending.append(reminder)
             if reminder not in risks:
                 risks.append(reminder)
+        pending = final_pending[:10]
 
         notes = list(private.repair_notes)
         if feedback:

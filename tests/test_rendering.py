@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html as html_lib
 import json
 import re
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -45,6 +46,16 @@ from travel_agent.rendering import (
 )
 
 CST = timezone(timedelta(hours=8))
+
+
+def visible_html_text(document: str) -> str:
+    """Extract user-visible text from an HTML document for assertions."""
+
+    body = document.split("<body>", 1)[-1].split("</body>", 1)[0]
+    body = re.sub(r"<script.*?</script>", " ", body, flags=re.DOTALL)
+    body = re.sub(r"<style.*?</style>", " ", body, flags=re.DOTALL)
+    text = html_lib.unescape(re.sub(r"<[^>]+>", " ", body))
+    return " ".join(text.split())
 
 
 def make_evidence() -> list[Evidence]:
@@ -539,12 +550,26 @@ def test_html_rendering_escapes_facts_and_keeps_links() -> None:
     evidence = make_evidence()
 
     output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(output)
 
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in output
     assert "<script>alert(1)</script>" not in output
     assert "https://example.com/book/g7301" in output
-    assert "live_verified" in output
-    assert "not_booked" in output
+    assert "实时核验" in visible
+    assert "未预订" in visible
+    assert "需外部预订" in visible
+    for raw_code in (
+        "live_verified",
+        "cached_fresh",
+        "not_booked",
+        "requires_external_booking",
+        "evidence_id",
+        "link_type",
+    ):
+        assert raw_code not in visible
+    assert "证据与来源" not in output
+    assert "ev-train-1" not in visible
+    assert "ev-poi-1" not in visible
     assert "已确认" not in output
     assert "已预订" not in output
 
@@ -647,28 +672,55 @@ def test_interactive_html_budget_booking_and_evidence_sections() -> None:
     assert "按 2 人分摊" in output
     # Local-only booking checklist, keyed by trip and item in the inline script.
     assert 'data-booking-trip="trip-render-001"' in output
-    assert 'data-item-id="transport-1"' in output
-    assert 'data-item-id="hotel-1"' in output
+    assert 'data-item-id="booking-0"' in output
+    assert 'data-item-id="booking-1"' in output
     assert 'type="checkbox"' in output
     assert "travel-agent:booking:" in output
     assert "不代表已完成预订或支付" in output
     assert "仅作为当前浏览器本地标记" in output
-    # Collapsible evidence retains provenance facts and links.
-    assert "证据与来源" in output
-    assert "ev-train-1" in output
-    assert "ev-poi-1" in output
-    assert "12306" in output
-    assert "amap" in output
-    assert "上海 到 杭州 2026-12-20" in output
-    assert "2026-12-15T09:00:00+00:00" in output
-    assert "900s" in output
+    # Simplified HTML keeps provenance links but drops the full evidence dump.
+    assert "证据与来源" not in output
+    visible = visible_html_text(output)
+    assert "ev-train-1" not in visible
+    assert "ev-poi-1" not in visible
+    assert "上海 到 杭州 2026-12-20" not in visible
+    assert "2026-12-15T09:00:00+00:00" not in visible
+    assert "900s" not in visible
+    assert "12306" in visible
+    assert "高德" in visible
     assert "https://example.com/train/g7301" in output
     assert "https://example.com/book/g7301" in output
     assert "https://example.com/poi/xihu" in output
+    assert "已确认" not in output
+    assert "已预订" not in output
 
 
 def test_interactive_html_escapes_malicious_content_everywhere() -> None:
-    itinerary = make_itinerary().model_copy(
+    base_itinerary = make_itinerary()
+    day_one = base_itinerary.days[0]
+    malicious_item = ItineraryItem(
+        item_id="xss-item",
+        kind=ItineraryItemType.ATTRACTION,
+        title="<svg onload=alert(14)>",
+        start_at=datetime(2026, 12, 20, 16, 0, tzinfo=CST),
+        end_at=datetime(2026, 12, 20, 17, 0, tzinfo=CST),
+        city="杭州",
+        location='"><img src=x onerror="alert(15)">',
+        provider="<script>alert(17)</script>",
+        external_id="xss-external-id",
+        evidence_ids=["ev-xss"],
+        information_status=InformationStatus.ESTIMATED,
+        booking_status=BookingStatus.NOT_BOOKED,
+        cost_known=False,
+        source_url='https://example.com/?q="><script>alert(18)</script>',
+        action_url="javascript:alert(19)",
+        map_url="javascript:alert(20)",
+        notes=["<script>alert(16)</script>"],
+    )
+    day_one = day_one.model_copy(
+        update={"items": [*day_one.items, malicious_item]}
+    )
+    itinerary = base_itinerary.model_copy(
         update={
             "title": '行程 <img src=x onerror="alert(1)">',
             "origin": "<script>alert(2)</script>",
@@ -677,32 +729,43 @@ def test_interactive_html_escapes_malicious_content_everywhere() -> None:
             "assumptions": ["假设 <script>alert(4)</script>"],
             "risks": ['" onmouseover="alert(5)'],
             "pending_confirmations": ["<svg onload=alert(6)>"],
+            "days": [day_one, base_itinerary.days[1]],
         }
     )
     evidence = make_evidence()
     evidence[0] = evidence[0].model_copy(
         update={
+            "capability": Capability.WEATHER,
             "title": "<script>alert(7)</script>",
             "query": '"><script>alert(8)</script>',
             "provider": "12306<script>alert(9)</script>",
             "source_url": 'https://example.com/?q="><script>alert(10)</script>',
             "action_url": "javascript:alert(11)",
+            "data": {"city": "<script>alert(12)</script>"},
         }
     )
 
     output = render_itinerary_html(itinerary, evidence)
 
-    for marker in range(1, 12):
+    for marker in range(1, 21):
         assert f"<script>alert({marker})</script>" not in output
     assert "<img src=x" not in output
     assert "<svg onload" not in output
     assert 'onmouseover="alert(5)"' not in output
     assert 'href="javascript:' not in output
     assert "javascript:alert(11)" in output  # Displayed as escaped plain text, not a link.
+    assert "javascript:alert(19)" in output
+    assert "javascript:alert(20)" in output
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in output
     assert "&lt;script&gt;alert(7)&lt;/script&gt;" in output
     assert "杭州&quot;&gt;&lt;script&gt;alert(3)&lt;/script&gt;" in output
     assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in output
+    assert "&lt;svg onload=alert(14)&gt;" in output
+    assert "&lt;script&gt;alert(16)&lt;/script&gt;" in output
+    assert "&lt;script&gt;alert(17)&lt;/script&gt;" in output
+    assert "xss-external-id" not in visible_html_text(output)
+    assert "已确认" not in output
+    assert "已预订" not in output
 
 
 def test_interactive_html_is_deterministic_and_handles_zero_budget() -> None:
@@ -807,11 +870,24 @@ def test_html_amap_enhancement_groups_facts_and_deeplinks() -> None:
 
     assert 'id="amap-heading"' in output
     assert "高德出行增强" in output
+    visible = visible_html_text(output)
     for expected in (
         "路线/距离",
         "地理与地点",
         "天气",
         "高德唤端链接",
+        "5200",
+        "900",
+        "浙江省杭州市西湖区",
+        "120.15,30.28",
+        "西湖",
+        "博物馆",
+        "晴",
+        "18",
+        "仅用于跳转/唤起高德，不自动下单或支付",
+    ):
+        assert expected in visible or expected in output
+    for raw_code in (
         "route",
         "distance",
         "geocode",
@@ -821,21 +897,20 @@ def test_html_amap_enhancement_groups_facts_and_deeplinks() -> None:
         "nav_link",
         "taxi_link",
         "personal_map",
-        "5200",
-        "900",
-        "浙江省杭州市西湖区",
-        "120.15,30.28",
-        "西湖",
-        "博物馆",
-        "晴",
-        "18",
+        "ev-route-1",
+        "ev-nearby-1",
+        "live",
+        "cached",
+        "amap",
+    ):
+        assert raw_code not in visible
+    for expected_url in (
         "https://example.com/geo/hangzhou",
         "amapuri://navi?sourceApplication=travel-agent",
         "amapuri://drive/taketaxi?sourceApplication=travel-agent",
         "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent",
-        "仅用于跳转/唤起高德，不自动下单或支付",
     ):
-        assert expected in output
+        assert expected_url in output
     assert (
         'href="amapuri://navi?sourceApplication=travel-agent&amp;lat=30.28&amp;lon=120.15"'
         in output
@@ -1420,3 +1495,366 @@ def test_html_blocks_unsafe_transit_and_map_links() -> None:
     assert "javascript:alert(23)" in output
     assert "已确认" not in output
     assert "已预订" not in output
+
+
+def test_booking_and_html_mark_free_items_and_enrich_hotel_transport_ticket_fields() -> None:
+    itinerary = make_cost_mixed_itinerary()
+    evidence = make_evidence()
+
+    checklist = render_booking_checklist_markdown(itinerary, evidence)
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+
+    free_section = checklist.split(
+        "## 第 1 天 · 2026-12-20 · 免费博物馆", 1
+    )[1].split("## ", 1)[0]
+    assert "免费博物馆" in checklist
+    assert "费用: 免费" in free_section
+    assert "预订说明: 免费项目（无需购票；如需场馆预约请以官方要求为准）" in free_section
+    assert "not_booked" not in free_section
+    assert "未预订" not in free_section
+
+    unknown_section = checklist.split(
+        "## 第 1 天 · 2026-12-20 · 待确认展馆", 1
+    )[1].split("## ", 1)[0]
+    assert "费用: 费用待确认" in unknown_section
+    assert "未预订 (`not_booked`)" in unknown_section
+
+    assert "免费博物馆" in visible
+    assert "待确认展馆" in visible
+    assert "免费项目（无需购票；如需场馆预约请以官方要求为准）" in visible
+    assert visible.count("免费项目（无需购票；如需场馆预约请以官方要求为准）") >= 2
+    assert "费用：免费" in visible
+    assert "费用：费用待确认" in visible
+    for raw_code in (
+        "live_verified",
+        "not_booked",
+        "requires_external_booking",
+        "estimated",
+        "cached_fresh",
+    ):
+        assert raw_code not in visible
+
+    expected_stay = "入住日期 2026-12-20 · 离店日期 2026-12-21 · 共 1 晚"
+    assert f"住宿信息: {expected_stay}" in checklist
+    assert f"住宿信息: {expected_stay}" in markdown
+    assert "预订提示: 查询价，房型/是否含税/取消政策待确认" in checklist
+    assert "查询价，房型/是否含税/取消政策待确认" in markdown
+    assert expected_stay in visible
+    assert "查询价，房型/是否含税/取消政策待确认" in visible
+
+    # Unknown transport cost still shows confirmation wording and a carrier hint.
+    day_one = itinerary.days[0]
+    unknown_transport = day_one.items[0].model_copy(
+        update={"cost": 0.0, "cost_known": False}
+    )
+    ticket_item = ItineraryItem(
+        item_id="ticket-1",
+        kind=ItineraryItemType.TICKET,
+        title="博物馆门票",
+        start_at=datetime(2026, 12, 20, 18, 0, tzinfo=CST),
+        end_at=datetime(2026, 12, 20, 19, 0, tzinfo=CST),
+        city="杭州",
+        information_status=InformationStatus.ESTIMATED,
+        booking_status=BookingStatus.REQUIRES_EXTERNAL_BOOKING,
+        cost=0.0,
+        cost_known=False,
+    )
+    updated_day = day_one.model_copy(
+        update={"items": [unknown_transport, *day_one.items[1:], ticket_item]}
+    )
+    updated = itinerary.model_copy(
+        update={"days": [updated_day, itinerary.days[1]]}
+    )
+
+    updated_markdown = render_itinerary_markdown(updated, evidence)
+    updated_checklist = render_booking_checklist_markdown(updated, evidence)
+    updated_html = visible_html_text(render_itinerary_html(updated, evidence))
+
+    for output in (updated_markdown, updated_checklist, updated_html):
+        assert "费用待确认" in output
+        assert "票价/余票/座席以 12306 或承运方为准" in output
+        assert "门票价格/预约规则待确认" in output
+        assert "已确认" not in output
+        assert "已预订" not in output
+
+    # Missing date_range still reports unprovided stay dates without inventing them.
+    without_dates = itinerary.model_copy(update={"date_range": None})
+    no_dates_checklist = render_booking_checklist_markdown(without_dates, evidence)
+    no_dates_html = visible_html_text(render_itinerary_html(without_dates, evidence))
+    assert "住宿信息: 入住日期/离店日期/晚数未提供" in no_dates_checklist
+    assert "入住日期/离店日期/晚数未提供" in no_dates_html
+
+
+def test_markdown_lists_only_associated_evidence_and_keeps_full_evidence_json() -> None:
+    itinerary = make_itinerary()
+    extra_evidence = [
+        Evidence(
+            evidence_id=f"ev-train-extra-{index}",
+            provider="12306",
+            capability=Capability.TRAIN,
+            query=f"上海 到 杭州 extra-{index}",
+            fetched_at=datetime(2026, 12, 15, 9, 0, tzinfo=UTC),
+            ttl=900,
+            status=EvidenceStatus.LIVE,
+            title=f"extra-{index}",
+            source_url=f"https://example.com/extra/{index}",
+            action_url=f"https://example.com/extra-book/{index}",
+            link_type=LinkType.BOOKING,
+            data={"train_no": f"G{index}"},
+        )
+        for index in range(750)
+    ]
+    evidence = [*make_evidence(), *extra_evidence]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    files = render_package(itinerary, evidence)
+
+    assert "ev-train-1" in markdown
+    assert "ev-poi-1" in markdown
+    assert "ev-train-extra-0" not in markdown
+    assert "ev-train-extra-749" not in markdown
+    assert "完整检索证据共 752 条，已保存在 `evidence.json`。" in markdown
+    assert len(markdown) < 20_000
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+
+    evidence_payload: Any = json.loads(files["evidence.json"])
+    assert len(evidence_payload) == 752
+    assert evidence_payload[-1]["evidence_id"] == "ev-train-extra-749"
+    manifest: Any = json.loads(files["manifest.json"])
+    assert manifest["evidence_count"] == 752
+    assert len(manifest["evidence_ids"]) == 752
+
+    minimal = Itinerary(
+        trip_id="trip-no-linked-evidence",
+        revision=1,
+        budget=Budget(),
+        days=[
+            ItineraryDay(
+                day=1,
+                date=date(2026, 12, 20),
+                items=[
+                    ItineraryItem(
+                        item_id="free-min",
+                        kind=ItineraryItemType.FREE_TIME,
+                        title="自由活动",
+                        start_at=datetime(2026, 12, 20, 9, 0, tzinfo=CST),
+                        information_status=InformationStatus.USER_PROVIDED,
+                    )
+                ],
+            )
+        ],
+    )
+    minimal_markdown = render_itinerary_markdown(minimal, extra_evidence)
+    assert "当前行程暂无关联证据" in minimal_markdown
+    assert "完整检索证据共 750 条，已保存在 `evidence.json`。" in minimal_markdown
+    assert "ev-train-extra-0" not in minimal_markdown
+    assert "ev-train-extra-749" not in minimal_markdown
+
+
+def test_markdown_evidence_section_includes_transit_leg_evidence_only() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0].model_copy(
+        update={
+            "transit_legs": [
+                TravelLeg(
+                    from_item_id="transport-1",
+                    to_item_id="poi-1",
+                    from_name="杭州东",
+                    to_name="西湖",
+                    mode="bus",
+                    distance_meters=5200,
+                    duration_minutes=15,
+                    evidence_ids=["ev-leg-linked"],
+                    status="live",
+                )
+            ]
+        }
+    )
+    linked = Evidence(
+        evidence_id="ev-leg-linked",
+        provider="amap",
+        capability=Capability.TRAIN,
+        query="transit leg",
+        fetched_at=datetime(2026, 12, 15, 9, 0, tzinfo=UTC),
+        ttl=600,
+        status=EvidenceStatus.LIVE,
+        title="行程衔接证据",
+    )
+    unrelated = linked.model_copy(update={"evidence_id": "ev-unrelated-999"})
+    itinerary = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
+
+    markdown = render_itinerary_markdown(itinerary, [*make_evidence(), linked, unrelated])
+
+    assert "ev-leg-linked" in markdown
+    assert "ev-unrelated-999" not in markdown
+
+
+def test_markdown_and_html_limit_nearby_and_readable_json_queries() -> None:
+    itinerary = make_itinerary()
+    extra_nearby = [
+        Evidence(
+            evidence_id=f"ev-nearby-extra-{index}",
+            provider="amap",
+            capability=Capability.NEARBY,
+            query="博物馆 @120.15,30.28",
+            fetched_at=datetime(2026, 12, 15, 9, 14, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title=f"周边点{index}",
+            data={"name": f"周边点{index}", "keyword": "博物馆"},
+        )
+        for index in range(8)
+    ]
+    json_query = json.dumps(
+        {
+            "origin": {"name": "西湖", "location": "120.15,30.28"},
+            "destination": {"name": "灵隐寺", "location": "120.13,30.24"},
+            "mode": "bus",
+        },
+        ensure_ascii=False,
+    )
+    route_json = Evidence(
+        evidence_id="ev-route-json",
+        provider="amap",
+        capability=Capability.ROUTE,
+        query=json_query,
+        fetched_at=datetime(2026, 12, 15, 9, 10, tzinfo=UTC),
+        ttl=600,
+        status=EvidenceStatus.LIVE,
+        title="路线查询",
+        data={"distance": 5200, "duration": 900},
+    )
+    invalid_json = Evidence(
+        evidence_id="ev-route-invalid-json",
+        provider="amap",
+        capability=Capability.DISTANCE,
+        query="{not-json",
+        fetched_at=datetime(2026, 12, 15, 9, 11, tzinfo=UTC),
+        ttl=600,
+        status=EvidenceStatus.LIVE,
+        title="距离查询",
+        data={"distance": 1200},
+    )
+    evidence = [*make_amap_evidence(), route_json, invalid_json, *extra_nearby]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+
+    assert "西湖（120.15,30.28） → 灵隐寺（120.13,30.24）" in markdown
+    assert '"origin"' not in markdown
+    assert "{not-json" not in markdown
+    assert "ev-nearby-1" in markdown
+    assert "ev-nearby-extra-3" in markdown
+    assert "ev-nearby-extra-4" not in markdown
+    assert "其余 4 条见 evidence.json" in markdown
+    assert "不覆盖本次行程日期" not in markdown or "天气" in markdown
+
+    assert "周边点0" in visible
+    assert "周边点3" in visible
+    assert "周边点4" not in visible
+    assert "周边点7" not in visible
+    assert "其余 4 条周边地点已省略" in visible
+    assert '"origin"' not in visible
+    assert "{not-json" not in visible
+    assert "ev-nearby-extra-4" not in visible
+    assert "ev-route-json" not in visible
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+
+
+def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None:
+    itinerary = _make_transit_itinerary()
+    evidence = [*make_evidence(), *make_amap_evidence()]
+    cost_itinerary = make_cost_mixed_itinerary()
+    combined = itinerary.model_copy(
+        update={
+            "days": [
+                itinerary.days[0].model_copy(
+                    update={
+                        "items": [
+                            *itinerary.days[0].items,
+                            cost_itinerary.days[0].items[-2],
+                            cost_itinerary.days[0].items[-1],
+                        ]
+                    }
+                ),
+                itinerary.days[1],
+            ],
+            "budget": cost_itinerary.budget,
+        }
+    )
+
+    output = render_itinerary_html(combined, evidence)
+    visible = visible_html_text(output)
+
+    assert "行程 ID" in visible
+    assert "交通" in visible
+    assert "景点" in visible
+    assert "住宿" in visible
+    assert "实时核验" in visible
+    assert "未预订" in visible
+    assert "免费" in visible
+    assert "费用待确认" in visible
+    assert "免费项目（无需购票；如需场馆预约请以官方要求为准）" in visible
+    assert "每日交通衔接" in visible
+    assert "杭州东 → 西湖" in visible
+    assert "方式：公交" in visible
+    assert "距离：5200 米" in visible
+    assert "耗时：15 分钟" in visible
+    assert "返程前时间偏紧" in visible
+    assert "高德导航" in visible
+    assert "高德专属地图" in visible
+    assert "高德打车" in visible
+    assert "查看来源" in visible
+    assert "查看预订" in visible
+    assert "高德出行增强" in visible
+    assert "路线/距离" in visible
+    assert "地理与地点" in visible
+    assert "天气" in visible
+    assert "高德唤端链接" in visible
+    assert "仅用于跳转/唤起高德，不自动下单或支付" in visible
+    assert "已确认" not in output
+    assert "已预订" not in output
+    for internal in (
+        "证据与来源",
+        "项目 ID",
+        "供应商/外部 ID",
+        "链接类型",
+        "证据 ID",
+        "TTL",
+        "raw_hash",
+        "evidence_id",
+        "ev-train-1",
+        "ev-poi-1",
+        "ev-route-1",
+        "ev-nearby-1",
+        "live_verified",
+        "not_booked",
+        "requires_external_booking",
+        "cached_fresh",
+        "estimated",
+        "transport",
+        "attraction",
+        "hotel",
+        "free_time",
+        "transportation",
+        "accommodation",
+        "nav_link",
+        "taxi_link",
+        "personal_map",
+        "route",
+        "distance",
+        "geocode",
+        "poi_detail",
+        "nearby",
+        "weather",
+    ):
+        assert internal not in visible
+    assert "https://example.com/book/g7301" in output
+    assert "amapuri://navi?sourceApplication=travel-agent" in output
+    assert "amapuri://drive/taketaxi?sourceApplication=travel-agent" in output
+    assert "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent" in output

@@ -199,7 +199,11 @@ def test_planner_does_not_warn_when_costs_known_and_weather_covers_trip() -> Non
     evidence = [
         _evidence("ev-train", Capability.TRAIN, {"price": 50}),
         _evidence("ev-hotel", Capability.HOTEL, {"price": 300}),
-        _evidence("ev-free", Capability.POI, {"name": "免费博物馆"}),
+        _evidence(
+            "ev-free",
+            Capability.POI,
+            {"name": "免费博物馆", "opening_hours": "09:00-17:00"},
+        ),
         _evidence("ev-weather", Capability.WEATHER, {"date": "2026-12-20"}),
     ]
     candidates = [
@@ -241,5 +245,223 @@ def test_planner_does_not_warn_when_costs_known_and_weather_covers_trip() -> Non
     assert itinerary.budget.unconfirmed_count == 0
     assert itinerary.budget.unconfirmed_labels == []
     assert itinerary.budget.total == 700.0
-    assert itinerary.risks == []
-    assert itinerary.pending_confirmations == []
+    hotel_reminder = (
+        "酒店房型、是否含税、取消政策与最终价格待确认，"
+        "请通过预订链接核实：西湖酒店"
+    )
+    assert itinerary.risks == [hotel_reminder]
+    assert itinerary.pending_confirmations == [hotel_reminder]
+    assert not any("费用待确认" in risk for risk in itinerary.risks)
+    assert not any("开放时间" in risk for risk in itinerary.risks)
+    assert not any("城际交通" in risk for risk in itinerary.risks)
+
+
+def test_planner_adds_aggregated_attraction_hotel_and_transport_reminders() -> None:
+    evidence = [
+        _evidence("ev-train-unknown", Capability.TRAIN, {}),
+        _evidence("ev-hotel-ok", Capability.HOTEL, {"price": 300}),
+        _evidence(
+            "ev-free-museum",
+            Capability.POI,
+            {"name": "免费博物馆", "opening_hours": "09:00-17:00"},
+        ),
+        _evidence(
+            "ev-missing-museum",
+            Capability.POI,
+            {"name": "待确认博物馆"},
+        ),
+        _evidence(
+            "ev-hours-known",
+            Capability.POI,
+            {"name": "有开放时间景点", "营业时间": "08:30-17:00"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-train-unknown",
+            external_id="g1",
+            category=CandidateType.INTERCITY_TRANSPORT,
+            name="G1 上海→杭州",
+            price=None,
+            provider="12306",
+        ),
+        _candidate(
+            "ev-hotel-ok",
+            external_id="h1",
+            category=CandidateType.HOTEL,
+            name="西湖酒店",
+            price=300.0,
+            provider="fliggy",
+        ),
+        _candidate(
+            "ev-free-museum",
+            external_id="free-museum",
+            category=CandidateType.ATTRACTION,
+            name="免费博物馆",
+            price=0.0,
+            provider="amap",
+        ),
+        _candidate(
+            "ev-missing-museum",
+            external_id="missing-museum",
+            category=CandidateType.ATTRACTION,
+            name="待确认博物馆",
+            price=30.0,
+            provider="amap",
+        ),
+        _candidate(
+            "ev-hours-known",
+            external_id="hours-known",
+            category=CandidateType.ATTRACTION,
+            name="有开放时间景点",
+            price=40.0,
+            provider="amap",
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(
+        _request(),
+        _task(),
+        evidence,
+        candidates,
+    )
+    itinerary = result.itinerary
+
+    assert itinerary is not None
+    risks = itinerary.risks
+    pending = itinerary.pending_confirmations
+    assert len(risks) == len(set(risks))
+    assert len(pending) == len(set(pending))
+    assert len(risks) <= 6
+
+    cost_reminders = [risk for risk in risks if "费用待确认，当前预算仅统计" in risk]
+    assert len(cost_reminders) == 1
+    assert "免费博物馆" not in cost_reminders[0]
+
+    attraction_reminders = [
+        risk for risk in risks if "开放时间/预约要求待确认" in risk
+    ]
+    assert len(attraction_reminders) == 1
+    assert attraction_reminders[0].startswith(
+        "以下景点开放时间/预约要求待确认，请出行前核实："
+    )
+    assert "待确认博物馆" in attraction_reminders[0]
+    assert "免费博物馆" not in attraction_reminders[0]
+    assert "有开放时间景点" not in attraction_reminders[0]
+    assert "博物馆/纪念馆等场馆可能需要预约" in attraction_reminders[0]
+
+    hotel_reminders = [
+        risk
+        for risk in risks
+        if "酒店房型、是否含税、取消政策与最终价格待确认" in risk
+    ]
+    assert len(hotel_reminders) == 1
+    assert "西湖酒店" in hotel_reminders[0]
+
+    transport_reminders = [
+        risk for risk in risks if "城际交通票价、余票及座席信息待确认" in risk
+    ]
+    assert len(transport_reminders) == 1
+    assert "G1 上海→杭州" in transport_reminders[0]
+    assert "12306 或承运方为准" in transport_reminders[0]
+
+    for reminder in [
+        *attraction_reminders,
+        *hotel_reminders,
+        *transport_reminders,
+        *cost_reminders,
+    ]:
+        assert reminder in pending
+        assert reminder in risks
+    for text_value in [*risks, *pending]:
+        assert "已确认" not in text_value
+        assert "已预订" not in text_value
+
+
+def test_planner_attraction_reminder_lists_at_most_five_names() -> None:
+    request = _request()
+    task = _task()
+    long_range = DateRange(
+        start_date=date(2026, 12, 20),
+        end_date=date(2026, 12, 25),
+    )
+    request = request.model_copy(
+        update={
+            "constraints": request.constraints.model_copy(
+                update={"date_range": long_range, "trip_days": 6}
+            )
+        }
+    )
+    task = task.model_copy(update={"date_range": long_range})
+    evidence: list[Evidence] = []
+    candidates: list[Candidate] = []
+    for index, name in enumerate(
+        ["景点A", "景点B", "景点C", "景点D", "景点E", "景点F"],
+        start=1,
+    ):
+        evidence_id = f"ev-attraction-{index}"
+        evidence.append(_evidence(evidence_id, Capability.POI, {"name": name}))
+        candidates.append(
+            _candidate(
+                evidence_id,
+                external_id=f"attraction-{index}",
+                category=CandidateType.ATTRACTION,
+                name=name,
+                price=float(index * 10),
+                provider="amap",
+            )
+        )
+    # Keep the hotel absent so the attraction reminder is easy to isolate.
+    result = PlannerAgent().generate_itinerary(request, task, evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    attraction_reminders = [
+        risk for risk in itinerary.risks if "开放时间/预约要求待确认" in risk
+    ]
+    assert len(attraction_reminders) == 1
+    reminder = attraction_reminders[0]
+    for name in ["景点A", "景点B", "景点C", "景点D", "景点E"]:
+        assert name in reminder
+    assert "景点F" not in reminder
+    assert "等 6 个" in reminder
+
+
+def test_planner_reminders_handle_missing_data_without_crashing() -> None:
+    empty_result = PlannerAgent().generate_itinerary(
+        _request(),
+        _task(),
+        [],
+        [],
+    )
+    empty_itinerary = empty_result.itinerary
+    assert empty_itinerary is not None
+    assert empty_itinerary.risks == []
+    assert not any("酒店房型" in item for item in empty_itinerary.pending_confirmations)
+    assert not any(
+        "开放时间/预约要求待确认" in item
+        for item in empty_itinerary.pending_confirmations
+    )
+
+    evidence = [_evidence("ev-empty", Capability.POI, {})]
+    candidates = [
+        _candidate(
+            "ev-empty",
+            external_id="empty-attraction",
+            category=CandidateType.ATTRACTION,
+            name="空白景点",
+            price=None,
+            provider="amap",
+        )
+    ]
+    result = PlannerAgent().generate_itinerary(
+        _request(),
+        _task(),
+        evidence,
+        candidates,
+    )
+    itinerary = result.itinerary
+    assert itinerary is not None
+    assert any(
+        "空白景点" in risk and "开放时间/预约要求待确认" in risk
+        for risk in itinerary.risks
+    )

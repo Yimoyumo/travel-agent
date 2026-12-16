@@ -16,11 +16,13 @@ from travel_agent.domain import (
     Capability,
     Constraints,
     DateRange,
+    EvidenceStatus,
     IntercityTransportPreference,
     LocalTransportPreference,
     Pace,
     TravelRequest,
 )
+from travel_agent.domain.models import utc_now
 from travel_agent.graph.builder import TravelGraphBuilder
 from travel_agent.services.audit import AuditLogger
 from travel_agent.services.idempotency import SqliteIdempotencyStore
@@ -33,6 +35,7 @@ from travel_agent.tools import (
     make_fake_tool,
 )
 from travel_agent.tools.base import ToolContext
+from travel_agent.tools.normalizers import normalize_mcp_result
 
 SAVE_ITINERARY_SCHEMA: dict[str, Any] = {
     "trip_id": {"type": "string"},
@@ -184,6 +187,157 @@ def make_fake_tools(
         default_response=[],
         max_retries=0,
     )
+    geocode = make_fake_tool(
+        name="geocode-address",
+        capability=Capability.GEOCODE,
+        properties={
+            "address": {"type": "string"},
+            "city": {"type": "string"},
+        },
+        required=["address"],
+        default_response=[
+            {
+                "name": "杭州",
+                "address": "浙江省杭州市",
+                "location": "120.15,30.28",
+                "city": "杭州",
+            }
+        ],
+        max_retries=0,
+    )
+    reverse_geocode = make_fake_tool(
+        name="reverse-geocode",
+        capability=Capability.REVERSE_GEOCODE,
+        properties={"location": {"type": "string"}},
+        required=["location"],
+        default_response=[
+            {
+                "name": "杭州",
+                "formatted_address": "浙江省杭州市西湖区",
+                "location": "120.15,30.28",
+                "city": "杭州",
+            }
+        ],
+        max_retries=0,
+    )
+    poi_detail = make_fake_tool(
+        name="get-poi-detail",
+        capability=Capability.POI_DETAIL,
+        properties={"poi_id": {"type": "string"}},
+        required=["poi_id"],
+        default_response=normalize_mcp_result(
+            {"results": []},
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query="poi_detail",
+            fetched_at=utc_now(),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json"),
+        max_retries=0,
+    )
+    nearby = make_fake_tool(
+        name="search-nearby",
+        capability=Capability.NEARBY,
+        properties={
+            "keyword": {"type": "string"},
+            "location": {"type": "string"},
+            "radius": {"type": "integer"},
+            "strategy": {"type": "integer"},
+        },
+        required=["keyword", "location"],
+        default_response=normalize_mcp_result(
+            {"results": []},
+            provider="amap",
+            capability=Capability.NEARBY,
+            query="nearby",
+            fetched_at=utc_now(),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json"),
+        max_retries=0,
+    )
+    distance = make_fake_tool(
+        name="measure-distance",
+        capability=Capability.DISTANCE,
+        properties={
+            "origin": {"type": "object"},
+            "destination": {"type": "object"},
+            "mode": {"type": "string", "enum": ["straight", "driving", "walking"]},
+        },
+        required=["origin", "destination"],
+        default_response=[
+            {
+                "distance": 1200,
+                "duration": 300,
+                "mode": "straight",
+                "origin": "西湖",
+                "destination": "灵隐寺",
+            }
+        ],
+        max_retries=0,
+    )
+    nav_link = make_fake_tool(
+        name="create-nav-link",
+        capability=Capability.NAV_LINK,
+        properties={
+            "lon": {"type": "number"},
+            "lat": {"type": "number"},
+        },
+        required=["lon", "lat"],
+        default_response=[
+            {
+                "title": "高德导航",
+                "action_url": (
+                    "amapuri://navi?sourceApplication=travel-agent"
+                    "&lat=30.28&lon=120.15"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
+    taxi_link = make_fake_tool(
+        name="create-taxi-link",
+        capability=Capability.TAXI_LINK,
+        properties={
+            "slon": {"type": "number"},
+            "slat": {"type": "number"},
+            "sname": {"type": "string"},
+            "dlon": {"type": "number"},
+            "dlat": {"type": "number"},
+            "dname": {"type": "string"},
+        },
+        required=["dlon", "dlat", "dname"],
+        default_response=[
+            {
+                "title": "高德打车",
+                "action_url": (
+                    "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                    "&slon=120.15&slat=30.28&dlon=120.13&dlat=30.24"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
+    personal_map = make_fake_tool(
+        name="create-personal-map",
+        capability=Capability.PERSONAL_MAP,
+        properties={
+            "org_name": {"type": "string"},
+            "line_list": {"type": "array"},
+        },
+        required=["org_name", "line_list"],
+        default_response=[
+            {
+                "title": "个人地图",
+                "action_url": (
+                    "amapuri://workinamap/createwithtoken"
+                    "?sourceApplication=travel-agent&orgName=Hangzhou"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
     write = make_fake_tool(
         name="save-itinerary",
         side_effect=SideEffectLevel.WRITE,
@@ -202,6 +356,14 @@ def make_fake_tools(
         "search-route": route,
         "search-tickets": ticket,
         "search-web": web,
+        "geocode-address": geocode,
+        "reverse-geocode": reverse_geocode,
+        "get-poi-detail": poi_detail,
+        "search-nearby": nearby,
+        "measure-distance": distance,
+        "create-nav-link": nav_link,
+        "create-taxi-link": taxi_link,
+        "create-personal-map": personal_map,
         "save-itinerary": write,
     }
 

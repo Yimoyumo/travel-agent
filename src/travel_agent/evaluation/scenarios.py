@@ -5,8 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from travel_agent.domain.enums import Capability, ErrorLayer
-from travel_agent.domain.models import TravelRequest
+from travel_agent.domain.enums import Capability, ErrorLayer, EvidenceStatus
+from travel_agent.domain.models import TravelRequest, utc_now
 from travel_agent.evaluation.dataset import EvalTask
 from travel_agent.evaluation.runner_models import ScenarioData, TaskToolkit
 from travel_agent.tools import (
@@ -19,6 +19,7 @@ from travel_agent.tools import (
     make_fake_tool,
     register_write_tool,
 )
+from travel_agent.tools.normalizers import normalize_mcp_result
 
 
 def _fail_302(params: dict[str, Any], context: ToolContext) -> Any:
@@ -354,6 +355,157 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
         default_response=[],
         max_retries=0,
     )
+    geocode = make_fake_tool(
+        name="geocode-address",
+        capability=Capability.GEOCODE,
+        properties={
+            "address": {"type": "string"},
+            "city": {"type": "string"},
+        },
+        required=["address"],
+        default_response=[
+            {
+                "name": dest,
+                "address": f"{dest}市",
+                "location": "120.15,30.28",
+                "city": dest,
+            }
+        ],
+        max_retries=0,
+    )
+    reverse_geocode = make_fake_tool(
+        name="reverse-geocode",
+        capability=Capability.REVERSE_GEOCODE,
+        properties={"location": {"type": "string"}},
+        required=["location"],
+        default_response=[
+            {
+                "name": dest,
+                "formatted_address": f"{dest}市",
+                "location": "120.15,30.28",
+                "city": dest,
+            }
+        ],
+        max_retries=0,
+    )
+    poi_detail = make_fake_tool(
+        name="get-poi-detail",
+        capability=Capability.POI_DETAIL,
+        properties={"poi_id": {"type": "string"}},
+        required=["poi_id"],
+        default_response=normalize_mcp_result(
+            {"results": []},
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query=dest,
+            fetched_at=utc_now(),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json"),
+        max_retries=0,
+    )
+    nearby = make_fake_tool(
+        name="search-nearby",
+        capability=Capability.NEARBY,
+        properties={
+            "keyword": {"type": "string"},
+            "location": {"type": "string"},
+            "radius": {"type": "integer"},
+            "strategy": {"type": "integer"},
+        },
+        required=["keyword", "location"],
+        default_response=normalize_mcp_result(
+            {"results": []},
+            provider="amap",
+            capability=Capability.NEARBY,
+            query=dest,
+            fetched_at=utc_now(),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+        ).model_dump(mode="json"),
+        max_retries=0,
+    )
+    distance = make_fake_tool(
+        name="measure-distance",
+        capability=Capability.DISTANCE,
+        properties={
+            "origin": {"type": "object"},
+            "destination": {"type": "object"},
+            "mode": {"type": "string", "enum": ["straight", "driving", "walking"]},
+        },
+        required=["origin", "destination"],
+        default_response=[
+            {
+                "distance": 1200,
+                "duration": 300,
+                "mode": "straight",
+                "origin": f"{dest}景点",
+                "destination": f"{dest}街区",
+            }
+        ],
+        max_retries=0,
+    )
+    nav_link = make_fake_tool(
+        name="create-nav-link",
+        capability=Capability.NAV_LINK,
+        properties={
+            "lon": {"type": "number"},
+            "lat": {"type": "number"},
+        },
+        required=["lon", "lat"],
+        default_response=[
+            {
+                "title": f"{dest}导航",
+                "action_url": (
+                    "amapuri://navi?sourceApplication=travel-agent"
+                    "&lat=30.28&lon=120.15"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
+    taxi_link = make_fake_tool(
+        name="create-taxi-link",
+        capability=Capability.TAXI_LINK,
+        properties={
+            "slon": {"type": "number"},
+            "slat": {"type": "number"},
+            "sname": {"type": "string"},
+            "dlon": {"type": "number"},
+            "dlat": {"type": "number"},
+            "dname": {"type": "string"},
+        },
+        required=["dlon", "dlat", "dname"],
+        default_response=[
+            {
+                "title": f"{dest}打车",
+                "action_url": (
+                    "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                    "&slon=120.15&slat=30.28&dlon=120.13&dlat=30.24"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
+    personal_map = make_fake_tool(
+        name="create-personal-map",
+        capability=Capability.PERSONAL_MAP,
+        properties={
+            "org_name": {"type": "string"},
+            "line_list": {"type": "array"},
+        },
+        required=["org_name", "line_list"],
+        default_response=[
+            {
+                "title": f"{dest}个人地图",
+                "action_url": (
+                    "amapuri://workinamap/createwithtoken"
+                    "?sourceApplication=travel-agent&orgName=travel"
+                ),
+            }
+        ],
+        max_retries=0,
+    )
     tools: dict[str, FakeTool] = {
         "search-trains": train,
         "search-pois": poi,
@@ -362,6 +514,14 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
         "search-route": route,
         "search-tickets": ticket,
         "search-web": web,
+        "geocode-address": geocode,
+        "reverse-geocode": reverse_geocode,
+        "get-poi-detail": poi_detail,
+        "search-nearby": nearby,
+        "measure-distance": distance,
+        "create-nav-link": nav_link,
+        "create-taxi-link": taxi_link,
+        "create-personal-map": personal_map,
     }
     registry = ToolRegistry()
     for tool in tools.values():

@@ -5,16 +5,20 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from typing import Any
 
+import pytest
 from graph_support import make_complete_request
 
 from travel_agent.agents import PlannerAgent, ResearchAgent
+from travel_agent.agents.research import _PlannedCall
 from travel_agent.domain import (
     ApprovalState,
     ApprovalStatus,
+    CandidateType,
     Capability,
     DateRange,
     EvidenceStatus,
     InformationStatus,
+    LinkType,
     ResearchStatus,
     ResearchTask,
 )
@@ -75,17 +79,36 @@ def _stage2_task(
     required_capabilities: list[Capability],
     *,
     tool_budget: int = 16,
+    destinations: list[str] | None = None,
+    interests: list[str] | None = None,
 ) -> ResearchTask:
     return ResearchTask(
-        destinations=["杭州"],
+        destinations=destinations or ["杭州"],
         date_range=DateRange(
             start_date=date(2026, 12, 20),
             end_date=date(2026, 12, 24),
         ),
         origin="上海",
         travelers=2,
+        interests=list(interests or []),
         required_capabilities=required_capabilities,
         tool_budget=tool_budget,
+    )
+
+
+def _empty_tool(
+    name: str,
+    capability: Capability,
+    properties: dict[str, Any],
+    required: list[str],
+) -> FakeTool:
+    return make_fake_tool(
+        name=name,
+        capability=capability,
+        properties=properties,
+        required=required,
+        default_response=[],
+        max_retries=0,
     )
 
 
@@ -396,7 +419,7 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
     planner = PlannerAgent()
     complete = planner.plan_research(make_complete_request())
     assert complete.research_task is not None
-    assert set(complete.research_task.required_capabilities) == {
+    complete_capabilities = {
         Capability.TRAIN,
         Capability.POI,
         Capability.WEATHER,
@@ -404,7 +427,32 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.WEB,
         Capability.ROUTE,
         Capability.TICKET,
+        Capability.GEOCODE,
+        Capability.POI_DETAIL,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+        Capability.NEARBY,
     }
+    assert set(complete.research_task.required_capabilities) == complete_capabilities
+    assert len(complete.research_task.required_capabilities) == len(complete_capabilities)
+    assert complete.research_task.tool_budget == max(
+        30,
+        len(complete.research_task.destinations) * 12 + 10,
+    )
+    freshness = {
+        item.capability: item.max_age_seconds
+        for item in complete.research_task.freshness_requirements
+    }
+    assert freshness[Capability.GEOCODE] == 86400
+    assert freshness[Capability.POI_DETAIL] == 3600
+    assert freshness[Capability.NEARBY] == 3600
+    assert freshness[Capability.DISTANCE] == 600
+    assert freshness[Capability.NAV_LINK] == 600
+    assert freshness[Capability.TAXI_LINK] == 600
+    assert freshness[Capability.PERSONAL_MAP] == 600
+    assert Capability.REVERSE_GEOCODE not in freshness
 
     base_request = make_complete_request()
     same_city_day_trip = base_request.model_copy(
@@ -427,9 +475,44 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
     assert set(day_result.research_task.required_capabilities) == {
         Capability.POI,
         Capability.WEATHER,
+        Capability.GEOCODE,
         Capability.ROUTE,
         Capability.TICKET,
+        Capability.POI_DETAIL,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
     }
+
+
+def test_planner_plan_research_scales_budget_and_keeps_capabilities_unique() -> None:
+    planner = PlannerAgent()
+    request = make_complete_request()
+    two_city_request = request.model_copy(
+        update={
+            "constraints": request.constraints.model_copy(
+                update={
+                    "destinations": ["杭州", "苏州"],
+                    "interests": [],
+                }
+            )
+        }
+    )
+
+    result = planner.plan_research(two_city_request)
+
+    assert result.research_task is not None
+    task = result.research_task
+    assert task.tool_budget == 34
+    assert len(task.required_capabilities) == len(set(task.required_capabilities))
+    assert Capability.WEB not in task.required_capabilities
+    assert Capability.NEARBY not in task.required_capabilities
+    assert Capability.HOTEL in task.required_capabilities
+    assert Capability.GEOCODE in task.required_capabilities
+    assert {item.capability for item in task.freshness_requirements} == set(
+        task.required_capabilities
+    )
 
 
 def test_planner_prepare_repair_targets_feedback_capabilities() -> None:
@@ -467,3 +550,496 @@ def test_planner_prepare_repair_targets_feedback_capabilities() -> None:
         assert result.research_task is not None
         assert result.research_task.required_capabilities == expected
         assert result.next_node == "research"
+
+
+async def test_research_geocode_calls_first_phase_per_destination() -> None:
+    calls: list[dict[str, Any]] = []
+
+    def geocode_response(params: dict[str, Any], context: ToolContext) -> Any:
+        del context
+        calls.append(dict(params))
+        return [
+            {
+                "name": params["address"],
+                "address": f"浙江省{params['address']}市",
+                "location": "120.15,30.28",
+            }
+        ]
+
+    tool = make_fake_tool(
+        name="geocode-address",
+        capability=Capability.GEOCODE,
+        properties={"address": {"type": "string"}, "city": {"type": "string"}},
+        required=["address"],
+        default_response=geocode_response,
+        max_retries=0,
+    )
+    agent = ResearchAgent(_gateway(tool))
+    task = _stage2_task(
+        [Capability.GEOCODE],
+        destinations=["杭州", "苏州"],
+    )
+
+    result = await agent.run(task)
+
+    assert result.status is ResearchStatus.SUCCESS
+    assert result.failed_capabilities == []
+    assert calls == [
+        {"address": "杭州", "city": "杭州"},
+        {"address": "苏州", "city": "苏州"},
+    ]
+    assert len(result.evidence) == 2
+    assert all(item.capability is Capability.GEOCODE for item in result.evidence)
+    assert all(item.ttl == 86400 for item in result.evidence)
+    assert result.candidates == []
+
+
+async def test_research_second_phase_plans_new_amap_capabilities() -> None:
+    fetched_at = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
+    envelope = _poi_envelope(
+        {
+            "pois": [
+                {
+                    "id": "B0POI001",
+                    "name": "西湖",
+                    "location": "120.15,30.28",
+                    "city": "杭州",
+                },
+                {
+                    "id": "B0POI002",
+                    "name": "灵隐寺",
+                    "location": "120.13,30.24",
+                    "city": "杭州",
+                },
+            ]
+        },
+        fetched_at=fetched_at,
+    )
+    poi_tool = _poi_tool(envelope)
+    poi_detail_tool = _empty_tool(
+        "get-poi-detail",
+        Capability.POI_DETAIL,
+        {"poi_id": {"type": "string"}},
+        ["poi_id"],
+    )
+    nearby_tool = _empty_tool(
+        "search-nearby",
+        Capability.NEARBY,
+        {
+            "keyword": {"type": "string"},
+            "location": {"type": "string"},
+            "radius": {"type": "integer"},
+            "strategy": {"type": "integer"},
+        },
+        ["keyword", "location"],
+    )
+    distance_tool = _empty_tool(
+        "measure-distance",
+        Capability.DISTANCE,
+        {
+            "origin": {"type": "object"},
+            "destination": {"type": "object"},
+            "mode": {"type": "string"},
+        },
+        ["origin", "destination"],
+    )
+    nav_tool = _empty_tool(
+        "create-nav-link",
+        Capability.NAV_LINK,
+        {"lon": {"type": "number"}, "lat": {"type": "number"}},
+        ["lon", "lat"],
+    )
+    taxi_tool = _empty_tool(
+        "create-taxi-link",
+        Capability.TAXI_LINK,
+        {
+            "slon": {"type": "number"},
+            "slat": {"type": "number"},
+            "sname": {"type": "string"},
+            "dlon": {"type": "number"},
+            "dlat": {"type": "number"},
+            "dname": {"type": "string"},
+        },
+        ["dlon", "dlat", "dname"],
+    )
+    personal_map_tool = _empty_tool(
+        "create-personal-map",
+        Capability.PERSONAL_MAP,
+        {"org_name": {"type": "string"}, "line_list": {"type": "array"}},
+        ["org_name", "line_list"],
+    )
+    gateway = _gateway(
+        poi_tool,
+        poi_detail_tool,
+        nearby_tool,
+        distance_tool,
+        nav_tool,
+        taxi_tool,
+        personal_map_tool,
+    )
+    task = _stage2_task(
+        [
+            Capability.POI,
+            Capability.POI_DETAIL,
+            Capability.NEARBY,
+            Capability.DISTANCE,
+            Capability.NAV_LINK,
+            Capability.TAXI_LINK,
+            Capability.PERSONAL_MAP,
+        ],
+        interests=["博物馆"],
+        tool_budget=20,
+    )
+
+    result = await ResearchAgent(gateway).run(task)
+
+    assert result.status is ResearchStatus.SUCCESS
+    assert result.failed_capabilities == []
+    assert poi_tool.call_count == 1
+
+    poi_detail_params = [dict(params) for params, _ in poi_detail_tool.calls]
+    assert poi_detail_params == [
+        {"poi_id": "B0POI001"},
+        {"poi_id": "B0POI002"},
+    ]
+
+    assert nearby_tool.call_count == 1
+    assert nearby_tool.calls[0][0] == {
+        "keyword": "博物馆",
+        "location": "120.15,30.28",
+        "radius": 2000,
+    }
+
+    assert distance_tool.call_count == 1
+    assert distance_tool.calls[0][0] == {
+        "origin": {"name": "西湖", "lng": 120.15, "lat": 30.28},
+        "destination": {"name": "灵隐寺", "lng": 120.13, "lat": 30.24},
+        "mode": "straight",
+    }
+
+    nav_params = [dict(params) for params, _ in nav_tool.calls]
+    assert nav_params == [
+        {"lon": 120.15, "lat": 30.28},
+        {"lon": 120.13, "lat": 30.24},
+    ]
+
+    assert taxi_tool.call_count == 1
+    assert taxi_tool.calls[0][0] == {
+        "slon": 120.15,
+        "slat": 30.28,
+        "sname": "西湖",
+        "dlon": 120.13,
+        "dlat": 30.24,
+        "dname": "灵隐寺",
+    }
+
+    assert personal_map_tool.call_count == 1
+    assert personal_map_tool.calls[0][0] == {
+        "org_name": "杭州行程点位",
+        "line_list": [
+            {
+                "title": "推荐点位",
+                "pointInfoList": [
+                    {
+                        "name": "西湖",
+                        "lon": 120.15,
+                        "lat": 30.28,
+                        "poiId": "B0POI001",
+                    },
+                    {
+                        "name": "灵隐寺",
+                        "lon": 120.13,
+                        "lat": 30.24,
+                        "poiId": "B0POI002",
+                    },
+                ],
+            }
+        ],
+    }
+
+
+async def test_research_second_phase_records_failures_for_missing_coordinates() -> None:
+    envelope = _poi_envelope(
+        {
+            "pois": [
+                {"id": "B0POI001", "name": "西湖", "city": "杭州"},
+                {"id": "B0POI002", "name": "灵隐寺", "city": "杭州"},
+            ]
+        },
+        fetched_at=datetime(2026, 12, 15, 11, 30, tzinfo=UTC),
+    )
+    poi_tool = _poi_tool(envelope)
+    poi_detail_tool = _empty_tool(
+        "get-poi-detail",
+        Capability.POI_DETAIL,
+        {"poi_id": {"type": "string"}},
+        ["poi_id"],
+    )
+    nearby_tool = _empty_tool(
+        "search-nearby",
+        Capability.NEARBY,
+        {
+            "keyword": {"type": "string"},
+            "location": {"type": "string"},
+            "radius": {"type": "integer"},
+        },
+        ["keyword", "location"],
+    )
+    distance_tool = _empty_tool(
+        "measure-distance",
+        Capability.DISTANCE,
+        {"origin": {"type": "object"}, "destination": {"type": "object"}},
+        ["origin", "destination"],
+    )
+    nav_tool = _empty_tool(
+        "create-nav-link",
+        Capability.NAV_LINK,
+        {"lon": {"type": "number"}, "lat": {"type": "number"}},
+        ["lon", "lat"],
+    )
+    taxi_tool = _empty_tool(
+        "create-taxi-link",
+        Capability.TAXI_LINK,
+        {
+            "slon": {"type": "number"},
+            "slat": {"type": "number"},
+            "sname": {"type": "string"},
+            "dlon": {"type": "number"},
+            "dlat": {"type": "number"},
+            "dname": {"type": "string"},
+        },
+        ["dlon", "dlat", "dname"],
+    )
+    personal_map_tool = _empty_tool(
+        "create-personal-map",
+        Capability.PERSONAL_MAP,
+        {"org_name": {"type": "string"}, "line_list": {"type": "array"}},
+        ["org_name", "line_list"],
+    )
+    gateway = _gateway(
+        poi_tool,
+        poi_detail_tool,
+        nearby_tool,
+        distance_tool,
+        nav_tool,
+        taxi_tool,
+        personal_map_tool,
+    )
+    task = _stage2_task(
+        [
+            Capability.POI,
+            Capability.POI_DETAIL,
+            Capability.NEARBY,
+            Capability.DISTANCE,
+            Capability.NAV_LINK,
+            Capability.TAXI_LINK,
+            Capability.PERSONAL_MAP,
+        ],
+        tool_budget=20,
+    )
+
+    result = await ResearchAgent(gateway).run(task)
+
+    assert result.status is ResearchStatus.PARTIAL
+    assert poi_detail_tool.call_count == 2
+    assert Capability.POI_DETAIL not in result.failed_capabilities
+    for capability in (
+        Capability.NEARBY,
+        Capability.DISTANCE,
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+    ):
+        assert capability in result.failed_capabilities
+        assert any(
+            "缺少坐标" in warning and capability.name in warning
+            for warning in result.warnings
+        )
+    for tool in (nearby_tool, distance_tool, nav_tool, taxi_tool, personal_map_tool):
+        assert tool.call_count == 0
+
+
+async def test_research_second_phase_records_failure_for_missing_tool() -> None:
+    envelope = _poi_envelope(
+        {
+            "pois": [
+                {
+                    "id": "B0POI001",
+                    "name": "西湖",
+                    "location": "120.15,30.28",
+                }
+            ]
+        },
+        fetched_at=datetime(2026, 12, 15, 11, 45, tzinfo=UTC),
+    )
+    gateway = _gateway(_poi_tool(envelope))
+    task = _stage2_task([Capability.POI, Capability.DISTANCE])
+
+    result = await ResearchAgent(gateway).run(task)
+
+    assert result.status is ResearchStatus.PARTIAL
+    assert Capability.DISTANCE in result.failed_capabilities
+    assert any(
+        "没有已注册的只读工具" in warning and "distance" in warning
+        for warning in result.warnings
+    )
+
+
+async def test_research_second_phase_respects_budget_for_new_capabilities() -> None:
+    envelope = _poi_envelope(
+        {
+            "pois": [
+                {
+                    "id": "B0POI001",
+                    "name": "西湖",
+                    "location": "120.15,30.28",
+                },
+                {
+                    "id": "B0POI002",
+                    "name": "灵隐寺",
+                    "location": "120.13,30.24",
+                },
+            ]
+        },
+        fetched_at=datetime(2026, 12, 15, 12, 0, tzinfo=UTC),
+    )
+    poi_tool = _poi_tool(envelope)
+    poi_detail_tool = _empty_tool(
+        "get-poi-detail",
+        Capability.POI_DETAIL,
+        {"poi_id": {"type": "string"}},
+        ["poi_id"],
+    )
+    nav_tool = _empty_tool(
+        "create-nav-link",
+        Capability.NAV_LINK,
+        {"lon": {"type": "number"}, "lat": {"type": "number"}},
+        ["lon", "lat"],
+    )
+    gateway = _gateway(poi_tool, poi_detail_tool, nav_tool)
+    task = _stage2_task(
+        [Capability.POI, Capability.POI_DETAIL, Capability.NAV_LINK],
+        tool_budget=3,
+    )
+
+    result = await ResearchAgent(gateway).run(task)
+
+    assert poi_tool.call_count == 1
+    assert poi_detail_tool.call_count == 2
+    assert nav_tool.call_count == 0
+    assert any(
+        "已按剩余工具预算裁剪为 2 次" in warning for warning in result.warnings
+    )
+
+
+def test_research_legacy_normalizer_new_capability_candidate_rules() -> None:
+    agent = ResearchAgent(ToolGateway(ToolRegistry(), max_retries=0))
+    non_candidate_ttls = {
+        Capability.GEOCODE: 86400,
+        Capability.REVERSE_GEOCODE: 86400,
+        Capability.DISTANCE: 600,
+        Capability.NAV_LINK: 600,
+        Capability.TAXI_LINK: 600,
+        Capability.PERSONAL_MAP: 600,
+    }
+    for capability, expected_ttl in non_candidate_ttls.items():
+        call = _PlannedCall(
+            capability=capability,
+            tool_name=f"fake-{capability.value}",
+            params={},
+        )
+        evidence, candidates = agent._normalize_legacy_result(
+            call,
+            [{"id": "item-1", "name": "示例", "action_url": "https://example.com/a"}],
+            False,
+            "query",
+        )
+        assert len(evidence) == 1
+        assert evidence[0].capability is capability
+        assert evidence[0].ttl == expected_ttl
+        assert candidates == []
+
+    for capability in (Capability.POI_DETAIL, Capability.NEARBY):
+        call = _PlannedCall(
+            capability=capability,
+            tool_name=f"fake-{capability.value}",
+            params={},
+        )
+        evidence, candidates = agent._normalize_legacy_result(
+            call,
+            [{"id": "poi-1", "name": "西湖", "address": "杭州"}],
+            False,
+            "query",
+        )
+        assert len(evidence) == 1
+        assert evidence[0].ttl == 3600
+        assert len(candidates) == 1
+        assert candidates[0].category is CandidateType.ATTRACTION
+        assert candidates[0].external_id == "poi-1"
+        assert candidates[0].name == "西湖"
+
+
+@pytest.mark.parametrize(
+    ("payload", "expected_data"),
+    [
+        (
+            {
+                "title": "导航",
+                "deeplink": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+                "meta": {"source": "amap"},
+            },
+            {
+                "title": "导航",
+                "deeplink": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+                "meta": {"source": "amap"},
+            },
+        ),
+        (
+            [
+                {
+                    "name": "西湖",
+                    "url": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+                }
+            ],
+            {
+                "name": "西湖",
+                "url": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+            },
+        ),
+        (
+            {
+                "deeplink": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+                "results": [{"name": "西湖"}],
+            },
+            {"name": "西湖"},
+        ),
+        (
+            "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15",
+            {"value": "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15"},
+        ),
+    ],
+)
+async def test_research_legacy_extracts_amap_deeplink(
+    payload: Any,
+    expected_data: dict[str, Any],
+) -> None:
+    expected_url = "amapuri://navi?sourceApplication=test&lat=30.28&lon=120.15"
+    tool = make_fake_tool(
+        name="geocode-address",
+        capability=Capability.GEOCODE,
+        properties={"address": {"type": "string"}, "city": {"type": "string"}},
+        required=["address"],
+        default_response=payload,
+        max_retries=0,
+    )
+    agent = ResearchAgent(_gateway(tool))
+
+    result = await agent.run(_stage2_task([Capability.GEOCODE]))
+
+    assert result.status is ResearchStatus.SUCCESS
+    assert len(result.evidence) == 1
+    evidence = result.evidence[0]
+    assert evidence.action_url == expected_url
+    assert evidence.link_type is LinkType.MAP
+    assert evidence.data == expected_data
+    assert result.candidates == []

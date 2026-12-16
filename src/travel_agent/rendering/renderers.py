@@ -13,9 +13,11 @@ import json
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
+from typing import Any
 
 from travel_agent.domain.enums import (
     BookingStatus,
+    Capability,
     InformationStatus,
     ItineraryItemType,
 )
@@ -68,6 +70,58 @@ _BOOKING_LABELS: dict[BookingStatus, str] = {
     BookingStatus.REQUIRES_EXTERNAL_BOOKING: "需外部预订",
     BookingStatus.UNAVAILABLE: "不可预订",
 }
+
+_AMAP_EVIDENCE_GROUPS: tuple[tuple[str, frozenset[Capability]], ...] = (
+    (
+        "路线/距离",
+        frozenset({Capability.ROUTE, Capability.DISTANCE}),
+    ),
+    (
+        "地理与地点",
+        frozenset(
+            {
+                Capability.GEOCODE,
+                Capability.REVERSE_GEOCODE,
+                Capability.POI_DETAIL,
+                Capability.NEARBY,
+            }
+        ),
+    ),
+    ("天气", frozenset({Capability.WEATHER})),
+    (
+        "高德唤端链接",
+        frozenset(
+            {
+                Capability.NAV_LINK,
+                Capability.TAXI_LINK,
+                Capability.PERSONAL_MAP,
+            }
+        ),
+    ),
+)
+_AMAP_FACT_FIELDS: tuple[tuple[str, str], ...] = (
+    ("name", "名称"),
+    ("address", "地址"),
+    ("formatted_address", "格式化地址"),
+    ("location", "位置"),
+    ("city", "城市"),
+    ("province", "省份"),
+    ("district", "区县"),
+    ("distance", "距离"),
+    ("duration", "耗时"),
+    ("mode", "方式"),
+    ("keyword", "关键词"),
+    ("radius", "半径"),
+    ("condition", "天气"),
+    ("weather", "天气"),
+    ("temperature", "温度"),
+    ("origin", "起点"),
+    ("destination", "终点"),
+    ("summary", "摘要"),
+    ("poi_id", "地点 ID"),
+    ("org_name", "地图名称"),
+)
+_AMAP_DISCLAIMER = "仅用于跳转/唤起高德，不自动下单或支付。"
 
 
 def normalize_formats(formats: Iterable[str]) -> list[str]:
@@ -207,6 +261,86 @@ def _booking_relevant_items(
     return rows
 
 
+def _amap_evidence_groups(
+    evidence: Sequence[Evidence],
+) -> list[tuple[str, list[Evidence]]]:
+    groups: list[tuple[str, list[Evidence]]] = []
+    for title, capabilities in _AMAP_EVIDENCE_GROUPS:
+        items = [item for item in evidence if item.capability in capabilities]
+        if items:
+            groups.append((title, items))
+    return groups
+
+
+def _amap_scalar_text(value: object) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (str, int, float)):
+        cleaned = _clean(value)
+        return cleaned or None
+    return None
+
+
+def _amap_fact_pairs(data: Mapping[str, Any]) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    seen_labels: set[str] = set()
+    for key, label in _AMAP_FACT_FIELDS:
+        if key not in data or label in seen_labels:
+            continue
+        value = _amap_scalar_text(data.get(key))
+        if value is None:
+            continue
+        seen_labels.add(label)
+        pairs.append((label, value))
+    return pairs
+
+
+def _is_amap_deeplink(url: str | None) -> bool:
+    return bool(url and url.strip().casefold().startswith("amapuri://"))
+
+
+def _render_amap_evidence_markdown(evidence: Sequence[Evidence]) -> list[str]:
+    groups = _amap_evidence_groups(evidence)
+    if not groups:
+        return []
+    lines: list[str] = [
+        "## 高德出行增强",
+        "",
+        f"> 提示：{_AMAP_DISCLAIMER}",
+        "",
+    ]
+    for title, items in groups:
+        lines.append(f"### {title}")
+        lines.append("")
+        if title == "高德唤端链接":
+            lines.append(f"- 提示：{_AMAP_DISCLAIMER}")
+        for item in items:
+            heading = (
+                f"- 证据 `{_clean(item.evidence_id)}` · 供应商 `{_clean(item.provider)}` · "
+                f"能力 `{item.capability.value}` · 状态 `{item.status.value}`"
+            )
+            if item.title:
+                heading += f" · 标题: {_clean(item.title)}"
+            lines.append(heading)
+            if item.query:
+                lines.append(f"  - 查询: {_clean(item.query)}")
+            facts = _amap_fact_pairs(item.data)
+            if facts:
+                lines.append(
+                    "  - 关键事实: " + "；".join(f"{label}: {value}" for label, value in facts)
+                )
+            lines.append(
+                "  - 来源链接: "
+                + _markdown_link(item.provider or "来源", item.source_url)
+            )
+            action_label = "唤起高德" if _is_amap_deeplink(item.action_url) else "跳转"
+            lines.append(
+                f"  - 跳转链接: {_markdown_link(action_label, item.action_url)}"
+            )
+        lines.append("")
+    return lines
+
+
 def render_itinerary_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
@@ -292,6 +426,12 @@ def render_itinerary_markdown(
             if item.notes:
                 lines.append("- 备注: " + "；".join(_clean(note) for note in item.notes))
             lines.append("")
+
+    amap_lines = _render_amap_evidence_markdown(evidence)
+    if amap_lines:
+        if lines and lines[-1] != "":
+            lines.append("")
+        lines.extend(amap_lines)
 
     budget = itinerary.budget
     limit_text = (
@@ -687,6 +827,7 @@ main { padding-bottom: 48px; }
 section { margin-top: 28px; }
 h2 { margin: 0 0 12px; font-size: 1.34rem; line-height: 1.3; }
 h3 { margin: 0; font-size: 1.12rem; }
+.amap-section h3 { margin: 16px 0 8px; font-size: 1.04rem; }
 h4 { margin: 2px 0 0; font-size: 1.05rem; line-height: 1.35; }
 code {
   padding: 1px 5px;
@@ -1357,6 +1498,65 @@ def render_itinerary_html(
             parts.append("</section>")
         parts.append("</div>")
     parts.append("</section>")
+
+    amap_groups = _amap_evidence_groups(evidence)
+    if amap_groups:
+        parts.extend(
+            [
+                '<section class="amap-section" aria-labelledby="amap-heading">',
+                '<h2 id="amap-heading">高德出行增强</h2>',
+                f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>',
+            ]
+        )
+        for group_title, group_items in amap_groups:
+            parts.append(f"<h3>{text(group_title)}</h3>")
+            if group_title == "高德唤端链接":
+                parts.append(f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>')
+            parts.append('<div class="evidence-list">')
+            for evidence_item in group_items:
+                summary = (
+                    f"<code>{text(evidence_item.capability.value)}</code>"
+                    f'<span class="evidence-provider">{text(evidence_item.provider)}</span>'
+                )
+                if evidence_item.title:
+                    summary += f'<span class="evidence-title">{text(evidence_item.title)}</span>'
+                facts_html = [
+                    "<div><dt>证据状态</dt><dd><code>"
+                    f"{text(evidence_item.status.value)}</code></dd></div>"
+                ]
+                if evidence_item.query:
+                    facts_html.append(
+                        f"<div><dt>查询</dt><dd>{text(evidence_item.query)}</dd></div>"
+                    )
+                for fact_label, fact_value in _amap_fact_pairs(evidence_item.data):
+                    facts_html.append(
+                        f"<div><dt>{text(fact_label)}</dt><dd>{text(fact_value)}</dd></div>"
+                    )
+                facts_html.append(
+                    "<div><dt>来源链接</dt><dd>"
+                    + link(evidence_item.provider or "来源", evidence_item.source_url)
+                    + "</dd></div>"
+                )
+                action_label = (
+                    "唤起高德" if _is_amap_deeplink(evidence_item.action_url) else "跳转"
+                )
+                facts_html.append(
+                    "<div><dt>跳转链接</dt><dd>"
+                    + link(action_label, evidence_item.action_url)
+                    + "</dd></div>"
+                )
+                parts.extend(
+                    [
+                        '<details class="evidence-card">',
+                        f"<summary>{summary}</summary>",
+                        '<dl class="facts">',
+                        *facts_html,
+                        "</dl>",
+                        "</details>",
+                    ]
+                )
+            parts.append("</div>")
+        parts.append("</section>")
 
     parts.extend(
         [

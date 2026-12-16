@@ -425,15 +425,8 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.WEATHER,
         Capability.HOTEL,
         Capability.WEB,
-        Capability.ROUTE,
         Capability.TICKET,
         Capability.GEOCODE,
-        Capability.POI_DETAIL,
-        Capability.DISTANCE,
-        Capability.NAV_LINK,
-        Capability.TAXI_LINK,
-        Capability.PERSONAL_MAP,
-        Capability.NEARBY,
     }
     assert set(complete.research_task.required_capabilities) == complete_capabilities
     assert len(complete.research_task.required_capabilities) == len(complete_capabilities)
@@ -446,13 +439,16 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         for item in complete.research_task.freshness_requirements
     }
     assert freshness[Capability.GEOCODE] == 86400
-    assert freshness[Capability.POI_DETAIL] == 3600
-    assert freshness[Capability.NEARBY] == 3600
-    assert freshness[Capability.DISTANCE] == 600
-    assert freshness[Capability.NAV_LINK] == 600
-    assert freshness[Capability.TAXI_LINK] == 600
-    assert freshness[Capability.PERSONAL_MAP] == 600
+    assert freshness[Capability.TICKET] == 600
+    assert Capability.POI_DETAIL not in freshness
+    assert Capability.ROUTE not in freshness
+    assert Capability.NEARBY not in freshness
+    assert Capability.DISTANCE not in freshness
+    assert Capability.NAV_LINK not in freshness
+    assert Capability.TAXI_LINK not in freshness
+    assert Capability.PERSONAL_MAP not in freshness
     assert Capability.REVERSE_GEOCODE not in freshness
+    assert set(freshness) == complete_capabilities
 
     base_request = make_complete_request()
     same_city_day_trip = base_request.model_copy(
@@ -476,13 +472,7 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.POI,
         Capability.WEATHER,
         Capability.GEOCODE,
-        Capability.ROUTE,
         Capability.TICKET,
-        Capability.POI_DETAIL,
-        Capability.DISTANCE,
-        Capability.NAV_LINK,
-        Capability.TAXI_LINK,
-        Capability.PERSONAL_MAP,
     }
 
 
@@ -508,6 +498,9 @@ def test_planner_plan_research_scales_budget_and_keeps_capabilities_unique() -> 
     assert len(task.required_capabilities) == len(set(task.required_capabilities))
     assert Capability.WEB not in task.required_capabilities
     assert Capability.NEARBY not in task.required_capabilities
+    assert Capability.POI_DETAIL not in task.required_capabilities
+    assert Capability.ROUTE not in task.required_capabilities
+    assert Capability.PERSONAL_MAP not in task.required_capabilities
     assert Capability.HOTEL in task.required_capabilities
     assert Capability.GEOCODE in task.required_capabilities
     assert {item.capability for item in task.freshness_requirements} == set(

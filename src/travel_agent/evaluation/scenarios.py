@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 from travel_agent.domain.enums import Capability, ErrorLayer, EvidenceStatus
 from travel_agent.domain.models import TravelRequest, utc_now
@@ -253,6 +255,136 @@ def _scenario_for(task: EvalTask, request: TravelRequest) -> ScenarioData:
     )
 
 
+_POI_ENVELOPE_KEYS = {"provider", "capability", "evidence", "candidates"}
+
+
+def _normalize_poi_response(
+    raw: Any,
+    params: dict[str, Any],
+    context: ToolContext,
+    fetched_at: Any,
+) -> Any:
+    """Wrap scripted raw POI data into a normalized ``provider=amap`` envelope."""
+
+    payload = raw(params, context) if callable(raw) else raw
+    if hasattr(payload, "model_dump") and callable(payload.model_dump):
+        payload = payload.model_dump(mode="json")
+    if isinstance(payload, dict) and _POI_ENVELOPE_KEYS.issubset(payload):
+        return payload
+    query = f"{params.get('city', '')} {params.get('keyword', '')}".strip()
+    return normalize_mcp_result(
+        payload,
+        provider="amap",
+        capability=Capability.POI,
+        query=query,
+        fetched_at=fetched_at,
+        ttl=86400,
+        status=EvidenceStatus.LIVE,
+    ).model_dump(mode="json")
+
+
+def _wrap_poi_response(raw: Any, fetched_at: Any) -> Callable[..., Any]:
+    """Return a fake handler that normalizes the scripted POI payload."""
+
+    def _respond(params: dict[str, Any], context: ToolContext) -> Any:
+        return _normalize_poi_response(raw, params, context, fetched_at)
+
+    return _respond
+
+
+def _route_response(params: dict[str, Any], context: ToolContext) -> Any:
+    """Return a route payload carrying real distance/duration fields."""
+
+    del context
+    raw_origin = params.get("origin")
+    raw_destination = params.get("destination")
+    origin: dict[str, Any] = raw_origin if isinstance(raw_origin, dict) else {}
+    destination: dict[str, Any] = (
+        raw_destination if isinstance(raw_destination, dict) else {}
+    )
+    origin_name = str(origin.get("name") or "起点")
+    destination_name = str(destination.get("name") or "终点")
+    return [
+        {
+            "id": f"route-{origin_name}-{destination_name}",
+            "name": f"{origin_name}→{destination_name}",
+            "distance": 2800,
+            "duration": 720,
+            "mode": params.get("mode", "driving"),
+            "origin": origin_name,
+            "destination": destination_name,
+        }
+    ]
+
+
+def _geocode_response(params: dict[str, Any], context: ToolContext) -> Any:
+    """Return a deterministic geocode response reflecting requested address."""
+
+    del context
+    address = str(params.get("address") or "目的地")
+    city = str(params.get("city") or address)
+    return [
+        {
+            "name": address,
+            "address": address if address.startswith(city) else f"{city}{address}",
+            "location": "120.15,30.28",
+            "city": city,
+        }
+    ]
+
+
+def _nav_link_response(params: dict[str, Any], context: ToolContext) -> Any:
+    """Return a deterministic amapuri navigation link for requested coordinates."""
+
+    del context
+    lon = params.get("lon", 120.15)
+    lat = params.get("lat", 30.28)
+    return [
+        {
+            "title": "高德导航",
+            "action_url": (
+                "amapuri://navi?sourceApplication=travel-agent"
+                f"&lat={lat}&lon={lon}"
+            ),
+        }
+    ]
+
+
+def _taxi_link_response(params: dict[str, Any], context: ToolContext) -> Any:
+    """Return a deterministic amapuri taxi link for requested coordinates."""
+
+    del context
+    slon = params.get("slon", 120.15)
+    slat = params.get("slat", 30.28)
+    dlon = params.get("dlon", 120.13)
+    dlat = params.get("dlat", 30.24)
+    return [
+        {
+            "title": "高德打车",
+            "action_url": (
+                "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                f"&slon={slon}&slat={slat}&dlon={dlon}&dlat={dlat}"
+            ),
+        }
+    ]
+
+
+def _personal_map_response(params: dict[str, Any], context: ToolContext) -> Any:
+    """Return a deterministic amapuri personal-map link."""
+
+    del context
+    org_name = str(params.get("org_name") or "行程")
+    return [
+        {
+            "title": org_name,
+            "action_url": (
+                "amapuri://workInAmap/createWithToken"
+                f"?sourceApplication=travel-agent&orgName={quote(org_name)}"
+            ),
+        }
+    ]
+
+
 def _collect_poi_records(value: Any, records: dict[str, dict[str, Any]]) -> None:
     """Collect raw POI dicts from scenario scripted responses."""
 
@@ -356,6 +488,11 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
         default_response=scenario.train_responses[-1],
         max_retries=scenario.train_max_retries,
     )
+    poi_fetched_at = utc_now()
+    wrapped_poi_responses = [
+        _wrap_poi_response(response, poi_fetched_at)
+        for response in scenario.poi_responses
+    ]
     poi = make_fake_tool(
         name="search-pois",
         capability=Capability.POI,
@@ -365,8 +502,11 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "radius": {"type": "integer"},
         },
         required=["city", "keyword"],
-        responses=scenario.poi_responses,
-        default_response=scenario.poi_responses[-1],
+        responses=wrapped_poi_responses,
+        default_response=_wrap_poi_response(
+            scenario.poi_responses[-1],
+            poi_fetched_at,
+        ),
         max_retries=0,
     )
     weather = make_fake_tool(
@@ -410,10 +550,12 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
         properties={
             "origin": route_point,
             "destination": route_point,
+            "origin_city": {"type": "string"},
+            "destination_city": {"type": "string"},
             "mode": {"type": "string", "enum": ["bus", "walk", "bike", "driving"]},
         },
         required=["origin", "destination", "mode"],
-        default_response=[],
+        default_response=_route_response,
         max_retries=0,
     )
     ticket = make_fake_tool(
@@ -447,14 +589,7 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "city": {"type": "string"},
         },
         required=["address"],
-        default_response=[
-            {
-                "name": dest,
-                "address": f"{dest}市",
-                "location": "120.15,30.28",
-                "city": dest,
-            }
-        ],
+        default_response=_geocode_response,
         max_retries=0,
     )
     reverse_geocode = make_fake_tool(
@@ -533,15 +668,7 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "lat": {"type": "number"},
         },
         required=["lon", "lat"],
-        default_response=[
-            {
-                "title": f"{dest}导航",
-                "action_url": (
-                    "amapuri://navi?sourceApplication=travel-agent"
-                    "&lat=30.28&lon=120.15"
-                ),
-            }
-        ],
+        default_response=_nav_link_response,
         max_retries=0,
     )
     taxi_link = make_fake_tool(
@@ -556,15 +683,7 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "dname": {"type": "string"},
         },
         required=["dlon", "dlat", "dname"],
-        default_response=[
-            {
-                "title": f"{dest}打车",
-                "action_url": (
-                    "amapuri://drive/taketaxi?sourceApplication=travel-agent"
-                    "&slon=120.15&slat=30.28&dlon=120.13&dlat=30.24"
-                ),
-            }
-        ],
+        default_response=_taxi_link_response,
         max_retries=0,
     )
     personal_map = make_fake_tool(
@@ -575,15 +694,7 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "line_list": {"type": "array"},
         },
         required=["org_name", "line_list"],
-        default_response=[
-            {
-                "title": f"{dest}个人地图",
-                "action_url": (
-                    "amapuri://workinamap/createwithtoken"
-                    "?sourceApplication=travel-agent&orgName=travel"
-                ),
-            }
-        ],
+        default_response=_personal_map_response,
         max_retries=0,
     )
     tools: dict[str, FakeTool] = {

@@ -50,7 +50,7 @@ from travel_agent.services.validator import validate_itinerary
 from travel_agent.tools import ToolContext
 
 _AGENT_NODE_NAMES = frozenset(
-    {"clarify", "ask_clarification", "research", "plan", "validate", "repair"}
+    {"clarify", "ask_clarification", "research", "plan", "enrich", "validate", "repair"}
 )
 
 def _run_multi_agent(

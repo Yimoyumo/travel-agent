@@ -27,6 +27,7 @@ from travel_agent.domain.models import (
     Itinerary,
     ItineraryDay,
     ItineraryItem,
+    TravelLeg,
 )
 from travel_agent.rendering import (
     CORE_PACKAGE_FILES,
@@ -1199,5 +1200,223 @@ def test_html_escapes_unknown_cost_labels_and_item_titles() -> None:
     assert "<svg onload=alert(13)>" not in output
     assert "&lt;script&gt;alert(12)&lt;/script&gt;" in output
     assert "&lt;svg onload=alert(13)&gt;" in output
+    assert "已确认" not in output
+    assert "已预订" not in output
+
+
+def _make_transit_itinerary(*, sufficient_buffer: bool = False) -> Itinerary:
+    """Build an itinerary with Amap links, transit legs and a return buffer."""
+
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0]
+    day_one_items = [
+        item.model_copy(
+            update={
+                "map_url": (
+                    "amapuri://navi?sourceApplication=travel-agent"
+                    "&lat=30.25&lon=120.15"
+                )
+                if item.item_id == "poi-1"
+                else item.map_url
+            }
+        )
+        for item in day_one.items
+    ]
+    day_one = day_one.model_copy(
+        update={
+            "items": day_one_items,
+            "transit_legs": [
+                TravelLeg(
+                    from_item_id="transport-1",
+                    to_item_id="poi-1",
+                    from_name="杭州东",
+                    to_name="西湖",
+                    mode="bus",
+                    distance_meters=5200,
+                    duration_minutes=15,
+                    evidence_ids=["ev-route-1"],
+                    taxi_url=(
+                        "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                        "&slon=120.15&slat=30.28&dlon=120.15&dlat=30.25"
+                    ),
+                    status="live",
+                ),
+                TravelLeg(
+                    from_item_id="poi-1",
+                    to_item_id="hotel-1",
+                    from_name="西湖",
+                    to_name="西湖酒店",
+                    mode="bus",
+                    distance_meters=None,
+                    duration_minutes=None,
+                    evidence_ids=[],
+                    status="estimated",
+                ),
+            ],
+        }
+    )
+    day_two = itinerary.days[1]
+    activity_end = (12, 0) if sufficient_buffer else (13, 30)
+    free_item = day_two.items[1].model_copy(
+        update={
+            "end_at": datetime(
+                2026,
+                12,
+                21,
+                activity_end[0],
+                activity_end[1],
+                tzinfo=CST,
+            )
+        }
+    )
+    return_item = ItineraryItem(
+        item_id="return-transport-1",
+        kind=ItineraryItemType.TRANSPORT,
+        title="返程 G7301 杭州→上海",
+        start_at=datetime(2026, 12, 21, 14, 39, tzinfo=CST),
+        end_at=datetime(2026, 12, 21, 15, 50, tzinfo=CST),
+        city="杭州",
+        location="杭州东 14:39 → 上海虹桥 15:50",
+        provider="12306",
+        external_id="return:g7301",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        booking_status=BookingStatus.REQUIRES_EXTERNAL_BOOKING,
+        cost=73.0,
+        action_url="https://example.com/book/g7301-return",
+        link_type=LinkType.BOOKING,
+    )
+    day_two = day_two.model_copy(
+        update={
+            "items": [free_item, return_item],
+            "transit_legs": [
+                TravelLeg(
+                    from_item_id="free-1",
+                    to_item_id="return-transport-1",
+                    from_name="杭州自由活动",
+                    to_name="杭州东",
+                    mode="bus",
+                    distance_meters=4800,
+                    duration_minutes=60,
+                    evidence_ids=["ev-route-2"],
+                    taxi_url=(
+                        "amapuri://drive/taketaxi?sourceApplication=travel-agent"
+                        "&slon=120.15&slat=30.28&dlon=120.20&dlat=30.29"
+                    ),
+                    status="cached",
+                )
+            ],
+        }
+    )
+    return itinerary.model_copy(
+        update={
+            "days": [day_one, day_two],
+            "personal_map_url": (
+                "amapuri://workInAmap/createWithToken"
+                "?sourceApplication=travel-agent&orgName=Hangzhou"
+            ),
+        }
+    )
+
+
+def test_markdown_and_html_render_transit_nav_personal_map_and_buffer() -> None:
+    itinerary = _make_transit_itinerary(sufficient_buffer=False)
+    evidence = [*make_evidence(), *make_amap_evidence()]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+
+    for expected in (
+        "导航链接: [高德导航](amapuri://navi?sourceApplication=travel-agent",
+        "专属地图: [高德专属地图](amapuri://workInAmap/createWithToken",
+        "### 每日交通衔接",
+        "杭州东 → 西湖",
+        "方式: bus",
+        "距离: 5200 米",
+        "耗时: 15 分钟",
+        "状态: live",
+        "ev-route-1",
+        "[高德打车](amapuri://drive/taketaxi",
+        "西湖 → 西湖酒店",
+        "距离: 待确认",
+        "耗时: 待确认",
+        "返程前时间偏紧",
+        "13:30",
+        "14:39",
+        "69",
+    ):
+        assert expected in markdown
+    assert "已确认" not in markdown
+    assert "已预订" not in markdown
+
+    for expected in (
+        "每日交通衔接",
+        "杭州东 → 西湖",
+        "5200 米",
+        "15 分钟",
+        "西湖 → 西湖酒店",
+        "待确认",
+        "高德导航",
+        "高德专属地图",
+        "amapuri://navi?sourceApplication=travel-agent",
+        "amapuri://drive/taketaxi",
+        "返程前时间偏紧",
+        "13:30",
+        "14:39",
+        "69",
+    ):
+        assert expected in html_output
+    expected_href = (
+        'href="amapuri://navi?sourceApplication=travel-agent'
+        '&amp;lat=30.25&amp;lon=120.15"'
+    )
+    assert expected_href in html_output
+    assert "已确认" not in html_output
+    assert "已预订" not in html_output
+    assert render_itinerary_markdown(itinerary, evidence) == markdown
+    assert render_itinerary_html(itinerary, evidence) == html_output
+
+
+def test_render_sufficient_return_buffer_shows_reserved_minutes() -> None:
+    itinerary = _make_transit_itinerary(sufficient_buffer=True)
+
+    markdown = render_itinerary_markdown(itinerary)
+    html_output = render_itinerary_html(itinerary)
+
+    assert "已预留约 159 分钟" in markdown
+    assert "已预留约 159 分钟" in html_output
+    assert "返程前时间偏紧" not in markdown
+    assert "返程前时间偏紧" not in html_output
+    assert "已确认" not in markdown
+    assert "已确认" not in html_output
+
+
+def test_html_blocks_unsafe_transit_and_map_links() -> None:
+    itinerary = _make_transit_itinerary()
+    day_one = itinerary.days[0]
+    malicious_item = day_one.items[1].model_copy(
+        update={"map_url": "javascript:alert(21)"}
+    )
+    malicious_leg = day_one.transit_legs[0].model_copy(
+        update={"taxi_url": "javascript:alert(22)"}
+    )
+    day_one = day_one.model_copy(
+        update={
+            "items": [day_one.items[0], malicious_item],
+            "transit_legs": [malicious_leg, *day_one.transit_legs[1:]],
+        }
+    )
+    malicious = itinerary.model_copy(
+        update={
+            "days": [day_one, itinerary.days[1]],
+            "personal_map_url": "javascript:alert(23)",
+        }
+    )
+
+    output = render_itinerary_html(malicious)
+
+    assert 'href="javascript:' not in output
+    assert "javascript:alert(21)" in output
+    assert "javascript:alert(22)" in output
+    assert "javascript:alert(23)" in output
     assert "已确认" not in output
     assert "已预订" not in output

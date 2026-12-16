@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -17,6 +17,7 @@ from travel_agent.domain.enums import (
     EvidenceStatus,
     InformationStatus,
     IntercityTransportPreference,
+    ItineraryItemType,
     LinkType,
     LocalTransportPreference,
     ResearchStatus,
@@ -25,16 +26,28 @@ from travel_agent.domain.models import (
     Candidate,
     DomainModel,
     Evidence,
+    Itinerary,
+    ItineraryDay,
+    ItineraryItem,
+    TravelLeg,
+    TravelRequest,
     utc_now,
 )
-from travel_agent.domain.protocols import ResearchResult, ResearchTask
+from travel_agent.domain.protocols import (
+    ItineraryEnrichmentResult,
+    ResearchResult,
+    ResearchTask,
+)
 from travel_agent.services.idempotency import (
     canonical_json_params,
     compute_value_hash,
 )
+from travel_agent.services.scheduler import normalize_datetime
+from travel_agent.services.transport import analyze_return_buffer
 from travel_agent.tools.base import ToolContext, ToolSpec
 from travel_agent.tools.gateway import ToolGateway
 from travel_agent.tools.normalizers import NormalizedMCPResult
+from travel_agent.tools.registry import RegisteredTool
 
 
 class ResearchPrivateState(DomainModel):
@@ -51,6 +64,23 @@ class _PlannedCall:
     capability: Capability
     tool_name: str
     params: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _EnrichStop:
+    item_id: str | None
+    name: str
+    city: str | None
+    lng: float
+    lat: float
+
+
+@dataclass(slots=True)
+class _EnrichCallOutcome:
+    evidence: list[Evidence]
+    data: Any
+    warnings: list[str]
+    error: str | None
 
 
 _CANDIDATE_CATEGORY: dict[Capability, CandidateType] = {
@@ -387,6 +417,725 @@ class ResearchAgent:
             failed_capabilities=list(dict.fromkeys(failed_capabilities)),
             fetched_at=utc_now(),
         )
+
+    async def enrich_itinerary(
+        self,
+        itinerary: Itinerary,
+        task: ResearchTask | None = None,
+        evidence: Sequence[Evidence] | None = None,
+        candidates: Sequence[Candidate] | None = None,
+        context: ToolContext | None = None,
+        *,
+        request: TravelRequest | None = None,
+    ) -> ItineraryEnrichmentResult:
+        """Enrich final itinerary items with Amap details, links and transit legs."""
+
+        del candidates
+        enriched = itinerary.model_copy(deep=True)
+        tool_context = context or ToolContext(scopes=["travel:read"], node="enrich")
+        warnings: list[str] = []
+        evidence_by_id = {item.evidence_id: item for item in (evidence or [])}
+        destination = _enrich_destination(enriched, task, request)
+        interests = _enrich_interests(task, request)
+        local_transport = _enrich_local_transport(task, request)
+        route_mode = _ROUTE_MODES.get(local_transport, "driving")
+        all_items = [item for day in enriched.days for item in day.items]
+
+        await self._backfill_poi_details(
+            all_items,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        transport_anchors = await self._resolve_transport_anchors(
+            enriched,
+            destination,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        await self._resolve_hotel_coordinates(
+            all_items,
+            destination,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        await self._fill_navigation_links(
+            all_items,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        await self._build_daily_transit_legs(
+            enriched,
+            transport_anchors,
+            destination,
+            route_mode,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        await self._create_personal_map(
+            enriched,
+            destination,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        await self._search_nearby_poi(
+            enriched,
+            interests,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        buffer_info = analyze_return_buffer(enriched)
+        if buffer_info is not None and buffer_info.is_tight:
+            _append_unique(enriched.risks, buffer_info.message)
+            _append_unique(enriched.pending_confirmations, buffer_info.message)
+        for warning in warnings:
+            _append_unique(enriched.risks, warning)
+            _append_unique(enriched.pending_confirmations, warning)
+        return ItineraryEnrichmentResult(
+            itinerary=enriched,
+            evidence=list(evidence_by_id.values()),
+            warnings=list(dict.fromkeys(warnings)),
+        )
+
+    def _registered_tool(self, capability: Capability) -> RegisteredTool | None:
+        """Return the first registered tool for a capability, if any."""
+
+        registered = self.gateway.registry.find_by_capability(capability)
+        return registered[0] if registered else None
+
+    async def _call_registered(
+        self,
+        registered: RegisteredTool,
+        capability: Capability,
+        desired: Mapping[str, Any],
+        context: ToolContext,
+    ) -> _EnrichCallOutcome:
+        """Call one registered tool and normalize its returned evidence."""
+
+        params = _adapt_params(registered.spec, dict(desired))
+        result = await self.gateway.execute(registered.spec.name, params, context)
+        if not result.success:
+            error = result.error
+            code = error.code if error is not None else "unknown_error"
+            message = error.message if error is not None else "工具调用失败"
+            return _EnrichCallOutcome(
+                evidence=[],
+                data=None,
+                warnings=[],
+                error=f"{registered.spec.name} [{code}]: {message}",
+            )
+        call = _PlannedCall(
+            capability=capability,
+            tool_name=registered.spec.name,
+            params=params,
+        )
+        query_text = canonical_json_params(params)
+        try:
+            evidence_items, _candidates, result_warnings = self._normalize_result(
+                call,
+                result.data,
+                result.cache_hit,
+                query_text,
+            )
+        except Exception as exc:  # pragma: no cover - defensive result boundary
+            return _EnrichCallOutcome(
+                evidence=[],
+                data=result.data,
+                warnings=[],
+                error=f"{registered.spec.name} 结果归一化失败: {exc}",
+            )
+        return _EnrichCallOutcome(
+            evidence=evidence_items,
+            data=result.data,
+            warnings=result_warnings,
+            error=None,
+        )
+
+    def _absorb_outcome(
+        self,
+        outcome: _EnrichCallOutcome,
+        evidence_by_id: dict[str, Evidence],
+        warnings: list[str],
+    ) -> None:
+        """Merge newly returned evidence and warnings into the enrich context."""
+
+        for item in outcome.evidence:
+            evidence_by_id[item.evidence_id] = item
+        for warning in outcome.warnings:
+            _add_warning(warnings, warning)
+
+    async def _backfill_poi_details(
+        self,
+        items: Sequence[ItineraryItem],
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Fetch Amap POI detail for real itinerary items and backfill fields."""
+
+        detail_tool = self._registered_tool(Capability.POI_DETAIL)
+        missing_warned = False
+        for item in items:
+            if not _is_amap_poi_item(item) or item.external_id is None:
+                continue
+            external_id = item.external_id
+            reusable = _find_detail_evidence(evidence_by_id.values(), external_id)
+            if reusable:
+                for evidence_item in reusable:
+                    _apply_detail_evidence(item, evidence_item)
+                    _append_evidence_id(item, evidence_item.evidence_id)
+                continue
+            if _item_coordinates(item) is not None and item.location:
+                continue
+            if detail_tool is None:
+                if not missing_warned:
+                    _add_warning(
+                        warnings,
+                        "未注册 get-poi-detail 工具，跳过高德 POI 详情回填。",
+                    )
+                    missing_warned = True
+                continue
+            outcome = await self._call_registered(
+                detail_tool,
+                Capability.POI_DETAIL,
+                {"poi_id": external_id},
+                context,
+            )
+            self._absorb_outcome(outcome, evidence_by_id, warnings)
+            if outcome.error is not None:
+                _add_warning(
+                    warnings,
+                    f"高德 POI 详情获取失败（{item.title}）：{outcome.error}",
+                )
+                continue
+            if not outcome.evidence:
+                _add_warning(
+                    warnings,
+                    f"高德 POI 详情未返回证据（{item.title}）。",
+                )
+                continue
+            for evidence_item in outcome.evidence:
+                _apply_detail_evidence(item, evidence_item)
+                _append_evidence_id(item, evidence_item.evidence_id)
+
+    async def _resolve_transport_anchors(
+        self,
+        itinerary: Itinerary,
+        destination: str | None,
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> dict[str, _EnrichStop]:
+        """Resolve station coordinates for outbound and return transport items."""
+
+        anchors: dict[str, _EnrichStop] = {}
+        geocode_tool = self._registered_tool(Capability.GEOCODE)
+        missing_warned = False
+        for day in sorted(itinerary.days, key=lambda value: (value.day, value.date)):
+            ordered = sorted(
+                day.items,
+                key=lambda item: normalize_datetime(item.start_at),
+            )
+            for item in ordered:
+                if item.kind is not ItineraryItemType.TRANSPORT:
+                    continue
+                from_station, to_station = _extract_station_names(item)
+                is_return = _is_return_transport_item(item)
+                target = from_station if is_return else to_station
+                coords = _item_coordinates(item)
+                station_name = target or from_station or to_station
+                city = item.city or destination
+                if coords is None:
+                    if not target:
+                        _add_warning(
+                            warnings,
+                            f"未能解析交通站点名称，跳过站点坐标查询：{item.title}",
+                        )
+                        continue
+                    reusable = _find_geocode_evidence(
+                        evidence_by_id.values(),
+                        target,
+                        city,
+                    )
+                    if reusable is not None:
+                        coords = _evidence_coordinates(reusable.data)
+                        if coords is not None:
+                            _apply_coordinates(item, coords)
+                            _append_evidence_id(item, reusable.evidence_id)
+                    else:
+                        if geocode_tool is None:
+                            if not missing_warned:
+                                _add_warning(
+                                    warnings,
+                                    "未注册 geocode-address 工具，跳过站点/酒店坐标解析。",
+                                )
+                                missing_warned = True
+                            continue
+                        outcome = await self._call_registered(
+                            geocode_tool,
+                            Capability.GEOCODE,
+                            _geocode_params(target, city),
+                            context,
+                        )
+                        self._absorb_outcome(outcome, evidence_by_id, warnings)
+                        if outcome.error is not None:
+                            _add_warning(
+                                warnings,
+                                f"交通站点坐标解析失败（{item.title} / {target}）："
+                                f"{outcome.error}",
+                            )
+                            continue
+                        coords = _first_evidence_coordinates(outcome.evidence)
+                        if coords is None:
+                            _add_warning(
+                                warnings,
+                                f"交通站点坐标解析失败（{item.title} / {target}）："
+                                "未返回坐标",
+                            )
+                            continue
+                        _apply_coordinates(item, coords)
+                        for evidence_item in outcome.evidence:
+                            _append_evidence_id(item, evidence_item.evidence_id)
+                    if coords is None:
+                        continue
+                    if not item.location:
+                        item.location = station_name
+                if coords is None:
+                    continue
+                anchors[item.item_id] = _EnrichStop(
+                    item_id=item.item_id,
+                    name=station_name or item.title,
+                    city=city,
+                    lng=coords[0],
+                    lat=coords[1],
+                )
+        return anchors
+
+    async def _resolve_hotel_coordinates(
+        self,
+        items: Sequence[ItineraryItem],
+        destination: str | None,
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Geocode hotel items that still lack coordinates."""
+
+        geocode_tool = self._registered_tool(Capability.GEOCODE)
+        missing_warned = False
+        for item in items:
+            if item.kind is not ItineraryItemType.HOTEL:
+                continue
+            if _item_coordinates(item) is not None:
+                continue
+            address = (item.location or item.title).strip()
+            if not address:
+                _add_warning(warnings, f"酒店缺少可用于坐标解析的地址：{item.title}")
+                continue
+            city = item.city or destination
+            reusable = _find_geocode_evidence(evidence_by_id.values(), address, city)
+            if reusable is not None:
+                coords = _evidence_coordinates(reusable.data)
+                if coords is not None:
+                    _apply_coordinates(item, coords)
+                    _append_evidence_id(item, reusable.evidence_id)
+                    continue
+            if geocode_tool is None:
+                if not missing_warned:
+                    _add_warning(
+                        warnings,
+                        "未注册 geocode-address 工具，跳过站点/酒店坐标解析。",
+                    )
+                    missing_warned = True
+                continue
+            outcome = await self._call_registered(
+                geocode_tool,
+                Capability.GEOCODE,
+                _geocode_params(address, city),
+                context,
+            )
+            self._absorb_outcome(outcome, evidence_by_id, warnings)
+            if outcome.error is not None:
+                _add_warning(
+                    warnings,
+                    f"酒店坐标解析失败（{item.title}）：{outcome.error}",
+                )
+                continue
+            coords = _first_evidence_coordinates(outcome.evidence)
+            if coords is None:
+                _add_warning(
+                    warnings,
+                    f"酒店坐标解析失败（{item.title}）：未返回坐标",
+                )
+                continue
+            _apply_coordinates(item, coords)
+            for evidence_item in outcome.evidence:
+                _append_evidence_id(item, evidence_item.evidence_id)
+            if not item.location:
+                item.location = address
+
+    async def _fill_navigation_links(
+        self,
+        items: Sequence[ItineraryItem],
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Generate Amap navigation deep links for every located item."""
+
+        nav_tool = self._registered_tool(Capability.NAV_LINK)
+        missing_warned = False
+        for item in items:
+            coords = _item_coordinates(item)
+            if coords is None:
+                continue
+            if item.map_url and item.map_url.strip().casefold().startswith("amapuri://"):
+                continue
+            if nav_tool is None:
+                if not missing_warned:
+                    _add_warning(
+                        warnings,
+                        "未注册 create-nav-link 工具，跳过高德导航链接生成。",
+                    )
+                    missing_warned = True
+                continue
+            outcome = await self._call_registered(
+                nav_tool,
+                Capability.NAV_LINK,
+                {"lon": coords[0], "lat": coords[1]},
+                context,
+            )
+            self._absorb_outcome(outcome, evidence_by_id, warnings)
+            if outcome.error is not None:
+                _add_warning(
+                    warnings,
+                    f"高德导航链接生成失败（{item.title}）：{outcome.error}",
+                )
+                continue
+            uri = _first_action_uri(outcome.evidence, outcome.data)
+            if uri is None:
+                _add_warning(
+                    warnings,
+                    f"高德导航链接生成失败（{item.title}）：未返回有效导航链接",
+                )
+                continue
+            item.map_url = uri
+            for evidence_item in outcome.evidence:
+                _append_evidence_id(item, evidence_item.evidence_id)
+
+    async def _build_daily_transit_legs(
+        self,
+        itinerary: Itinerary,
+        transport_anchors: Mapping[str, _EnrichStop],
+        destination: str | None,
+        route_mode: str,
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Build per-day route and taxi legs between actual itinerary stops."""
+
+        route_tool = self._registered_tool(Capability.ROUTE)
+        taxi_tool = self._registered_tool(Capability.TAXI_LINK)
+        days = sorted(itinerary.days, key=lambda day: (day.day, day.date))
+        if not days:
+            return
+        outbound_item = _find_outbound_transport(days[0].items)
+        outbound_anchor = (
+            transport_anchors.get(outbound_item.item_id)
+            if outbound_item is not None
+            else None
+        )
+        return_item = _find_return_transport_for_days(days)
+        return_anchor = (
+            transport_anchors.get(return_item.item_id)
+            if return_item is not None
+            else None
+        )
+        route_missing_warned = False
+        taxi_missing_warned = False
+        for day_index, day in enumerate(days):
+            is_first = day_index == 0
+            is_last = day_index == len(days) - 1
+            ordered_items = sorted(
+                day.items,
+                key=lambda item: normalize_datetime(item.start_at),
+            )
+            hotel_anchor = _find_hotel_anchor(days, day_index, destination)
+            stops: list[_EnrichStop] = []
+            if is_first and outbound_anchor is not None:
+                stops.append(outbound_anchor)
+            if not is_first and hotel_anchor is not None:
+                stops.append(hotel_anchor)
+            for item in ordered_items:
+                if item.kind is ItineraryItemType.TRANSPORT:
+                    continue
+                if (
+                    not is_first
+                    and hotel_anchor is not None
+                    and item.item_id == hotel_anchor.item_id
+                ):
+                    continue
+                stop = _stop_from_item(item, destination)
+                if stop is not None:
+                    _append_stop(stops, stop)
+            if is_last:
+                if return_anchor is not None:
+                    _append_stop(stops, return_anchor)
+            elif hotel_anchor is not None:
+                _append_stop(stops, hotel_anchor)
+
+            legs: list[TravelLeg] = []
+            for origin, target in zip(stops, stops[1:], strict=False):
+                if (
+                    origin.item_id == target.item_id
+                    and origin.lng == target.lng
+                    and origin.lat == target.lat
+                ):
+                    continue
+                if route_tool is None:
+                    if not route_missing_warned:
+                        _add_warning(
+                            warnings,
+                            "未注册 search-route 工具，跳过每日交通衔接路线查询。",
+                        )
+                        route_missing_warned = True
+                    continue
+                params: dict[str, Any] = {
+                    "origin": {
+                        "name": origin.name,
+                        "lng": origin.lng,
+                        "lat": origin.lat,
+                    },
+                    "destination": {
+                        "name": target.name,
+                        "lng": target.lng,
+                        "lat": target.lat,
+                    },
+                    "mode": route_mode,
+                }
+                origin_city = origin.city or destination
+                destination_city = target.city or destination
+                if origin_city:
+                    params["origin_city"] = origin_city
+                if destination_city:
+                    params["destination_city"] = destination_city
+                outcome = await self._call_registered(
+                    route_tool,
+                    Capability.ROUTE,
+                    params,
+                    context,
+                )
+                self._absorb_outcome(outcome, evidence_by_id, warnings)
+                if outcome.error is not None:
+                    _add_warning(
+                        warnings,
+                        f"路线查询失败（{origin.name} → {target.name}）：{outcome.error}",
+                    )
+                    continue
+                if not outcome.evidence:
+                    _add_warning(
+                        warnings,
+                        f"路线查询未返回证据（{origin.name} → {target.name}）",
+                    )
+                    continue
+                distance = _extract_route_distance_meters(
+                    [item.data for item in outcome.evidence]
+                )
+                duration = _extract_route_duration_minutes(
+                    [item.data for item in outcome.evidence]
+                )
+                leg = TravelLeg(
+                    from_item_id=origin.item_id,
+                    to_item_id=target.item_id,
+                    from_name=origin.name,
+                    to_name=target.name,
+                    mode=route_mode,
+                    distance_meters=distance,
+                    duration_minutes=duration,
+                    evidence_ids=[item.evidence_id for item in outcome.evidence],
+                    status=_route_leg_status(outcome.evidence),
+                )
+                if taxi_tool is not None:
+                    taxi_outcome = await self._call_registered(
+                        taxi_tool,
+                        Capability.TAXI_LINK,
+                        {
+                            "slon": origin.lng,
+                            "slat": origin.lat,
+                            "sname": origin.name,
+                            "dlon": target.lng,
+                            "dlat": target.lat,
+                            "dname": target.name,
+                        },
+                        context,
+                    )
+                    self._absorb_outcome(taxi_outcome, evidence_by_id, warnings)
+                    taxi_uri = _first_action_uri(
+                        taxi_outcome.evidence,
+                        taxi_outcome.data,
+                    )
+                    if taxi_outcome.error is not None:
+                        _add_warning(
+                            warnings,
+                            f"打车唤端链接生成失败（{origin.name} → {target.name}）："
+                            f"{taxi_outcome.error}",
+                        )
+                    elif taxi_uri is None:
+                        _add_warning(
+                            warnings,
+                            f"打车唤端链接生成失败（{origin.name} → {target.name}）："
+                            "未返回链接",
+                        )
+                    else:
+                        leg.taxi_url = taxi_uri
+                        for evidence_item in taxi_outcome.evidence:
+                            if evidence_item.evidence_id not in leg.evidence_ids:
+                                leg.evidence_ids.append(evidence_item.evidence_id)
+                elif not taxi_missing_warned:
+                    _add_warning(
+                        warnings,
+                        "未注册 create-taxi-link 工具，跳过打车唤端链接生成。",
+                    )
+                    taxi_missing_warned = True
+                legs.append(leg)
+            day.transit_legs = legs
+
+    async def _create_personal_map(
+        self,
+        itinerary: Itinerary,
+        destination: str | None,
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Create a personal Amap map from the final itinerary POI points."""
+
+        line_list: list[dict[str, Any]] = []
+        for day in sorted(itinerary.days, key=lambda value: (value.day, value.date)):
+            points: list[dict[str, Any]] = []
+            for item in day.items:
+                if not _is_amap_poi_item(item):
+                    continue
+                coords = _item_coordinates(item)
+                if coords is None or item.external_id is None:
+                    continue
+                points.append(
+                    {
+                        "name": item.title,
+                        "lon": coords[0],
+                        "lat": coords[1],
+                        "poiId": item.external_id,
+                    }
+                )
+            if points:
+                line_list.append(
+                    {
+                        "title": day.title or f"第 {day.day} 天",
+                        "pointInfoList": points,
+                    }
+                )
+        if not line_list:
+            _add_warning(warnings, "行程缺少可用的高德 POI 点位，跳过专属地图生成。")
+            return
+        tool = self._registered_tool(Capability.PERSONAL_MAP)
+        if tool is None:
+            _add_warning(warnings, "未注册 create-personal-map 工具，跳过高德专属地图生成。")
+            return
+        org_name = itinerary.title.strip()
+        if not org_name:
+            destinations = "、".join(
+                dest.strip() for dest in itinerary.destinations if dest.strip()
+            )
+            org_name = f"{destinations or destination or '行程'}行程"
+        outcome = await self._call_registered(
+            tool,
+            Capability.PERSONAL_MAP,
+            {"org_name": org_name, "line_list": line_list},
+            context,
+        )
+        self._absorb_outcome(outcome, evidence_by_id, warnings)
+        if outcome.error is not None:
+            _add_warning(warnings, f"高德专属地图生成失败：{outcome.error}")
+            return
+        uri = _first_action_uri(outcome.evidence, outcome.data)
+        if uri is None:
+            _add_warning(warnings, "高德专属地图生成失败：未返回有效链接。")
+            return
+        itinerary.personal_map_url = uri
+
+    async def _search_nearby_poi(
+        self,
+        itinerary: Itinerary,
+        interests: Sequence[str],
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Search nearby Amap POIs around the final hotel or first POI."""
+
+        days = sorted(itinerary.days, key=lambda value: (value.day, value.date))
+        chosen: ItineraryItem | None = None
+        for day in days:
+            for item in sorted(
+                day.items,
+                key=lambda value: normalize_datetime(value.start_at),
+            ):
+                if (
+                    item.kind is ItineraryItemType.HOTEL
+                    and _item_coordinates(item) is not None
+                ):
+                    chosen = item
+                    break
+            if chosen is not None:
+                break
+        if chosen is None:
+            for day in days:
+                for item in sorted(
+                    day.items,
+                    key=lambda value: normalize_datetime(value.start_at),
+                ):
+                    if (
+                        item.kind in {ItineraryItemType.ATTRACTION, ItineraryItemType.MEAL}
+                        and _item_coordinates(item) is not None
+                    ):
+                        chosen = item
+                        break
+                if chosen is not None:
+                    break
+        if chosen is None:
+            _add_warning(warnings, "行程缺少可用坐标，跳过周边搜索。")
+            return
+        tool = self._registered_tool(Capability.NEARBY)
+        if tool is None:
+            _add_warning(warnings, "未注册 search-nearby 工具，跳过周边搜索。")
+            return
+        coords = _item_coordinates(chosen)
+        if coords is None:
+            return
+        keyword = next(
+            (interest.strip() for interest in interests if interest.strip()),
+            "美食",
+        )
+        outcome = await self._call_registered(
+            tool,
+            Capability.NEARBY,
+            {
+                "keyword": keyword,
+                "location": f"{coords[0]},{coords[1]}",
+                "radius": 2000,
+            },
+            context,
+        )
+        self._absorb_outcome(outcome, evidence_by_id, warnings)
+        if outcome.error is not None:
+            _add_warning(warnings, f"周边搜索失败：{outcome.error}")
 
     def _record_failure(
         self,
@@ -889,6 +1638,628 @@ class ResearchAgent:
             )
             candidate_items.append(candidate)
         return evidence_items, candidate_items
+
+
+def _add_warning(warnings: list[str], message: str) -> None:
+    """Append a warning once while preserving deterministic order."""
+
+    cleaned = message.strip()
+    if cleaned and cleaned not in warnings:
+        warnings.append(cleaned)
+
+
+def _append_unique(values: list[str], value: str) -> None:
+    """Append a non-empty string to a list if it is not already present."""
+
+    cleaned = value.strip()
+    if cleaned and cleaned not in values:
+        values.append(cleaned)
+
+
+def _enrich_destination(
+    itinerary: Itinerary,
+    task: ResearchTask | None,
+    request: TravelRequest | None,
+) -> str | None:
+    """Resolve the destination city used as a route/geocode fallback."""
+
+    if task is not None and task.destinations:
+        return task.destinations[0]
+    if request is not None and request.constraints.destinations:
+        return request.constraints.destinations[0]
+    if itinerary.destinations:
+        return itinerary.destinations[0]
+    for day in itinerary.days:
+        for item in day.items:
+            if item.city and item.city.strip():
+                return item.city.strip()
+    return None
+
+
+def _enrich_interests(
+    task: ResearchTask | None,
+    request: TravelRequest | None,
+) -> list[str]:
+    """Return user interests for nearby search keyword selection."""
+
+    if task is not None and task.interests:
+        return list(task.interests)
+    if request is not None and request.constraints.interests:
+        return list(request.constraints.interests)
+    return []
+
+
+def _enrich_local_transport(
+    task: ResearchTask | None,
+    request: TravelRequest | None,
+) -> LocalTransportPreference:
+    """Return the local transport preference for route mode mapping."""
+
+    if task is not None:
+        return task.local_transport
+    if request is not None and request.constraints.local_transport is not None:
+        return request.constraints.local_transport
+    return LocalTransportPreference.FLEXIBLE
+
+
+def _is_amap_poi_item(item: ItineraryItem) -> bool:
+    """Return whether an itinerary item represents a real Amap POI."""
+
+    if item.kind is ItineraryItemType.TRANSPORT:
+        return False
+    if item.provider is None or not item.provider.strip():
+        return False
+    if item.provider.strip().casefold() not in {"amap", "gaode"}:
+        return False
+    return bool(item.external_id and item.external_id.strip())
+
+
+def _is_return_transport_item(item: ItineraryItem) -> bool:
+    """Return whether a transport item is an explicit return journey."""
+
+    if item.kind is not ItineraryItemType.TRANSPORT:
+        return False
+    if "return" in item.item_id.casefold():
+        return True
+    return any(marker in item.title for marker in ("返程", "回程"))
+
+
+def _item_coordinates(item: ItineraryItem) -> tuple[float, float] | None:
+    """Return item coordinates as (longitude, latitude) when present."""
+
+    if item.longitude is None or item.latitude is None:
+        return None
+    if not _valid_coordinates(item.longitude, item.latitude):
+        return None
+    return (item.longitude, item.latitude)
+
+
+def _apply_coordinates(item: ItineraryItem, coords: tuple[float, float]) -> None:
+    """Write validated (longitude, latitude) coordinates to an item."""
+
+    lng, lat = coords
+    if _valid_coordinates(lng, lat):
+        item.longitude = lng
+        item.latitude = lat
+
+
+def _evidence_coordinates(data: Mapping[str, Any]) -> tuple[float, float] | None:
+    """Extract validated coordinates from evidence payload data."""
+
+    return _coordinates_from_mapping(data)
+
+
+def _first_evidence_coordinates(
+    evidence_items: Sequence[Evidence],
+) -> tuple[float, float] | None:
+    """Return the first coordinates found in normalized evidence payloads."""
+
+    for item in evidence_items:
+        coords = _coordinates_from_mapping(item.data)
+        if coords is not None:
+            return coords
+    return None
+
+
+def _append_evidence_id(item: ItineraryItem, evidence_id: str) -> None:
+    """Attach an evidence id to an itinerary item without duplicates."""
+
+    if evidence_id and evidence_id not in item.evidence_ids:
+        item.evidence_ids.append(evidence_id)
+
+
+def _detail_identity_matches(evidence: Evidence, external_id: str) -> bool:
+    """Return whether a POI detail evidence record belongs to an id."""
+
+    data = evidence.data
+    for key in ("external_id", "id", "poi_id", "poiId"):
+        value = data.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            if str(value).strip() == external_id:
+                return True
+    query = evidence.query.strip()
+    if query == external_id:
+        return True
+    return "poi_id" in query and external_id in query
+
+
+def _find_detail_evidence(
+    evidence_items: Iterable[Evidence],
+    external_id: str,
+) -> list[Evidence]:
+    """Find reusable POI detail evidence for an item external id."""
+
+    matches: list[Evidence] = []
+    for evidence in evidence_items:
+        if evidence.capability is not Capability.POI_DETAIL:
+            continue
+        if evidence.status in {
+            EvidenceStatus.UNAVAILABLE,
+            EvidenceStatus.CONFLICTING,
+        }:
+            continue
+        if _detail_identity_matches(evidence, external_id):
+            matches.append(evidence)
+    return matches
+
+
+def _first_string(data: Mapping[str, Any], keys: Sequence[str]) -> str | None:
+    """Return the first non-empty string field among keys."""
+
+    for key in keys:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _looks_like_address(value: str) -> bool:
+    """Heuristically detect a structured street address."""
+
+    markers = (
+        "省",
+        "市",
+        "区",
+        "县",
+        "路",
+        "街",
+        "巷",
+        "弄",
+        "大道",
+        "广场",
+        "大厦",
+        "号",
+    )
+    return any(marker in value for marker in markers)
+
+
+def _merge_item_location(
+    existing: str | None,
+    detail_location: str,
+    information_status: InformationStatus,
+) -> str:
+    """Keep existing descriptions unless detail provides a fuller address."""
+
+    if existing is None or not existing.strip():
+        return detail_location
+    current = existing.strip()
+    if current == detail_location:
+        return current
+    if information_status is InformationStatus.USER_PROVIDED:
+        return current
+    if any(marker in current for marker in ("→", "->", "—>", "往返")):
+        return current
+    if _looks_like_address(current) and len(current) >= len(detail_location):
+        return current
+    if len(detail_location) >= len(current) or _looks_like_address(detail_location):
+        return detail_location
+    return current
+
+
+def _apply_detail_evidence(item: ItineraryItem, evidence: Evidence) -> None:
+    """Backfill coordinates and location on an item from detail evidence."""
+
+    coords = _coordinates_from_mapping(evidence.data)
+    if coords is not None:
+        _apply_coordinates(item, coords)
+    detail_location = _first_string(
+        evidence.data,
+        ("address", "formatted_address", "name"),
+    )
+    if detail_location:
+        item.location = _merge_item_location(
+            item.location,
+            detail_location,
+            item.information_status,
+        )
+
+
+def _find_geocode_evidence(
+    evidence_items: Iterable[Evidence],
+    address: str,
+    city: str | None,
+) -> Evidence | None:
+    """Find reusable geocode evidence matching an address and city."""
+
+    target = address.strip()
+    if not target:
+        return None
+    city_text = city.strip() if city else ""
+    for evidence in evidence_items:
+        if evidence.capability is not Capability.GEOCODE:
+            continue
+        if evidence.status in {
+            EvidenceStatus.UNAVAILABLE,
+            EvidenceStatus.CONFLICTING,
+        }:
+            continue
+        if _coordinates_from_mapping(evidence.data) is None:
+            continue
+        names = [
+            _first_string(evidence.data, ("name",)),
+            _first_string(evidence.data, ("address",)),
+            _first_string(evidence.data, ("formatted_address",)),
+        ]
+        if not any(name is not None and name == target for name in names):
+            continue
+        data_city = evidence.data.get("city")
+        if (
+            city_text
+            and isinstance(data_city, str)
+            and data_city.strip()
+            and data_city.strip() != city_text
+        ):
+            continue
+        return evidence
+    return None
+
+
+def _geocode_params(address: str, city: str | None) -> dict[str, Any]:
+    """Build geocode parameters without sending an empty optional city."""
+
+    params: dict[str, Any] = {"address": address}
+    if city and city.strip():
+        params["city"] = city.strip()
+    return params
+
+
+_STATION_TIME_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z]{2,15})\s*\d{1,2}[:：]\d{2}\s*"
+    r"(?:→|->|—>|至|到)\s*([\u4e00-\u9fa5A-Za-z]{2,15})\s*\d{1,2}[:：]\d{2}"
+)
+_STATION_ARROW_RE = re.compile(
+    r"([\u4e00-\u9fa5A-Za-z]{2,15})\s*(?:→|->|—>|至|到)\s*"
+    r"([\u4e00-\u9fa5A-Za-z]{2,15})"
+)
+
+
+def _extract_station_names(
+    item: ItineraryItem,
+) -> tuple[str | None, str | None]:
+    """Extract (from_station, to_station) from transport item text."""
+
+    texts = [item.location or "", item.title]
+    for text in texts:
+        if not text.strip():
+            continue
+        match = _STATION_TIME_RE.search(text) or _STATION_ARROW_RE.search(text)
+        if match is None:
+            continue
+        origin = match.group(1).strip()
+        destination = match.group(2).strip()
+        if origin and destination:
+            return origin, destination
+    location = (item.location or "").strip()
+    if (
+        location
+        and len(location) <= 20
+        and not any(marker in location for marker in ("，", ",", "。", ";", "；", "|"))
+    ):
+        return location, location
+    return None, None
+
+
+def _find_outbound_transport(
+    items: Sequence[ItineraryItem],
+) -> ItineraryItem | None:
+    """Return the first non-return transport item on the first itinerary day."""
+
+    ordered = sorted(items, key=lambda item: normalize_datetime(item.start_at))
+    for item in ordered:
+        if (
+            item.kind is ItineraryItemType.TRANSPORT
+            and not _is_return_transport_item(item)
+        ):
+            return item
+    return None
+
+
+def _find_return_transport_for_days(
+    days: Sequence[ItineraryDay],
+) -> ItineraryItem | None:
+    """Return the explicit or final-day return transport item, if any."""
+
+    if not days:
+        return None
+    last_day = days[-1]
+    ordered = sorted(
+        last_day.items,
+        key=lambda item: normalize_datetime(item.start_at),
+    )
+    transports = [
+        item for item in ordered if item.kind is ItineraryItemType.TRANSPORT
+    ]
+    marked = [item for item in transports if _is_return_transport_item(item)]
+    if marked:
+        return marked[-1]
+    if last_day.day > 1 and transports:
+        return transports[-1]
+    if len(transports) >= 2:
+        return transports[-1]
+    return None
+
+
+def _stop_from_item(
+    item: ItineraryItem,
+    destination: str | None,
+) -> _EnrichStop | None:
+    """Build a route stop from an itinerary item with coordinates."""
+
+    coords = _item_coordinates(item)
+    if coords is None:
+        return None
+    return _EnrichStop(
+        item_id=item.item_id,
+        name=item.title,
+        city=item.city or destination,
+        lng=coords[0],
+        lat=coords[1],
+    )
+
+
+def _append_stop(stops: list[_EnrichStop], stop: _EnrichStop) -> None:
+    """Append a stop unless it duplicates the immediately previous stop."""
+
+    if (
+        stops
+        and stops[-1].item_id == stop.item_id
+        and stops[-1].lng == stop.lng
+        and stops[-1].lat == stop.lat
+    ):
+        return
+    stops.append(stop)
+
+
+def _find_hotel_anchor(
+    days: Sequence[ItineraryDay],
+    day_index: int,
+    destination: str | None,
+) -> _EnrichStop | None:
+    """Find today's hotel or the nearest earlier hotel with coordinates."""
+
+    def _hotel_stop(day: ItineraryDay) -> _EnrichStop | None:
+        ordered = sorted(
+            day.items,
+            key=lambda item: normalize_datetime(item.start_at),
+        )
+        for item in ordered:
+            if item.kind is ItineraryItemType.HOTEL:
+                stop = _stop_from_item(item, destination)
+                if stop is not None:
+                    return stop
+        return None
+
+    current = _hotel_stop(days[day_index])
+    if current is not None:
+        return current
+    for index in range(day_index - 1, -1, -1):
+        previous = _hotel_stop(days[index])
+        if previous is not None:
+            return previous
+    return None
+
+
+def _first_action_uri(
+    evidence_items: Sequence[Evidence],
+    data: Any,
+) -> str | None:
+    """Extract an action or amapuri deep link from evidence or raw data."""
+
+    for evidence in evidence_items:
+        if evidence.action_url and evidence.action_url.strip():
+            return evidence.action_url.strip()
+    uri = _extract_amap_uri(data)
+    if uri is not None:
+        return uri
+    for evidence in evidence_items:
+        uri = _extract_amap_uri(evidence.data) or _extract_amap_uri(
+            evidence.action_url
+        )
+        if uri is not None:
+            return uri
+    return None
+
+
+def _route_leg_status(evidence_items: Sequence[Evidence]) -> str:
+    """Map route evidence statuses to a leg status label."""
+
+    statuses = {item.status for item in evidence_items}
+    if EvidenceStatus.LIVE in statuses:
+        return EvidenceStatus.LIVE.value
+    if EvidenceStatus.CACHED in statuses:
+        return EvidenceStatus.CACHED.value
+    if EvidenceStatus.ESTIMATED in statuses:
+        return EvidenceStatus.ESTIMATED.value
+    if evidence_items:
+        return evidence_items[0].status.value
+    return EvidenceStatus.ESTIMATED.value
+
+
+_DISTANCE_NUMBER_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _parse_distance(value: Any) -> float | None:
+    """Parse a distance value into meters without inventing a value."""
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return max(0.0, float(value))
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        match = _DISTANCE_NUMBER_RE.search(text.replace(",", ""))
+        if match is None:
+            return None
+        amount = max(0.0, float(match.group(0)))
+        lowered = text.casefold()
+        if "公里" in text or lowered.endswith("km"):
+            return amount * 1000.0
+        return amount
+    return None
+
+
+def _parse_duration_minutes(value: Any) -> float | None:
+    """Parse a duration value in seconds/minutes into minutes."""
+
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return max(0.0, float(value)) / 60.0
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        match = _DISTANCE_NUMBER_RE.search(text.replace(",", ""))
+        if match is None:
+            return None
+        amount = max(0.0, float(match.group(0)))
+        lowered = text.casefold()
+        if "小时" in text or lowered.endswith("h") or "hour" in lowered:
+            return amount * 60.0
+        if "分钟" in text or "min" in lowered:
+            return amount
+        if "秒" in text or lowered.endswith("s") or "sec" in lowered:
+            return amount / 60.0
+        return amount / 60.0
+    return None
+
+
+def _recursive_distance(value: Any, *, depth: int = 0) -> float | None:
+    """Recursively find the first route distance in a payload."""
+
+    if depth > 5:
+        return None
+    if isinstance(value, Mapping):
+        for key in ("distance", "distance_meters", "distance_m", "total_distance"):
+            if key in value:
+                parsed = _parse_distance(value[key])
+                if parsed is not None:
+                    return parsed
+        for key in (
+            "routes",
+            "paths",
+            "route",
+            "result",
+            "results",
+            "transits",
+            "transit",
+            "segments",
+            "steps",
+            "data",
+        ):
+            if key in value:
+                parsed = _recursive_distance(value[key], depth=depth + 1)
+                if parsed is not None:
+                    return parsed
+        for item in value.values():
+            if isinstance(item, (Mapping, list, tuple)):
+                parsed = _recursive_distance(item, depth=depth + 1)
+                if parsed is not None:
+                    return parsed
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _recursive_distance(item, depth=depth + 1)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _recursive_duration(value: Any, *, depth: int = 0) -> float | None:
+    """Recursively find the first route duration and convert to minutes."""
+
+    if depth > 5:
+        return None
+    if isinstance(value, Mapping):
+        for key in ("duration_minutes", "duration_min", "travel_time_minutes"):
+            if key in value:
+                parsed = _parse_distance(value[key])
+                if parsed is not None:
+                    return parsed
+        for key in ("duration_seconds", "duration_sec"):
+            if key in value:
+                parsed = _parse_distance(value[key])
+                if parsed is not None:
+                    return parsed / 60.0
+        for key in ("duration", "travel_time"):
+            if key in value:
+                parsed = _parse_duration_minutes(value[key])
+                if parsed is not None:
+                    return parsed
+        for key in (
+            "routes",
+            "paths",
+            "route",
+            "result",
+            "results",
+            "transits",
+            "transit",
+            "segments",
+            "steps",
+            "data",
+        ):
+            if key in value:
+                parsed = _recursive_duration(value[key], depth=depth + 1)
+                if parsed is not None:
+                    return parsed
+        for item in value.values():
+            if isinstance(item, (Mapping, list, tuple)):
+                parsed = _recursive_duration(item, depth=depth + 1)
+                if parsed is not None:
+                    return parsed
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            parsed = _recursive_duration(item, depth=depth + 1)
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _extract_route_distance_meters(
+    data_values: Sequence[Mapping[str, Any]],
+) -> float | None:
+    """Return route distance in meters from normalized evidence data."""
+
+    for data in data_values:
+        parsed = _recursive_distance(data)
+        if parsed is not None:
+            return parsed
+    return None
+
+
+def _extract_route_duration_minutes(
+    data_values: Sequence[Mapping[str, Any]],
+) -> float | None:
+    """Return route duration in minutes from normalized evidence data."""
+
+    for data in data_values:
+        parsed = _recursive_duration(data)
+        if parsed is not None:
+            return parsed
+    return None
 
 
 def _parse_mcp_envelope(data: Any) -> NormalizedMCPResult | None:

@@ -175,6 +175,54 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
         assert len(paused_values["itinerary"].days) == 5
         assert paused_values["evidence"]
         assert paused_values["candidates"]
+        itinerary = paused_values["itinerary"]
+        amap_items = [
+            item
+            for day in itinerary.days
+            for item in day.items
+            if item.provider == "amap"
+        ]
+        assert amap_items
+        evidence_by_id = {
+            item.evidence_id: item for item in paused_values["evidence"]
+        }
+        for item in amap_items:
+            assert item.latitude is not None
+            assert item.longitude is not None
+            assert item.map_url is not None
+            assert item.map_url.startswith("amapuri://navi")
+            linked = {
+                evidence_by_id[evidence_id].capability
+                for evidence_id in item.evidence_ids
+                if evidence_id in evidence_by_id
+            }
+            assert Capability.POI_DETAIL in linked
+            assert Capability.NAV_LINK in linked
+        assert itinerary.personal_map_url is not None
+        assert itinerary.personal_map_url.startswith("amapuri://workInAmap")
+        assert any(day.transit_legs for day in itinerary.days)
+        selected_ids = {item.external_id for item in amap_items}
+        detail_ids = {
+            params["poi_id"] for params, _context in tools["get-poi-detail"].calls
+        }
+        assert detail_ids == selected_ids
+        nav_calls = [params for params, _context in tools["create-nav-link"].calls]
+        for item in amap_items[:1]:
+            assert any(
+                params["lon"] == item.longitude
+                and params["lat"] == item.latitude
+                for params in nav_calls
+            )
+        personal_params = tools["create-personal-map"].calls[0][0]
+        personal_ids = {
+            point["poiId"]
+            for line in personal_params["line_list"]
+            for point in line["pointInfoList"]
+        }
+        assert personal_ids == selected_ids
+        assert "enrich" in [
+            entry.node for entry in paused_values["runtime"].node_trace
+        ]
 
         final = graph.invoke(Command(resume={"decision": "approve"}), config)
 
@@ -194,6 +242,7 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
         "clarify",
         "research",
         "plan",
+        "enrich",
         "validate",
         "request_approval",
         "approval",

@@ -246,6 +246,9 @@ class ItineraryItem(DomainModel):
     source_url: str | None = None
     action_url: str | None = None
     link_type: LinkType = LinkType.NONE
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
+    map_url: str | None = None
     notes: list[str] = Field(default_factory=list)
 
     @model_validator(mode="after")
@@ -256,6 +259,21 @@ class ItineraryItem(DomainModel):
         return self
 
 
+class TravelLeg(DomainModel):
+    """Transport leg between consecutive itinerary stops with evidence."""
+
+    from_item_id: str | None = None
+    to_item_id: str | None = None
+    from_name: str = Field(min_length=1)
+    to_name: str = Field(min_length=1)
+    mode: str | None = None
+    distance_meters: float | None = Field(default=None, ge=0)
+    duration_minutes: float | None = Field(default=None, ge=0)
+    evidence_ids: list[str] = Field(default_factory=list)
+    taxi_url: str | None = None
+    status: str = "estimated"
+
+
 class ItineraryDay(DomainModel):
     """One day of the itinerary timeline."""
 
@@ -263,6 +281,7 @@ class ItineraryDay(DomainModel):
     date: date
     title: str = ""
     items: list[ItineraryItem] = Field(default_factory=list)
+    transit_legs: list[TravelLeg] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
 
 
@@ -276,6 +295,7 @@ class Itinerary(DomainModel):
     destinations: list[str] = Field(default_factory=list)
     date_range: DateRange | None = None
     days: list[ItineraryDay] = Field(default_factory=list)
+    personal_map_url: str | None = None
     budget: Budget
     assumptions: list[str] = Field(default_factory=list)
     risks: list[str] = Field(default_factory=list)

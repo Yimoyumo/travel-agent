@@ -17,7 +17,9 @@ from typing import Any
 
 from travel_agent.domain.enums import (
     BookingStatus,
+    BudgetCategory,
     Capability,
+    EvidenceStatus,
     InformationStatus,
     ItineraryItemType,
 )
@@ -141,6 +143,92 @@ _AMAP_FACT_FIELDS: tuple[tuple[str, str], ...] = (
     ("org_name", "地图名称"),
 )
 _AMAP_DISCLAIMER = "仅用于跳转/唤起高德，不自动下单或支付。"
+
+_ITEM_KIND_LABELS: dict[ItineraryItemType, str] = {
+    ItineraryItemType.TRANSPORT: "交通",
+    ItineraryItemType.ATTRACTION: "景点",
+    ItineraryItemType.HOTEL: "住宿",
+    ItineraryItemType.TICKET: "门票",
+    ItineraryItemType.MEAL: "餐饮",
+    ItineraryItemType.FREE_TIME: "自由活动",
+    ItineraryItemType.OTHER: "其他",
+}
+_CAPABILITY_LABELS: dict[Capability, str] = {
+    Capability.TRAIN: "火车",
+    Capability.ROUTE: "路线",
+    Capability.WEATHER: "天气",
+    Capability.POI: "地点",
+    Capability.HOTEL: "酒店",
+    Capability.TICKET: "门票",
+    Capability.WEB: "网页",
+    Capability.GEOCODE: "地理编码",
+    Capability.REVERSE_GEOCODE: "逆地理编码",
+    Capability.POI_DETAIL: "地点详情",
+    Capability.NEARBY: "周边",
+    Capability.DISTANCE: "距离",
+    Capability.NAV_LINK: "导航链接",
+    Capability.TAXI_LINK: "打车链接",
+    Capability.PERSONAL_MAP: "专属地图",
+}
+_BUDGET_CATEGORY_LABELS: dict[BudgetCategory, str] = {
+    BudgetCategory.TRANSPORTATION: "交通",
+    BudgetCategory.ACCOMMODATION: "住宿",
+    BudgetCategory.TICKETS: "门票",
+    BudgetCategory.LOCAL_TRANSPORT: "市内交通",
+    BudgetCategory.FOOD: "餐饮",
+    BudgetCategory.OTHER: "其他",
+}
+_EVIDENCE_STATUS_LABELS: dict[EvidenceStatus, str] = {
+    EvidenceStatus.LIVE: "实时",
+    EvidenceStatus.CACHED: "缓存",
+    EvidenceStatus.ESTIMATED: "估算",
+    EvidenceStatus.UNAVAILABLE: "不可用",
+    EvidenceStatus.CONFLICTING: "冲突",
+}
+_PROVIDER_LABELS: dict[str, str] = {
+    "amap": "高德",
+    "12306": "12306",
+    "fliggy": "飞猪",
+    "trip.com": "Trip.com",
+    "tavily": "Tavily",
+}
+_MODE_LABELS: dict[str, str] = {
+    "bus": "公交",
+    "公交": "公交",
+    "subway": "地铁",
+    "metro": "地铁",
+    "地铁": "地铁",
+    "walk": "步行",
+    "walking": "步行",
+    "步行": "步行",
+    "drive": "驾车",
+    "driving": "驾车",
+    "car": "驾车",
+    "驾车": "驾车",
+    "taxi": "打车",
+    "打车": "打车",
+    "bike": "骑行",
+    "bicycle": "骑行",
+    "cycling": "骑行",
+    "骑行": "骑行",
+    "train": "火车",
+    "rail": "火车",
+    "火车": "火车",
+    "flight": "飞机",
+    "飞机": "飞机",
+}
+_LEG_STATUS_LABELS: dict[str, str] = {
+    "live": "实时",
+    "cached": "缓存",
+    "estimated": "估算",
+    "unavailable": "不可用",
+    "conflicting": "冲突",
+}
+_FREE_ITEM_NOTE = "免费项目（无需购票；如需场馆预约请以官方要求为准）"
+_HOTEL_PRICE_NOTE = "查询价，房型/是否含税/取消政策待确认"
+_TRANSPORT_NOTE = "票价/余票/座席以 12306 或承运方为准"
+_TICKET_NOTE = "门票价格/预约规则待确认"
+_MAX_NEARBY_IN_VIEW = 5
 
 
 def normalize_formats(formats: Iterable[str]) -> list[str]:
@@ -273,6 +361,101 @@ def _booking_status(status: BookingStatus) -> str:
     return f"{label} (`{status.value}`)"
 
 
+def _booking_label(status: BookingStatus) -> str:
+    return _BOOKING_LABELS.get(status, status.value)
+
+
+def _item_kind_label(kind: ItineraryItemType) -> str:
+    return _ITEM_KIND_LABELS.get(kind, kind.value)
+
+
+def _budget_category_label(category: BudgetCategory) -> str:
+    return _BUDGET_CATEGORY_LABELS.get(category, category.value)
+
+
+def _capability_label(capability: Capability) -> str:
+    label = _CAPABILITY_LABELS.get(capability)
+    if label is None:
+        return capability.value
+    return f"{label} ({capability.value})"
+
+
+def _evidence_status_label(status: EvidenceStatus) -> str:
+    label = _EVIDENCE_STATUS_LABELS.get(status)
+    if label is None:
+        return status.value
+    return f"{label} ({status.value})"
+
+
+def _provider_label(provider: str | None) -> str:
+    if provider is None or not provider.strip():
+        return "来源"
+    cleaned = _clean(provider)
+    return _PROVIDER_LABELS.get(cleaned.casefold(), cleaned)
+
+
+def _mode_label(mode: str | None) -> str:
+    if mode is None or not mode.strip():
+        return "待确认"
+    cleaned = _clean(mode)
+    return _MODE_LABELS.get(cleaned.casefold(), cleaned)
+
+
+def _leg_status_label(status: str) -> str:
+    cleaned = _clean(status)
+    return _LEG_STATUS_LABELS.get(cleaned.casefold(), "待确认")
+
+
+def _is_free_item(item: ItineraryItem) -> bool:
+    return item.cost_known and item.cost <= 0
+
+
+def _hotel_stay_text(itinerary: Itinerary) -> str:
+    date_range = itinerary.date_range
+    if date_range is None:
+        return "入住日期/离店日期/晚数未提供"
+    return (
+        f"入住日期 {date_range.start_date.isoformat()} · "
+        f"离店日期 {date_range.end_date.isoformat()} · "
+        f"共 {date_range.nights} 晚"
+    )
+
+
+def _item_booking_line_markdown(item: ItineraryItem) -> str:
+    if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+        return f"- 预订说明: {_FREE_ITEM_NOTE}"
+    return f"- 预订状态: {_booking_status(item.booking_status)}"
+
+
+def _item_guidance_lines(itinerary: Itinerary, item: ItineraryItem) -> list[str]:
+    lines: list[str] = []
+    if item.kind is ItineraryItemType.HOTEL:
+        lines.append(f"- 住宿信息: {_hotel_stay_text(itinerary)}")
+        lines.append(f"- 预订提示: {_HOTEL_PRICE_NOTE}")
+    elif item.kind is ItineraryItemType.TRANSPORT:
+        lines.append(f"- 预订提示: {_TRANSPORT_NOTE}")
+    elif item.kind is ItineraryItemType.TICKET:
+        lines.append(f"- 预订提示: {_TICKET_NOTE}")
+    return lines
+
+
+def _item_guidance_pairs(
+    itinerary: Itinerary,
+    item: ItineraryItem,
+) -> list[tuple[str, str]]:
+    pairs: list[tuple[str, str]] = []
+    if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+        pairs.append(("预订说明", _FREE_ITEM_NOTE))
+    if item.kind is ItineraryItemType.HOTEL:
+        pairs.append(("住宿信息", _hotel_stay_text(itinerary)))
+        pairs.append(("酒店提示", _HOTEL_PRICE_NOTE))
+    elif item.kind is ItineraryItemType.TRANSPORT:
+        pairs.append(("交通提示", _TRANSPORT_NOTE))
+    elif item.kind is ItineraryItemType.TICKET:
+        pairs.append(("门票提示", _TICKET_NOTE))
+    return pairs
+
+
 def _markdown_link(label: str, url: str | None) -> str:
     if url is None or not url.strip():
         return "无"
@@ -385,27 +568,28 @@ def _render_day_transit_markdown(
 
 
 def _render_evidence_block(evidence: Sequence[Evidence]) -> list[str]:
-    lines: list[str] = []
     if not evidence:
         return ["- 无"]
+    lines: list[str] = []
     for item in evidence:
-        heading = f"{item.evidence_id} · {item.provider}"
+        parts: list[str] = [
+            f"`{_clean(item.evidence_id)}`",
+            f"来源: {_clean(item.provider)}",
+            f"能力: {_clean(_capability_label(item.capability))}",
+            f"状态: {_clean(_evidence_status_label(item.status))}",
+        ]
         if item.title:
-            heading += f" · {_clean(item.title)}"
-        lines.append(f"### {heading}")
-        lines.append(f"- 能力: `{item.capability.value}`")
-        lines.append(f"- 证据状态: `{item.status.value}`")
-        if item.query:
-            lines.append(f"- 查询: {_clean(item.query)}")
-        lines.append(f"- 获取时间: {_time_text(item.fetched_at)}")
-        if item.ttl is not None:
-            lines.append(f"- 有效期: {item.ttl}s")
-        lines.append(f"- 链接类型: `{item.link_type.value}`")
-        lines.append(f"- 来源链接: {_markdown_link(item.provider, item.source_url)}")
-        lines.append(
-            f"- 跳转链接: {_markdown_link(item.action_url or '跳转', item.action_url)}"
-        )
-        lines.append("")
+            parts.append(f"标题: {_clean(item.title)}")
+        query_text = _readable_query(item)
+        if query_text:
+            parts.append(f"查询: {query_text}")
+        if item.source_url:
+            parts.append(
+                f"来源链接: {_markdown_link(item.provider or '来源', item.source_url)}"
+            )
+        if item.action_url:
+            parts.append(f"跳转链接: {_markdown_link('跳转', item.action_url)}")
+        lines.append("- " + " · ".join(parts))
     return lines
 
 
@@ -460,6 +644,158 @@ def _is_amap_deeplink(url: str | None) -> bool:
     return bool(url and url.strip().casefold().startswith("amapuri://"))
 
 
+def _point_text(value: object) -> str | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        cleaned = _clean(value)
+        if not cleaned:
+            return None
+        if cleaned.startswith(("{", "[")):
+            try:
+                parsed = json.loads(cleaned)
+            except (json.JSONDecodeError, TypeError):
+                return cleaned
+            return _point_text(parsed) or cleaned
+        return cleaned
+    if isinstance(value, Mapping):
+        name: str | None = None
+        for key in ("name", "title", "address", "keyword"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                name = _clean(candidate)
+                break
+        location: str | None = None
+        for key in ("location", "coordinate", "coordinates", "coords"):
+            candidate = value.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                location = _clean(candidate)
+                break
+        if location is None:
+            lon = value.get("lon", value.get("lng", value.get("longitude")))
+            lat = value.get("lat", value.get("latitude"))
+            if isinstance(lon, (str, int, float)) and not isinstance(lon, bool) and isinstance(
+                lat, (str, int, float)
+            ) and not isinstance(lat, bool):
+                location = f"{_clean(lon)},{_clean(lat)}"
+        if name and location:
+            return f"{name}（{location}）"
+        return name or location
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+        if len(value) == 2 and all(
+            isinstance(entry, (int, float)) and not isinstance(entry, bool)
+            for entry in value
+        ):
+            return f"{_clean(value[0])},{_clean(value[1])}"
+        parts = [part for entry in value if (part := _point_text(entry))]
+        return "、".join(parts) or None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return _clean(value)
+    return None
+
+
+def _route_endpoints_text(*sources: Mapping[str, Any]) -> str | None:
+    origin: str | None = None
+    destination: str | None = None
+    for source in sources:
+        if origin is None:
+            for key in ("origin", "from", "start"):
+                candidate = _point_text(source.get(key))
+                if candidate:
+                    origin = candidate
+                    break
+        if destination is None:
+            for key in ("destination", "to", "end"):
+                candidate = _point_text(source.get(key))
+                if candidate:
+                    destination = candidate
+                    break
+    if origin and destination:
+        return f"{origin} → {destination}"
+    return None
+
+
+def _query_scalar_parts(source: Mapping[str, Any]) -> list[str]:
+    parts: list[str] = []
+    for key in (
+        "keyword",
+        "city",
+        "name",
+        "address",
+        "location",
+        "date",
+        "start_date",
+        "end_date",
+        "mode",
+        "type",
+    ):
+        value = _amap_scalar_text(source.get(key))
+        if value and value not in parts:
+            parts.append(value)
+    return parts
+
+
+def _readable_query(item: Evidence) -> str:
+    raw = item.query.strip()
+    if not raw:
+        return ""
+    if not raw.startswith(("{", "[")):
+        return raw if len(raw) <= 120 else f"{raw[:117]}…"
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return _clean(item.title) if item.title else "已提供查询参数"
+    if isinstance(parsed, Mapping):
+        endpoints = _route_endpoints_text(parsed, item.data)
+        if endpoints:
+            return endpoints
+        parts = _query_scalar_parts(parsed)
+        if parts:
+            joined = " · ".join(parts)
+            return joined if len(joined) <= 120 else f"{joined[:117]}…"
+        if item.title:
+            return _clean(item.title)
+        return "已提供查询参数"
+    if isinstance(parsed, Sequence) and not isinstance(parsed, (str, bytes)):
+        coordinates = _point_text(parsed)
+        if coordinates:
+            return coordinates
+    return _clean(item.title) if item.title else "已提供查询参数"
+
+
+def _limit_amap_group_items(
+    items: Sequence[Evidence],
+) -> tuple[list[Evidence], int]:
+    visible: list[Evidence] = []
+    nearby_shown = 0
+    hidden = 0
+    for item in items:
+        if item.capability is Capability.NEARBY:
+            if nearby_shown >= _MAX_NEARBY_IN_VIEW:
+                hidden += 1
+                continue
+            nearby_shown += 1
+        visible.append(item)
+    return visible, hidden
+
+
+def _associated_evidence_ids(itinerary: Itinerary) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for day in itinerary.days:
+        for item in day.items:
+            for evidence_id in item.evidence_ids:
+                if evidence_id not in seen:
+                    seen.add(evidence_id)
+                    ordered.append(evidence_id)
+        for leg in day.transit_legs:
+            for evidence_id in leg.evidence_ids:
+                if evidence_id not in seen:
+                    seen.add(evidence_id)
+                    ordered.append(evidence_id)
+    return ordered
+
+
 def _render_amap_evidence_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence],
@@ -482,7 +818,8 @@ def _render_amap_evidence_markdown(
             lines.append("")
         if title == "高德唤端链接":
             lines.append(f"- 提示：{_AMAP_DISCLAIMER}")
-        for item in items:
+        visible_items, hidden_nearby = _limit_amap_group_items(items)
+        for item in visible_items:
             heading = (
                 f"- 证据 `{_clean(item.evidence_id)}` · 供应商 `{_clean(item.provider)}` · "
                 f"能力 `{item.capability.value}` · 状态 `{item.status.value}`"
@@ -490,8 +827,9 @@ def _render_amap_evidence_markdown(
             if item.title:
                 heading += f" · 标题: {_clean(item.title)}"
             lines.append(heading)
-            if item.query:
-                lines.append(f"  - 查询: {_clean(item.query)}")
+            query_text = _readable_query(item)
+            if query_text:
+                lines.append(f"  - 查询: {query_text}")
             facts = _amap_fact_pairs(item.data)
             if facts:
                 lines.append(
@@ -505,6 +843,8 @@ def _render_amap_evidence_markdown(
             lines.append(
                 f"  - 跳转链接: {_markdown_link(action_label, item.action_url)}"
             )
+        if hidden_nearby > 0:
+            lines.append(f"- 其余 {hidden_nearby} 条见 evidence.json")
         lines.append("")
     return lines
 
@@ -586,7 +926,7 @@ def render_itinerary_markdown(
                 lines.append(f"- 项目 ID: `{item.item_id}`")
                 lines.append(f"- 时间: {_time_range(item)}")
                 lines.append(f"- 信息状态: {_info_status(item.information_status)}")
-                lines.append(f"- 预订状态: {_booking_status(item.booking_status)}")
+                lines.append(_item_booking_line_markdown(item))
                 if item.city:
                     lines.append(f"- 城市: {_clean(item.city)}")
                 if item.location:
@@ -596,6 +936,7 @@ def render_itinerary_markdown(
                     external = _clean(item.external_id) if item.external_id else "未提供"
                     lines.append(f"- 供应商/外部 ID: {provider} / {external}")
                 lines.append(f"- 费用: {_item_cost_text(item)}")
+                lines.extend(_item_guidance_lines(itinerary, item))
                 evidence_text = (
                     ", ".join(f"`{eid}`" for eid in item.evidence_ids)
                     if item.evidence_ids
@@ -673,18 +1014,32 @@ def render_itinerary_markdown(
         lines.append("- 无待预订项")
     else:
         for day_number, day_date, item in booking_items:
+            if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+                booking_text = _FREE_ITEM_NOTE
+            else:
+                booking_text = _booking_status(item.booking_status)
+            guidance = "；".join(
+                _item_guidance_lines(itinerary, item)
+            )
+            extra = f"; {guidance}" if guidance else ""
             lines.append(
                 f"- 第 {day_number} 天（{day_date}）`{item.kind.value}` "
-                f"{_clean(item.title)} — {_booking_status(item.booking_status)}; "
+                f"{_clean(item.title)} — {booking_text}{extra}; "
                 f"跳转={_markdown_link(item.action_url or '跳转', item.action_url)}"
             )
-    lines.extend(
-        [
-            "",
-            "## 证据与来源",
-            "",
-            *_render_evidence_block(evidence),
-        ]
+    associated_ids = _associated_evidence_ids(itinerary)
+    associated_evidence = [
+        evidence_by_id[evidence_id]
+        for evidence_id in associated_ids
+        if evidence_id in evidence_by_id
+    ]
+    lines.extend(["", "## 证据与来源", ""])
+    if associated_evidence:
+        lines.extend(_render_evidence_block(associated_evidence))
+    else:
+        lines.append("- 当前行程暂无关联证据。")
+    lines.append(
+        f"- 完整检索证据共 {len(evidence)} 条，已保存在 `evidence.json`。"
     )
     return "\n".join(lines).rstrip() + "\n"
 
@@ -806,9 +1161,10 @@ def render_booking_checklist_markdown(
         lines.append(f"- 项目 ID: `{item.item_id}`")
         lines.append(f"- 类型: `{item.kind.value}`")
         lines.append(f"- 时间: {_time_range(item)}")
-        lines.append(f"- 预订状态: {_booking_status(item.booking_status)}")
+        lines.append(_item_booking_line_markdown(item))
         lines.append(f"- 信息状态: {_info_status(item.information_status)}")
         lines.append(f"- 费用: {_item_cost_text(item)}")
+        lines.extend(_item_guidance_lines(itinerary, item))
         if item.provider or item.external_id:
             provider = _clean(item.provider) if item.provider else "未提供"
             external = _clean(item.external_id) if item.external_id else "未提供"
@@ -1178,13 +1534,11 @@ code {
   border: 1px solid var(--line);
   border-radius: 999px;
 }
-.badge .badge-code { color: var(--muted); font-size: 0.74rem; }
 .badge.is-live { background: #e3f4ef; border-color: #b9dfd4; }
 .badge.is-warn { background: var(--warn-soft); border-color: #efd39b; }
 .badge.is-danger { background: var(--danger-soft); border-color: #efbcc3; }
 .item-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
-.item-details > summary,
-.evidence-card > summary {
+.item-details > summary {
   cursor: pointer;
   color: var(--accent-strong);
   font-weight: 600;
@@ -1355,16 +1709,20 @@ code {
   border-left-color: #d39a2c;
   font-weight: 600;
 }
-.evidence-list { display: grid; gap: 10px; }
-.evidence-card {
+.amap-list { display: grid; gap: 10px; }
+.amap-card {
   padding: 12px 15px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
 }
-.evidence-card > summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
-.evidence-card .evidence-provider { color: var(--muted); font-weight: 500; }
-.evidence-card .evidence-title { font-weight: 500; }
+.amap-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+}
+.amap-card-head .muted { font-size: 0.84rem; font-weight: 500; }
 footer {
   margin-top: 36px;
   padding: 18px 0 32px;
@@ -1400,7 +1758,7 @@ footer {
   .disclaimer { background: #f2f2f2; }
   .js .day-panel:not(.is-active) { display: block !important; }
   .day-panel { display: block !important; break-inside: avoid; }
-  .card, .budget-line, .booking-item, .evidence-card, .note-card {
+  .card, .budget-line, .booking-item, .amap-card, .note-card {
     box-shadow: none;
     break-inside: avoid;
   }
@@ -1526,6 +1884,11 @@ def render_itinerary_html(
             f"{text(label)}</a>"
         )
 
+    def source_link(provider: str | None, url: str | None) -> str:
+        if url is None or not url.strip():
+            return '<span class="muted">无</span>'
+        return link(f"查看来源（{_provider_label(provider)}）", url)
+
     def info_badge(status: InformationStatus) -> str:
         label = _INFORMATION_LABELS.get(status, status.value)
         css_class = {
@@ -1535,20 +1898,17 @@ def render_itinerary_html(
             InformationStatus.CONFLICTING: "is-danger",
             InformationStatus.UNAVAILABLE: "is-danger",
         }.get(status, "")
-        return (
-            f'<span class="badge {css_class}">信息状态 {text(label)} '
-            f'<code class="badge-code">{text(status.value)}</code></span>'
-        )
+        return f'<span class="badge {css_class}">信息状态 {text(label)}</span>'
 
-    def booking_badge(status: BookingStatus) -> str:
+    def booking_badge(item: ItineraryItem) -> str:
+        if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+            return '<span class="badge is-live">免费项目</span>'
+        status = item.booking_status
         label = _BOOKING_LABELS.get(status, status.value)
         css_class = "is-warn" if status is BookingStatus.REQUIRES_EXTERNAL_BOOKING else ""
         if status is BookingStatus.UNAVAILABLE:
             css_class = "is-danger"
-        return (
-            f'<span class="badge {css_class}">预订状态 {text(label)} '
-            f'<code class="badge-code">{text(status.value)}</code></span>'
-        )
+        return f'<span class="badge {css_class}">预订状态 {text(label)}</span>'
 
     title = _clean(itinerary.title) if itinerary.title else f"行程 {itinerary.trip_id}"
     date_range = (
@@ -1579,17 +1939,15 @@ def render_itinerary_html(
             blocks.append("<h4>每日交通衔接</h4>")
             blocks.append('<ul class="transit-list">')
             for leg in day.transit_legs:
-                mode = text(leg.mode) if leg.mode else text("待确认")
-                evidence_text = (
-                    text("、".join(leg.evidence_ids)) if leg.evidence_ids else text("无")
-                )
+                mode = text(_mode_label(leg.mode))
+                status = text(_leg_status_label(leg.status))
                 line_parts = [
                     '<li class="transit-leg">',
                     f"<strong>{text(leg.from_name)} → {text(leg.to_name)}</strong>",
                     '<span class="transit-meta">'
                     f"方式：{mode} · 距离：{text(_distance_text(leg.distance_meters))} · "
                     f"耗时：{text(_duration_text(leg.duration_minutes))} · "
-                    f"状态：{text(leg.status)} · 证据：{evidence_text}",
+                    f"状态：{status}",
                 ]
                 if leg.taxi_url:
                     line_parts.append(
@@ -1745,16 +2103,6 @@ def render_itinerary_html(
                 info_label = _INFORMATION_LABELS.get(
                     item.information_status, item.information_status.value
                 )
-                booking_label = _BOOKING_LABELS.get(
-                    item.booking_status, item.booking_status.value
-                )
-                provider = _clean(item.provider) if item.provider else "未提供"
-                external = _clean(item.external_id) if item.external_id else "未提供"
-                evidence_text = (
-                    "、".join(_clean(eid) for eid in item.evidence_ids)
-                    if item.evidence_ids
-                    else "无"
-                )
                 notes_html = (
                     '<ul class="note-list">'
                     + "".join(f"<li>{text(note)}</li>" for note in item.notes)
@@ -1763,51 +2111,74 @@ def render_itinerary_html(
                     else '<span class="muted">无</span>'
                 )
                 item_cost_text = _item_cost_text(item)
+                detail_html = [
+                    f"<div><dt>时间</dt><dd>{text(_time_range(item))}</dd></div>",
+                    f"<div><dt>类型</dt><dd>{text(_item_kind_label(item.kind))}</dd></div>",
+                    f"<div><dt>城市</dt><dd>{text(item.city or '未提供')}</dd></div>",
+                    f"<div><dt>地点</dt><dd>{text(item.location or '未提供')}</dd></div>",
+                    f"<div><dt>信息状态</dt><dd>{text(info_label)}</dd></div>",
+                ]
+                if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+                    detail_html.append(
+                        f"<div><dt>预订说明</dt><dd>{text(_FREE_ITEM_NOTE)}</dd></div>"
+                    )
+                else:
+                    detail_html.append(
+                        f"<div><dt>预订状态</dt><dd>"
+                        f"{text(_booking_label(item.booking_status))}</dd></div>"
+                    )
+                detail_html.append(
+                    f"<div><dt>费用</dt><dd>{text(item_cost_text)}</dd></div>"
+                )
+                for guidance_label, guidance_value in _item_guidance_pairs(
+                    itinerary, item
+                ):
+                    if guidance_label == "预订说明":
+                        continue
+                    detail_html.append(
+                        f"<div><dt>{text(guidance_label)}</dt>"
+                        f"<dd>{text(guidance_value)}</dd></div>"
+                    )
+                detail_html.extend(
+                    [
+                        f"<div><dt>来源链接</dt><dd>"
+                        f"{source_link(item.provider, item.source_url)}</dd></div>",
+                        f"<div><dt>预订链接</dt><dd>"
+                        f"{link('查看预订', item.action_url)}</dd></div>",
+                    ]
+                )
+                if item.map_url:
+                    detail_html.append(
+                        f"<div><dt>导航链接</dt><dd>"
+                        f"{link('高德导航', item.map_url)}</dd></div>"
+                    )
+                detail_html.append(
+                    f"<div><dt>备注</dt><dd>{notes_html}</dd></div>"
+                )
                 parts.extend(
                     [
                         '<li class="timeline-item">',
-                        f'<article class="card kind-{text(item.kind.value)}">',
+                        '<article class="card">',
                         '<header class="card-head">',
                         f'<div class="time-chip"><time datetime="'
                         f'{escape(item.start_at.isoformat(), quote=True)}">'
                         f"{text(short_time)}</time></div>",
                         '<div class="card-title-wrap">',
-                        f'<span class="badge"><code>{text(item.kind.value)}</code></span>',
+                        f'<span class="badge">'
+                        f"{text(_item_kind_label(item.kind))}</span>",
                         f"<h4>{text(item.title)}</h4>",
                         place_line,
                         "</div>",
                         "</header>",
                         '<div class="badges">',
                         info_badge(item.information_status),
-                        booking_badge(item.booking_status),
+                        booking_badge(item),
                         f'<span class="badge">费用 {text(item_cost_text)}</span>',
                         "</div>",
                         '<details class="item-details">',
                         "<summary>展开详情</summary>",
                         '<dl class="facts">',
-                        f"<div><dt>项目 ID</dt><dd><code>{text(item.item_id)}</code></dd></div>",
-                        f"<div><dt>时间</dt><dd>{text(_time_range(item))}</dd></div>",
-                        f"<div><dt>类型</dt><dd><code>{text(item.kind.value)}</code></dd></div>",
-                        f"<div><dt>城市</dt><dd>{text(item.city or '未提供')}</dd></div>",
-                        f"<div><dt>地点</dt><dd>{text(item.location or '未提供')}</dd></div>",
-                        f"<div><dt>信息状态</dt><dd>{text(info_label)} "
-                        f"(<code>{text(item.information_status.value)}</code>)</dd></div>",
-                        f"<div><dt>预订状态</dt><dd>{text(booking_label)} "
-                        f"(<code>{text(item.booking_status.value)}</code>)</dd></div>",
-                        f"<div><dt>费用</dt><dd>"
-                        f"{text(item_cost_text)}</dd></div>",
-                        f"<div><dt>供应商/外部 ID</dt><dd>{text(provider)} / "
-                        f"{text(external)}</dd></div>",
-                        f"<div><dt>证据 ID</dt><dd>{text(evidence_text)}</dd></div>",
-                        f"<div><dt>来源链接</dt><dd>"
-                        f"{link(item.provider or '来源', item.source_url)}</dd></div>",
-                        f"<div><dt>跳转链接</dt><dd>"
-                        f"{link(item.action_url or '跳转', item.action_url)}</dd></div>",
-                        f"<div><dt>导航链接</dt><dd>"
-                        f"{link('高德导航', item.map_url)}</dd></div>",
-                        f"<div><dt>链接类型</dt><dd>"
-                        f"<code>{text(item.link_type.value)}</code></dd></div>",
-                        f"<div><dt>备注</dt><dd>{notes_html}</dd></div>",
+                        *detail_html,
                         "</dl>",
                         "</details>",
                         "</article>",
@@ -1831,6 +2202,7 @@ def render_itinerary_html(
             ]
         )
         for group_title, group_items in amap_groups:
+            visible_items, hidden_nearby = _limit_amap_group_items(group_items)
             parts.append(f"<h3>{text(group_title)}</h3>")
             if group_title == "天气" and weather_notice:
                 parts.append(
@@ -1839,50 +2211,64 @@ def render_itinerary_html(
                 )
             if group_title == "高德唤端链接":
                 parts.append(f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>')
-            parts.append('<div class="evidence-list">')
-            for evidence_item in group_items:
-                summary = (
-                    f"<code>{text(evidence_item.capability.value)}</code>"
-                    f'<span class="evidence-provider">{text(evidence_item.provider)}</span>'
-                )
-                if evidence_item.title:
-                    summary += f'<span class="evidence-title">{text(evidence_item.title)}</span>'
-                facts_html = [
-                    "<div><dt>证据状态</dt><dd><code>"
-                    f"{text(evidence_item.status.value)}</code></dd></div>"
+            parts.append('<div class="amap-list">')
+            for evidence_item in visible_items:
+                card_facts = [
+                    (
+                        f"<div><dt>{text(fact_label)}</dt>"
+                        f"<dd>{text(fact_value)}</dd></div>"
+                    )
+                    for fact_label, fact_value in _amap_fact_pairs(evidence_item.data)
+                    if fact_label != "地点 ID"
                 ]
-                if evidence_item.query:
-                    facts_html.append(
-                        f"<div><dt>查询</dt><dd>{text(evidence_item.query)}</dd></div>"
+                if evidence_item.source_url:
+                    card_facts.append(
+                        "<div><dt>来源链接</dt><dd>"
+                        + source_link(evidence_item.provider, evidence_item.source_url)
+                        + "</dd></div>"
                     )
-                for fact_label, fact_value in _amap_fact_pairs(evidence_item.data):
-                    facts_html.append(
-                        f"<div><dt>{text(fact_label)}</dt><dd>{text(fact_value)}</dd></div>"
+                if evidence_item.action_url:
+                    action_label = (
+                        "唤起高德"
+                        if _is_amap_deeplink(evidence_item.action_url)
+                        else "查看预订"
                     )
-                facts_html.append(
-                    "<div><dt>来源链接</dt><dd>"
-                    + link(evidence_item.provider or "来源", evidence_item.source_url)
-                    + "</dd></div>"
-                )
-                action_label = (
-                    "唤起高德" if _is_amap_deeplink(evidence_item.action_url) else "跳转"
-                )
-                facts_html.append(
-                    "<div><dt>跳转链接</dt><dd>"
-                    + link(action_label, evidence_item.action_url)
-                    + "</dd></div>"
+                    card_facts.append(
+                        "<div><dt>高德入口</dt><dd>"
+                        + link(action_label, evidence_item.action_url)
+                        + "</dd></div>"
+                    )
+                card_title = (
+                    _clean(evidence_item.title)
+                    if evidence_item.title
+                    else next(
+                        (
+                            value
+                            for label, value in _amap_fact_pairs(evidence_item.data)
+                            if label in {"名称", "地址", "格式化地址", "摘要"}
+                        ),
+                        group_title,
+                    )
                 )
                 parts.extend(
                     [
-                        '<details class="evidence-card">',
-                        f"<summary>{summary}</summary>",
+                        '<article class="amap-card">',
+                        '<div class="amap-card-head">'
+                        f"<strong>{text(card_title)}</strong>"
+                        f'<span class="muted">来源：'
+                        f"{text(_provider_label(evidence_item.provider))}</span>"
+                        "</div>",
                         '<dl class="facts">',
-                        *facts_html,
+                        *card_facts,
                         "</dl>",
-                        "</details>",
+                        "</article>",
                     ]
                 )
             parts.append("</div>")
+            if hidden_nearby > 0:
+                parts.append(
+                    f'<p class="hint">其余 {hidden_nearby} 条周边地点已省略。</p>'
+                )
         parts.append("</section>")
 
     parts.extend(
@@ -1953,7 +2339,9 @@ def render_itinerary_html(
             )
             unit_text = _budget_line_cost_text(line, budget.currency)
             line_status = (
-                _info_status(line.information_status)
+                _INFORMATION_LABELS.get(
+                    line.information_status, line.information_status.value
+                )
                 if line.information_status is not None
                 else "未提供"
             )
@@ -1961,7 +2349,8 @@ def render_itinerary_html(
                 [
                     '<li class="budget-line">',
                     '<div class="budget-line-head">',
-                    f'<span class="budget-label"><code>{text(line.category.value)}</code> '
+                    f'<span class="budget-label">'
+                    f"{text(_budget_category_label(line.category))} "
                     f"{text(line.label)}</span>",
                     f'<span class="budget-amount">{text(subtotal_text)}</span>',
                     "</div>",
@@ -2022,26 +2411,37 @@ def render_itinerary_html(
             info_label = _INFORMATION_LABELS.get(
                 item.information_status, item.information_status.value
             )
-            provider = _clean(item.provider) if item.provider else "未提供"
-            external = _clean(item.external_id) if item.external_id else "未提供"
+            if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+                status_text = f"预订说明：{_FREE_ITEM_NOTE}"
+            else:
+                status_text = f"预订状态：{booking_label}"
+            booking_meta = [
+                f'<span class="booking-meta">{text(status_text)} · '
+                f"信息状态：{text(info_label)} · 费用："
+                f"{text(_item_cost_text(item))}</span>"
+            ]
+            for guidance_label, guidance_value in _item_guidance_pairs(
+                itinerary, item
+            ):
+                if guidance_label == "预订说明":
+                    continue
+                booking_meta.append(
+                    f'<span class="booking-meta">{text(guidance_label)}：'
+                    f"{text(guidance_value)}</span>"
+                )
             parts.extend(
                 [
                     '<li class="booking-item">',
                     f'<input class="booking-check" type="checkbox" id="{checkbox_id}" '
-                    f'data-item-id="{text(item.item_id)}">',
+                    f'data-item-id="booking-{index}">',
                     '<div class="booking-body">',
                     f'<label class="booking-title" for="{checkbox_id}">'
                     f"第 {day_number} 天（{text(day_date)}）· "
-                    f"<code>{text(item.kind.value)}</code> {text(item.title)}</label>",
-                    f'<span class="booking-meta">预订状态：{text(booking_label)} '
-                    f"(<code>{text(item.booking_status.value)}</code>) · "
-                    f"信息状态：{text(info_label)} "
-                    f"(<code>{text(item.information_status.value)}</code>) · 费用："
-                    f"{text(_item_cost_text(item))} · 供应商/外部 ID："
-                    f"{text(provider)} / {text(external)}</span>",
+                    f"{text(_item_kind_label(item.kind))} {text(item.title)}</label>",
+                    *booking_meta,
                     '<span class="booking-links">'
-                    f"来源：{link(item.provider or '来源', item.source_url)} "
-                    f"跳转：{link(item.action_url or '跳转', item.action_url)}"
+                    f"来源：{source_link(item.provider, item.source_url)} "
+                    f"预订：{link('查看预订', item.action_url)}"
                     + (
                         f" 导航：{link('高德导航', item.map_url)}"
                         if item.map_url
@@ -2053,63 +2453,6 @@ def render_itinerary_html(
                 ]
             )
         parts.append("</ul>")
-        parts.append("</div>")
-    parts.append("</section>")
-
-    parts.extend(
-        [
-            '<section aria-labelledby="evidence-heading">',
-            '<h2 id="evidence-heading">证据与来源</h2>',
-        ]
-    )
-    if not evidence:
-        parts.append('<p class="empty">无</p>')
-    else:
-        parts.append('<div class="evidence-list">')
-        for evidence_item in evidence:
-            heading = f"{evidence_item.evidence_id} · {evidence_item.provider}"
-            if evidence_item.title:
-                heading += f" · {_clean(evidence_item.title)}"
-            ttl_text = (
-                f"{evidence_item.ttl}s" if evidence_item.ttl is not None else "未提供"
-            )
-            parts.extend(
-                [
-                    f'<details class="evidence-card" '
-                    f'id="evidence-{text(evidence_item.evidence_id)}">',
-                    "<summary>"
-                    f"<code>{text(evidence_item.evidence_id)}</code>"
-                    f'<span class="evidence-provider">{text(evidence_item.provider)}</span>'
-                    + (
-                        f'<span class="evidence-title">{text(evidence_item.title)}</span>'
-                        if evidence_item.title
-                        else ""
-                    )
-                    + "</summary>",
-                    '<dl class="facts">',
-                    f"<div><dt>证据 ID</dt><dd><code>{text(evidence_item.evidence_id)}</code>"
-                    "</dd></div>",
-                    f"<div><dt>供应商</dt><dd>{text(evidence_item.provider)}</dd></div>",
-                    f"<div><dt>能力</dt><dd><code>{text(evidence_item.capability.value)}</code>"
-                    "</dd></div>",
-                    f"<div><dt>证据状态</dt><dd><code>{text(evidence_item.status.value)}</code>"
-                    "</dd></div>",
-                    f"<div><dt>查询</dt><dd>{text(evidence_item.query or '无')}</dd></div>",
-                    f'<div><dt>获取时间</dt><dd><time datetime="'
-                    f'{escape(evidence_item.fetched_at.isoformat(), quote=True)}">'
-                    f"{text(evidence_item.fetched_at.isoformat())}</time></dd></div>",
-                    f"<div><dt>有效期 (TTL)</dt><dd>{text(ttl_text)}</dd></div>",
-                    f"<div><dt>链接类型</dt><dd><code>{text(evidence_item.link_type.value)}"
-                    "</code></dd></div>",
-                    f"<div><dt>来源链接</dt><dd>"
-                    f"{link(evidence_item.provider, evidence_item.source_url)}</dd></div>",
-                    f"<div><dt>跳转链接</dt><dd>"
-                    f"{link(evidence_item.action_url or '跳转', evidence_item.action_url)}"
-                    "</dd></div>",
-                    "</dl>",
-                    "</details>",
-                ]
-            )
         parts.append("</div>")
     parts.append("</section>")
     parts.extend(

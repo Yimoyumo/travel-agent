@@ -573,19 +573,7 @@ class PlannerAgent(PlannerItineraryMixin):
             capabilities.append(Capability.HOTEL)
         if constraints.interests:
             capabilities.append(Capability.WEB)
-        capabilities.extend(
-            [
-                Capability.ROUTE,
-                Capability.TICKET,
-                Capability.POI_DETAIL,
-                Capability.DISTANCE,
-                Capability.NAV_LINK,
-                Capability.TAXI_LINK,
-                Capability.PERSONAL_MAP,
-            ]
-        )
-        if constraints.interests:
-            capabilities.append(Capability.NEARBY)
+        capabilities.append(Capability.TICKET)
         capabilities = list(dict.fromkeys(capabilities))
 
         freshness = [

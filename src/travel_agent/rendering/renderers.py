@@ -21,9 +21,17 @@ from travel_agent.domain.enums import (
     InformationStatus,
     ItineraryItemType,
 )
-from travel_agent.domain.models import Budget, BudgetLine, Evidence, Itinerary, ItineraryItem
+from travel_agent.domain.models import (
+    Budget,
+    BudgetLine,
+    Evidence,
+    Itinerary,
+    ItineraryDay,
+    ItineraryItem,
+)
 from travel_agent.rendering.calendar import render_itinerary_ics
 from travel_agent.services.idempotency import canonical_json
+from travel_agent.services.transport import ReturnBufferInfo, analyze_return_buffer
 from travel_agent.services.weather import summarize_weather_dates
 
 DEFAULT_PACKAGE_FORMATS: tuple[str, ...] = ("md", "json", "html", "ics")
@@ -301,6 +309,8 @@ def _item_link_lines(
         f"  - 跳转链接: {_markdown_link(item.action_url or '跳转', item.action_url)}",
         f"  - 链接类型: `{item.link_type.value}`",
     ]
+    if item.map_url:
+        lines.append(f"  - 导航链接: {_markdown_link('高德导航', item.map_url)}")
     if evidence_by_id is not None:
         for evidence_id in item.evidence_ids:
             evidence = evidence_by_id.get(evidence_id)
@@ -313,6 +323,64 @@ def _item_link_lines(
                     f"来源={_markdown_link(evidence.provider, evidence.source_url)}; "
                     f"跳转={_markdown_link(evidence.action_url or '跳转', evidence.action_url)}"
                 )
+    return lines
+
+
+def _format_number(value: float) -> str:
+    rounded = round(float(value), 1)
+    if abs(rounded - round(rounded)) < 0.05:
+        return str(int(round(rounded)))
+    return f"{rounded:.1f}"
+
+
+def _distance_text(value: float | None) -> str:
+    if value is None:
+        return "待确认"
+    return f"{_format_number(value)} 米"
+
+
+def _duration_text(value: float | None) -> str:
+    if value is None:
+        return "待确认"
+    return f"{_format_number(value)} 分钟"
+
+
+def _render_day_transit_markdown(
+    day: ItineraryDay,
+    *,
+    is_last_day: bool,
+    buffer_info: ReturnBufferInfo | None,
+) -> list[str]:
+    if not day.transit_legs:
+        if is_last_day and buffer_info is not None and buffer_info.is_tight:
+            return ["### 返程缓冲提醒", "", f"- {_clean(buffer_info.message)}", ""]
+        return []
+    lines = ["### 每日交通衔接", ""]
+    for leg in day.transit_legs:
+        mode = _clean(leg.mode) if leg.mode else "待确认"
+        evidence_text = (
+            ", ".join(f"`{evidence_id}`" for evidence_id in leg.evidence_ids)
+            if leg.evidence_ids
+            else "无"
+        )
+        parts = [
+            f"{_clean(leg.from_name)} → {_clean(leg.to_name)}",
+            f"方式: {mode}",
+            f"距离: {_distance_text(leg.distance_meters)}",
+            f"耗时: {_duration_text(leg.duration_minutes)}",
+            f"状态: {_clean(leg.status)}",
+            f"证据: {evidence_text}",
+        ]
+        line = "- " + " · ".join(parts)
+        if leg.taxi_url:
+            line += f" · 打车: {_markdown_link('高德打车', leg.taxi_url)}"
+        lines.append(line)
+    if is_last_day and buffer_info is not None:
+        if buffer_info.is_tight:
+            lines.append(f"- 返程缓冲提醒: {_clean(buffer_info.message)}")
+        else:
+            lines.append(f"- 返程缓冲: {_clean(buffer_info.message)}")
+    lines.append("")
     return lines
 
 
@@ -469,6 +537,10 @@ def render_itinerary_markdown(
     ]
     if itinerary.change_reason:
         lines.append(f"- 修改原因: {_clean(itinerary.change_reason)}")
+    if itinerary.personal_map_url:
+        lines.append(
+            f"- 专属地图: {_markdown_link('高德专属地图', itinerary.personal_map_url)}"
+        )
     lines.extend(
         [
             "",
@@ -481,6 +553,12 @@ def render_itinerary_markdown(
 
     if not itinerary.days:
         lines.append("- 无每日行程安排")
+    last_day = (
+        max(itinerary.days, key=lambda value: (value.day, value.date))
+        if itinerary.days
+        else None
+    )
+    buffer_info = analyze_return_buffer(itinerary)
     for day in itinerary.days:
         day_heading = f"## 第 {day.day} 天 · {day.date.isoformat()}"
         if day.title:
@@ -493,39 +571,55 @@ def render_itinerary_markdown(
         if not day.items:
             lines.append("- 当天无安排")
             lines.append("")
-            continue
-        for item in day.items:
-            start_label = item.start_at.strftime("%H:%M")
-            end_label = item.end_at.strftime("%H:%M") if item.end_at is not None else None
-            time_label = (
-                f"{start_label}–{end_label}" if end_label is not None else start_label
+        else:
+            for item in day.items:
+                start_label = item.start_at.strftime("%H:%M")
+                end_label = (
+                    item.end_at.strftime("%H:%M") if item.end_at is not None else None
+                )
+                time_label = (
+                    f"{start_label}–{end_label}" if end_label is not None else start_label
+                )
+                lines.append(
+                    f"### {time_label} · `{item.kind.value}` · {_clean(item.title)}"
+                )
+                lines.append(f"- 项目 ID: `{item.item_id}`")
+                lines.append(f"- 时间: {_time_range(item)}")
+                lines.append(f"- 信息状态: {_info_status(item.information_status)}")
+                lines.append(f"- 预订状态: {_booking_status(item.booking_status)}")
+                if item.city:
+                    lines.append(f"- 城市: {_clean(item.city)}")
+                if item.location:
+                    lines.append(f"- 地点: {_clean(item.location)}")
+                if item.provider or item.external_id:
+                    provider = _clean(item.provider) if item.provider else "未提供"
+                    external = _clean(item.external_id) if item.external_id else "未提供"
+                    lines.append(f"- 供应商/外部 ID: {provider} / {external}")
+                lines.append(f"- 费用: {_item_cost_text(item)}")
+                evidence_text = (
+                    ", ".join(f"`{eid}`" for eid in item.evidence_ids)
+                    if item.evidence_ids
+                    else "无"
+                )
+                lines.append(f"- 证据: {evidence_text}")
+                lines.extend(_item_link_lines(item, evidence_by_id))
+                if item.notes:
+                    lines.append(
+                        "- 备注: " + "；".join(_clean(note) for note in item.notes)
+                    )
+                lines.append("")
+        is_last_day = (
+            last_day is not None
+            and day.day == last_day.day
+            and day.date == last_day.date
+        )
+        lines.extend(
+            _render_day_transit_markdown(
+                day,
+                is_last_day=is_last_day,
+                buffer_info=buffer_info,
             )
-            lines.append(
-                f"### {time_label} · `{item.kind.value}` · {_clean(item.title)}"
-            )
-            lines.append(f"- 项目 ID: `{item.item_id}`")
-            lines.append(f"- 时间: {_time_range(item)}")
-            lines.append(f"- 信息状态: {_info_status(item.information_status)}")
-            lines.append(f"- 预订状态: {_booking_status(item.booking_status)}")
-            if item.city:
-                lines.append(f"- 城市: {_clean(item.city)}")
-            if item.location:
-                lines.append(f"- 地点: {_clean(item.location)}")
-            if item.provider or item.external_id:
-                provider = _clean(item.provider) if item.provider else "未提供"
-                external = _clean(item.external_id) if item.external_id else "未提供"
-                lines.append(f"- 供应商/外部 ID: {provider} / {external}")
-            lines.append(f"- 费用: {_item_cost_text(item)}")
-            evidence_text = (
-                ", ".join(f"`{eid}`" for eid in item.evidence_ids)
-                if item.evidence_ids
-                else "无"
-            )
-            lines.append(f"- 证据: {evidence_text}")
-            lines.extend(_item_link_lines(item, evidence_by_id))
-            if item.notes:
-                lines.append("- 备注: " + "；".join(_clean(note) for note in item.notes))
-            lines.append("")
+        )
 
     amap_lines = _render_amap_evidence_markdown(itinerary, evidence)
     if amap_lines:
@@ -1220,6 +1314,47 @@ code {
   font-size: 0.9rem;
   font-weight: 600;
 }
+.transit-legs {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.transit-legs h4 { margin: 0 0 8px; }
+.transit-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.transit-leg {
+  padding: 10px 12px;
+  background: var(--surface-soft);
+  border: 1px solid #ece6da;
+  border-radius: 9px;
+}
+.transit-meta {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.return-buffer {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  background: var(--accent-soft);
+  border-left: 4px solid var(--accent);
+  border-radius: 8px;
+  font-size: 0.9rem;
+}
+.return-buffer.is-tight {
+  color: var(--warn);
+  background: var(--warn-soft);
+  border-left-color: #d39a2c;
+  font-weight: 600;
+}
 .evidence-list { display: grid; gap: 10px; }
 .evidence-card {
   padding: 12px 15px;
@@ -1430,6 +1565,52 @@ def render_itinerary_html(
     unconfirmed_count, unconfirmed_labels = _budget_unconfirmed(budget)
     within_text = _budget_status_text(budget, unconfirmed_count)
     within_class = " is-over" if budget.within_budget is False else ""
+    buffer_info = analyze_return_buffer(itinerary)
+    last_day = (
+        max(itinerary.days, key=lambda value: (value.day, value.date))
+        if itinerary.days
+        else None
+    )
+
+    def transit_html(day: ItineraryDay, is_last_day: bool) -> list[str]:
+        blocks: list[str] = []
+        if day.transit_legs:
+            blocks.append('<div class="transit-legs">')
+            blocks.append("<h4>每日交通衔接</h4>")
+            blocks.append('<ul class="transit-list">')
+            for leg in day.transit_legs:
+                mode = text(leg.mode) if leg.mode else text("待确认")
+                evidence_text = (
+                    text("、".join(leg.evidence_ids)) if leg.evidence_ids else text("无")
+                )
+                line_parts = [
+                    '<li class="transit-leg">',
+                    f"<strong>{text(leg.from_name)} → {text(leg.to_name)}</strong>",
+                    '<span class="transit-meta">'
+                    f"方式：{mode} · 距离：{text(_distance_text(leg.distance_meters))} · "
+                    f"耗时：{text(_duration_text(leg.duration_minutes))} · "
+                    f"状态：{text(leg.status)} · 证据：{evidence_text}",
+                ]
+                if leg.taxi_url:
+                    line_parts.append(
+                        f" · 打车：{link('高德打车', leg.taxi_url)}"
+                    )
+                line_parts.append("</span></li>")
+                blocks.append("".join(line_parts))
+            blocks.append("</ul>")
+            blocks.append("</div>")
+        if (
+            is_last_day
+            and buffer_info is not None
+            and (day.transit_legs or buffer_info.is_tight)
+        ):
+            css = " is-tight" if buffer_info.is_tight else ""
+            label = "返程缓冲提醒" if buffer_info.is_tight else "返程缓冲"
+            blocks.append(
+                f'<p class="return-buffer{css}" role="note">'
+                f"{text(label)}：{text(buffer_info.message)}</p>"
+            )
+        return blocks
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -1459,6 +1640,12 @@ def render_itinerary_html(
     if itinerary.change_reason:
         parts.append(
             f"<div><dt>修改原因</dt><dd>{text(itinerary.change_reason)}</dd></div>"
+        )
+    if itinerary.personal_map_url:
+        parts.append(
+            "<div><dt>专属地图</dt><dd>"
+            f"{link('高德专属地图', itinerary.personal_map_url)}"
+            "</dd></div>"
         )
     parts.extend(
         [
@@ -1526,8 +1713,14 @@ def render_itinerary_html(
                 parts.append('<ul class="day-notes">')
                 parts.extend(f"<li>{text(note)}</li>" for note in day.notes)
                 parts.append("</ul>")
+            is_last_day = (
+                last_day is not None
+                and day.day == last_day.day
+                and day.date == last_day.date
+            )
             if not day.items:
                 parts.append('<p class="empty">当天无安排</p>')
+                parts.extend(transit_html(day, is_last_day))
                 parts.append("</section>")
                 continue
             parts.append('<ol class="timeline">')
@@ -1610,6 +1803,8 @@ def render_itinerary_html(
                         f"{link(item.provider or '来源', item.source_url)}</dd></div>",
                         f"<div><dt>跳转链接</dt><dd>"
                         f"{link(item.action_url or '跳转', item.action_url)}</dd></div>",
+                        f"<div><dt>导航链接</dt><dd>"
+                        f"{link('高德导航', item.map_url)}</dd></div>",
                         f"<div><dt>链接类型</dt><dd>"
                         f"<code>{text(item.link_type.value)}</code></dd></div>",
                         f"<div><dt>备注</dt><dd>{notes_html}</dd></div>",
@@ -1620,6 +1815,7 @@ def render_itinerary_html(
                     ]
                 )
             parts.append("</ol>")
+            parts.extend(transit_html(day, is_last_day))
             parts.append("</section>")
         parts.append("</div>")
     parts.append("</section>")
@@ -1845,7 +2041,13 @@ def render_itinerary_html(
                     f"{text(provider)} / {text(external)}</span>",
                     '<span class="booking-links">'
                     f"来源：{link(item.provider or '来源', item.source_url)} "
-                    f"跳转：{link(item.action_url or '跳转', item.action_url)}</span>",
+                    f"跳转：{link(item.action_url or '跳转', item.action_url)}"
+                    + (
+                        f" 导航：{link('高德导航', item.map_url)}"
+                        if item.map_url
+                        else ""
+                    )
+                    + "</span>",
                     "</div>",
                     "</li>",
                 ]

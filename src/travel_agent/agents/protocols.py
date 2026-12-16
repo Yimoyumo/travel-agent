@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Protocol
 
@@ -14,7 +15,12 @@ from travel_agent.domain.models import (
     TravelRequest,
     ValidationReport,
 )
-from travel_agent.domain.protocols import AgentResult, ResearchResult, ResearchTask
+from travel_agent.domain.protocols import (
+    AgentResult,
+    ItineraryEnrichmentResult,
+    ResearchResult,
+    ResearchTask,
+)
 from travel_agent.tools.base import ToolContext
 
 
@@ -82,6 +88,19 @@ class ResearchLike(Protocol):
         context: ToolContext | None = None,
     ) -> ResearchResult:
         """Execute the research task and return evidence and candidates."""
+        ...
+
+    async def enrich_itinerary(
+        self,
+        itinerary: Itinerary,
+        task: ResearchTask | None = None,
+        evidence: Sequence[Evidence] | None = None,
+        candidates: Sequence[Candidate] | None = None,
+        context: ToolContext | None = None,
+        *,
+        request: TravelRequest | None = None,
+    ) -> ItineraryEnrichmentResult:
+        """Enrich the final itinerary with Amap details, links and transit legs."""
         ...
 
 

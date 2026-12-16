@@ -83,6 +83,14 @@ class AgentError(DomainModel):
     details: dict[str, Any] = Field(default_factory=dict)
 
 
+class ItineraryEnrichmentResult(DomainModel):
+    """Enriched final itinerary with Amap evidence, warnings and transit legs."""
+
+    itinerary: Itinerary
+    evidence: list[Evidence] = Field(default_factory=list)
+    warnings: list[str] = Field(default_factory=list)
+
+
 class AgentResult(DomainModel):
     """Structured envelope returned by planner, research or validator agents."""
 

@@ -83,7 +83,7 @@ _BUDGET_RE = re.compile(
 _FEEDBACK_RE = re.compile(r"『([^』]+)』|“([^”]+)”")
 
 _AGENT_NODE_NAMES = frozenset(
-    {"clarify", "ask_clarification", "research", "plan", "validate", "repair"}
+    {"clarify", "ask_clarification", "research", "plan", "enrich", "validate", "repair"}
 )
 
 

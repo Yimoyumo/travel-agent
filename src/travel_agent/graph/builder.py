@@ -136,6 +136,7 @@ class TravelGraphBuilder:
         graph.add_node("ask_clarification", self._ask_clarification_node)
         graph.add_node("research", self._research_node)
         graph.add_node("plan", self._plan_node)
+        graph.add_node("enrich", self._enrich_node)
         graph.add_node("validate", self._validate_node)
         graph.add_node("repair", self._repair_node)
         graph.add_node("request_approval", self._request_approval_node)
@@ -157,6 +158,11 @@ class TravelGraphBuilder:
         graph.add_conditional_edges(
             "plan",
             self._after_plan,
+            {"enrich": "enrich", END: END},
+        )
+        graph.add_conditional_edges(
+            "enrich",
+            self._after_enrich,
             {"validate": "validate", END: END},
         )
         graph.add_conditional_edges(
@@ -447,7 +453,7 @@ class TravelGraphBuilder:
             state,
             node="plan",
             status=WorkflowStatus.SCHEDULING,
-            next_node="validate",
+            next_node="enrich",
             progress=0.55,
             revision=result.itinerary.revision,
             detail=change_reason or f"revision {result.itinerary.revision}",
@@ -455,6 +461,59 @@ class TravelGraphBuilder:
         return ParentState(itinerary=result.itinerary, runtime=runtime)
 
     def _after_plan(self, state: ParentState) -> str:
+        return "enrich" if state.get("itinerary") is not None else END
+
+    def _enrich_node(self, state: ParentState) -> ParentState:
+        itinerary = state.get("itinerary")
+        request = state["request"]
+        if itinerary is None:
+            runtime = self._runtime(
+                state,
+                node="enrich",
+                status=WorkflowStatus.FAILED,
+                next_node=None,
+                progress=0.6,
+                event="failed",
+                detail="没有可增强的行程",
+            )
+            return ParentState(runtime=runtime)
+        context = ToolContext(
+            trip_id=itinerary.trip_id,
+            node="enrich",
+            caller="research",
+            scopes=["travel:read"],
+            metadata={"request_id": request.request_id},
+        )
+        result = run_coroutine_sync(
+            self.research.enrich_itinerary(
+                itinerary,
+                state.get("research_task"),
+                list(state.get("evidence", [])),
+                list(state.get("candidates", [])),
+                context,
+                request=request,
+            )
+        )
+        leg_count = sum(len(day.transit_legs) for day in result.itinerary.days)
+        runtime = self._runtime(
+            state,
+            node="enrich",
+            status=WorkflowStatus.SCHEDULING,
+            next_node="validate",
+            progress=0.6,
+            revision=result.itinerary.revision,
+            detail=(
+                f"transit_legs={leg_count}; evidence={len(result.evidence)}; "
+                f"warnings={len(result.warnings)}"
+            ),
+        )
+        return ParentState(
+            itinerary=result.itinerary,
+            evidence=result.evidence,
+            runtime=runtime,
+        )
+
+    def _after_enrich(self, state: ParentState) -> str:
         return "validate" if state.get("itinerary") is not None else END
 
     def _validate_node(self, state: ParentState) -> ParentState:

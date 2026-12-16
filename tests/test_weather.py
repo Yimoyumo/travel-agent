@@ -8,6 +8,8 @@ from travel_agent.domain.enums import Capability, EvidenceStatus
 from travel_agent.domain.models import DateRange, Evidence
 from travel_agent.services.weather import (
     extract_weather_dates,
+    extract_weather_forecasts,
+    is_rainy_weather,
     summarize_weather_dates,
     weather_evidence_exists,
 )
@@ -54,3 +56,41 @@ def test_weather_date_coverage_detects_overlap_and_missing_dates() -> None:
     assert missing.overlaps(trip) is False
     assert weather_evidence_exists([_weather({"condition": "晴"})]) is True
     assert weather_evidence_exists([]) is False
+
+
+def test_extract_weather_forecasts_parses_amap_and_nested_fields() -> None:
+    evidence = [
+        _weather(
+            {
+                "date": "2026-12-20",
+                "dayweather": "小雨",
+                "nightweather": "中雨",
+            }
+        ),
+        _weather({"date": "2026-12-21", "weather": "多云"}),
+        _weather(
+            {
+                "forecasts": [
+                    {"date": "2026-12-22", "condition": "雷阵雨"},
+                    {"date": "2026-12-23", "text": "阴"},
+                ]
+            }
+        ),
+        _weather({"start_date": "2026-12-24", "days": 2, "condition": "阵雨"}),
+    ]
+
+    forecasts = extract_weather_forecasts(evidence)
+
+    assert forecasts[date(2026, 12, 20)] == "小雨/中雨"
+    assert forecasts[date(2026, 12, 21)] == "多云"
+    assert forecasts[date(2026, 12, 22)] == "雷阵雨"
+    assert forecasts[date(2026, 12, 23)] == "阴"
+    assert forecasts[date(2026, 12, 24)] == "阵雨"
+    assert forecasts[date(2026, 12, 25)] == "阵雨"
+
+
+def test_is_rainy_weather_flags_rain_snow_thunder_and_ignores_dry_conditions() -> None:
+    for rainy in ("小雨", "中雨", "暴雨", "阵雨", "雷雨", "雨夹雪", "小雪", "雷暴", "冰雹"):
+        assert is_rainy_weather(rainy) is True
+    for dry in ("晴", "多云", "阴", "晴转多云", ""):
+        assert is_rainy_weather(dry) is False

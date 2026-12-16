@@ -48,6 +48,7 @@ from travel_agent.domain.models import (
     TravelRequest,
     ValidationIssue,
     ValidationReport,
+    WeatherBackup,
 )
 from travel_agent.domain.protocols import (
     AgentError,
@@ -122,6 +123,7 @@ __all__ = [
     "ValidationIssue",
     "ValidationReport",
     "ValidationStatus",
+    "WeatherBackup",
     "WorkflowStatus",
     "create_initial_state",
     "merge_by_evidence_id",

@@ -77,6 +77,9 @@ def _candidate(
     name: str,
     price: float | None,
     provider: str = "test-provider",
+    data: dict[str, object] | None = None,
+    source_url: str | None = None,
+    summary: str = "",
 ) -> Candidate:
     return Candidate(
         provider=provider,
@@ -84,9 +87,12 @@ def _candidate(
         category=category,
         name=name,
         city="杭州",
+        summary=summary,
         price=price,
         information_status=InformationStatus.LIVE_VERIFIED,
         evidence_ids=[evidence_id],
+        source_url=source_url,
+        data=data or {},
     )
 
 
@@ -465,3 +471,187 @@ def test_planner_reminders_handle_missing_data_without_crashing() -> None:
         "空白景点" in risk and "开放时间/预约要求待确认" in risk
         for risk in itinerary.risks
     )
+
+
+def test_planner_uses_clean_day_titles() -> None:
+    result = PlannerAgent().generate_itinerary(_request(), _task(), [], [])
+    itinerary = result.itinerary
+    assert itinerary is not None
+    assert [day.title for day in itinerary.days] == ["杭州", "杭州", "杭州"]
+
+
+def test_planner_builds_real_rain_backup_from_indoor_candidate() -> None:
+    evidence = [
+        _evidence(
+            "ev-weather-rain",
+            Capability.WEATHER,
+            {"date": "2026-12-20", "dayweather": "小雨", "nightweather": "中雨"},
+        ),
+        _evidence(
+            "ev-rain-outdoor",
+            Capability.POI,
+            {"name": "西湖", "type": "风景名胜"},
+        ),
+        _evidence(
+            "ev-rain-indoor",
+            Capability.POI,
+            {
+                "name": "浙江省博物馆",
+                "address": "杭州市上城区孤山路25号",
+                "type": "博物馆",
+            },
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-rain-outdoor",
+            external_id="rain-outdoor",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+        ),
+        _candidate(
+            "ev-rain-indoor",
+            external_id="rain-indoor",
+            category=CandidateType.ATTRACTION,
+            name="浙江省博物馆",
+            price=30.0,
+            provider="amap",
+            data={
+                "address": "杭州市上城区孤山路25号",
+                "type": "博物馆",
+                "keyword": "博物馆",
+            },
+            source_url="https://example.com/poi/zhejiang-museum",
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    rainy_day = itinerary.days[0]
+    assert len(rainy_day.weather_backups) == 1
+    backup = rainy_day.weather_backups[0]
+    assert backup.day == 1
+    assert backup.date == date(2026, 12, 20)
+    assert backup.weather == "小雨/中雨"
+    assert backup.backup_name == "浙江省博物馆"
+    assert backup.address == "杭州市上城区孤山路25号"
+    assert backup.evidence_ids == ["ev-rain-indoor"]
+    assert backup.source_url == "https://example.com/poi/zhejiang-museum"
+    assert backup.is_fallback_missing is False
+    assert "请确认开放时间与预约" in backup.reason
+    assert any(
+        "第 1 天有雨，已提供室内备选，请确认开放时间与预约" in item
+        for item in itinerary.pending_confirmations
+    )
+    assert not any(day.weather_backups for day in itinerary.days[1:])
+    assert "已确认" not in backup.reason
+    assert "已预订" not in backup.reason
+
+
+def test_planner_marks_missing_rain_backup_without_inventing_place() -> None:
+    evidence = [
+        _evidence(
+            "ev-weather-rain",
+            Capability.WEATHER,
+            {"date": "2026-12-20", "condition": "大雨"},
+        ),
+        _evidence("ev-outdoor-only", Capability.POI, {"name": "西湖"}),
+    ]
+    candidates = [
+        _candidate(
+            "ev-outdoor-only",
+            external_id="outdoor-only",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+        )
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    backups = itinerary.days[0].weather_backups
+    assert len(backups) == 1
+    backup = backups[0]
+    assert backup.is_fallback_missing is True
+    assert backup.backup_name == ""
+    assert backup.address is None
+    assert backup.evidence_ids == []
+    assert "大雨" == backup.weather
+    assert "暂无合适室内备选" in backup.reason
+    reminder = "第 1 天有雨，但当前证据中暂无合适室内备选，请出行前确认或调整行程。"
+    assert reminder in itinerary.risks
+    assert reminder in itinerary.pending_confirmations
+
+
+def test_planner_does_not_create_weather_backup_when_forecast_out_of_range() -> None:
+    evidence = [
+        _evidence(
+            "ev-weather-old",
+            Capability.WEATHER,
+            {"date": "2026-12-16", "dayweather": "小雨"},
+        ),
+        _evidence("ev-indoor", Capability.POI, {"name": "浙江省博物馆"}),
+    ]
+    candidates = [
+        _candidate(
+            "ev-indoor",
+            external_id="indoor-museum",
+            category=CandidateType.ATTRACTION,
+            name="浙江省博物馆",
+            price=0.0,
+            provider="amap",
+        )
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    assert not any(day.weather_backups for day in itinerary.days)
+    assert any(
+        "出行日期内暂无天气预报" in risk for risk in itinerary.risks
+    )
+    assert not any("有雨" in risk for risk in itinerary.risks)
+
+
+def test_planner_reuses_selected_indoor_item_as_rain_backup() -> None:
+    evidence = [
+        _evidence(
+            "ev-weather-rain",
+            Capability.WEATHER,
+            {"date": "2026-12-20", "weather": "阵雨"},
+        ),
+        _evidence(
+            "ev-museum",
+            Capability.POI,
+            {
+                "name": "中国丝绸博物馆",
+                "address": "杭州市西湖区玉皇山路73-1号",
+            },
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-museum",
+            external_id="silk-museum",
+            category=CandidateType.ATTRACTION,
+            name="中国丝绸博物馆",
+            price=0.0,
+            provider="amap",
+            data={"address": "杭州市西湖区玉皇山路73-1号"},
+            source_url="https://example.com/poi/silk-museum",
+        )
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    backup = itinerary.days[0].weather_backups[0]
+    assert backup.is_fallback_missing is False
+    assert backup.backup_name == "中国丝绸博物馆"
+    assert backup.evidence_ids == ["ev-museum"]
+    assert "当天以室内场馆为主，可优先安排 中国丝绸博物馆" in backup.reason

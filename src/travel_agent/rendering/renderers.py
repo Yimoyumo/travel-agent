@@ -1363,171 +1363,471 @@ def render_package(
 _HTML_CSS = """
 :root {
   color-scheme: light;
-  --bg: #f4f1ea;
-  --surface: #ffffff;
-  --surface-soft: #faf8f3;
-  --ink: #1f2933;
-  --muted: #5f6b76;
-  --line: #ddd6c8;
-  --accent: #0f6b66;
-  --accent-soft: #dcefed;
-  --accent-strong: #0a4f4b;
-  --warn: #9a5b00;
-  --warn-soft: #fdf1d8;
-  --danger: #a61b2b;
-  --danger-soft: #fbe4e7;
-  --radius: 14px;
-  --shadow: 0 10px 28px rgba(31, 41, 51, 0.08);
+  --bg: #f5f1e8;
+  --surface: #fffdf9;
+  --surface-soft: #faf6ee;
+  --ink: #17212b;
+  --muted: #596675;
+  --line: #e1d9ca;
+  --line-soft: #eee7da;
+  --accent: #0b6e65;
+  --accent-strong: #07504a;
+  --accent-soft: #e1f2ee;
+  --info: #2f6ca8;
+  --info-soft: #eaf2fc;
+  --warn: #855000;
+  --warn-soft: #fff3dc;
+  --warn-line: #efd09a;
+  --danger: #a3212f;
+  --danger-soft: #fdecef;
+  --danger-line: #f0c1c8;
+  --focus: #0b6e65;
+  --radius-sm: 10px;
+  --radius: 15px;
+  --radius-lg: 24px;
+  --shadow-sm: 0 2px 8px rgba(23, 33, 43, 0.05);
+  --shadow-md: 0 10px 26px rgba(23, 33, 43, 0.09);
+  --shadow-lg: 0 20px 46px rgba(8, 58, 55, 0.22);
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
-    "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif;
 }
-* { box-sizing: border-box; }
-html { scroll-behavior: smooth; }
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
 body {
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  line-height: 1.6;
-  -webkit-text-size-adjust: 100%;
+  font-size: 16px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
 }
-a { color: var(--accent-strong); text-underline-offset: 2px; }
-a:hover { color: var(--accent); }
+h1, h2, h3, h4, p, li, dd, dt, a, strong {
+  overflow-wrap: anywhere;
+}
+a {
+  color: var(--accent-strong);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+a:hover {
+  color: var(--accent);
+}
 :focus-visible {
-  outline: 3px solid #1d7f78;
+  outline: 3px solid var(--focus);
   outline-offset: 2px;
   border-radius: 6px;
 }
-.skip-link {
-  position: absolute;
-  left: -9999px;
-  top: 0;
-  z-index: 20;
-  padding: 10px 16px;
-  background: var(--ink);
-  color: #fff;
+.hero :focus-visible {
+  outline-color: #ffe08a;
 }
-.skip-link:focus { left: 12px; top: 12px; }
-.wrap { width: min(1120px, calc(100% - 32px)); margin: 0 auto; }
-.hero {
-  margin: 24px auto 20px;
-  padding: 28px;
+.skip-link {
+  position: fixed;
+  top: 0;
+  left: -9999px;
+  z-index: 60;
+  padding: 10px 16px;
   color: #fff;
-  background: linear-gradient(135deg, #0d5c58 0%, #147d76 55%, #2b9b8e 100%);
-  border-radius: 22px;
-  box-shadow: var(--shadow);
+  background: var(--ink);
+  border-radius: 0 0 10px 0;
+}
+.skip-link:focus {
+  left: 0;
+}
+.topbar {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: rgba(255, 253, 249, 0.94);
+  border-bottom: 1px solid var(--line);
+}
+.topbar-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: min(1160px, calc(100% - 28px));
+  margin: 0 auto;
+  padding: 9px 0;
+}
+.brand {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 38vw;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.94rem;
+  font-weight: 700;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.brand:hover {
+  color: var(--accent-strong);
+}
+.quick-nav {
+  display: flex;
+  flex: 1 1 auto;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.quick-nav::-webkit-scrollbar {
+  display: none;
+}
+.quick-nav a {
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  color: var(--muted);
+  font-size: 0.84rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: 999px;
+}
+.quick-nav a:hover {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.wrap {
+  width: min(1160px, calc(100% - 32px));
+  margin: 0 auto;
+}
+.hero {
+  position: relative;
+  margin: 22px auto 8px;
+  padding: clamp(22px, 3.4vw, 38px);
+  color: #fff;
+  background:
+    radial-gradient(circle at 88% 10%, rgba(255, 255, 255, 0.17), transparent 34%),
+    linear-gradient(135deg, #074b47 0%, #0c6a63 55%, #1f9184 100%);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.hero-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px 22px;
+}
+.hero-intro {
+  flex: 1 1 430px;
+  min-width: 0;
 }
 .hero .eyebrow {
-  margin: 0 0 6px;
-  font-size: 0.82rem;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  opacity: 0.88;
+  margin: 0 0 8px;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
 }
-.hero h1 { margin: 0 0 16px; font-size: clamp(1.6rem, 3vw, 2.5rem); line-height: 1.2; }
-.overview-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 10px 18px;
+.hero h1 {
   margin: 0;
+  font-size: clamp(1.7rem, 4vw, 2.65rem);
+  line-height: 1.2;
+  letter-spacing: -0.01em;
 }
-.overview-grid div {
-  padding: 10px 12px;
-  background: rgba(255, 255, 255, 0.12);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 10px;
+.hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
 }
-.overview-grid dt { margin: 0; font-size: 0.78rem; opacity: 0.85; }
-.overview-grid dd { margin: 3px 0 0; font-weight: 600; word-break: break-word; }
-.hero code { color: #fff; background: rgba(0, 0, 0, 0.18); }
-.hero a { color: #fff; }
-.stat-row {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 10px;
-  margin-top: 16px;
-}
-.stat {
-  padding: 12px 14px;
-  background: rgba(255, 255, 255, 0.14);
+.hero-meta li {
+  min-width: 0;
+  padding: 5px 12px;
+  font-size: 0.88rem;
+  background: rgba(255, 255, 255, 0.13);
   border: 1px solid rgba(255, 255, 255, 0.22);
-  border-radius: 12px;
+  border-radius: 999px;
 }
-.stat .stat-label { display: block; font-size: 0.78rem; opacity: 0.85; }
-.stat .stat-value { display: block; margin-top: 2px; font-size: 1.12rem; font-weight: 700; }
+.hero-meta .meta-label {
+  margin-right: 0.45em;
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 0.76rem;
+}
+.hero-change {
+  margin: 10px 0 0;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 0.88rem;
+}
+.hero-change .meta-label {
+  display: inline-block;
+  margin-right: 0.5em;
+  padding: 2px 8px;
+  font-size: 0.76rem;
+  background: rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+}
+.hero-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+.hero-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+  gap: 10px;
+  margin-top: 20px;
+}
+.hero-stat {
+  min-width: 0;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 14px;
+}
+.hero-stat-label {
+  display: block;
+  color: rgba(255, 255, 255, 0.82);
+  font-size: 0.76rem;
+}
+.hero-stat-value {
+  display: block;
+  margin-top: 3px;
+  font-size: 1.02rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.hero-stat.is-judgment .hero-stat-value {
+  font-size: 0.88rem;
+}
 .status-pill {
   display: inline-block;
   margin-top: 6px;
   padding: 2px 9px;
-  border-radius: 999px;
-  font-size: 0.78rem;
-  font-weight: 700;
-  background: rgba(255, 255, 255, 0.9);
   color: var(--accent-strong);
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.94);
+  border-radius: 999px;
 }
-.status-pill.is-over { color: var(--danger); }
-.disclaimer {
-  margin: 16px 0 0;
+.status-pill.is-over {
+  color: var(--danger);
+  background: #fff0f1;
+}
+.hero-alerts {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+}
+.hero-alert {
+  margin: 0;
+  padding: 10px 14px;
+  color: #1b2733;
+  font-size: 0.88rem;
+  line-height: 1.55;
+  background: rgba(255, 255, 255, 0.96);
+  border-left: 4px solid var(--accent);
+  border-radius: 12px;
+}
+.hero-alert.is-warning {
+  border-left-color: #c47a00;
+}
+.hero-alert.is-info {
+  border-left-color: var(--info);
+}
+.hero-alert .alert-label {
+  margin-right: 0.45em;
+  font-weight: 700;
+}
+.hero-alert a {
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+.hero .disclaimer {
+  margin: 15px 0 0;
   padding: 10px 12px;
-  font-size: 0.86rem;
-  background: rgba(0, 0, 0, 0.14);
-  border-radius: 10px;
+  color: #fff;
+  font-size: 0.82rem;
+  background: rgba(0, 0, 0, 0.16);
+  border-radius: var(--radius-sm);
 }
-main { padding-bottom: 48px; }
-section { margin-top: 28px; }
-h2 { margin: 0 0 12px; font-size: 1.34rem; line-height: 1.3; }
-h3 { margin: 0; font-size: 1.12rem; }
-.amap-section h3 { margin: 16px 0 8px; font-size: 1.04rem; }
-h4 { margin: 2px 0 0; font-size: 1.05rem; line-height: 1.35; }
-code {
-  padding: 1px 5px;
-  font-size: 0.86em;
-  background: #efeae0;
-  border-radius: 5px;
-  word-break: break-word;
+main {
+  padding-bottom: 16px;
 }
-.muted { color: var(--muted); }
-.empty {
-  padding: 14px 16px;
+.section {
+  margin-top: 34px;
+  scroll-margin-top: 88px;
+}
+.section-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px 12px;
+  margin-bottom: 14px;
+}
+.section-head h2 {
+  margin: 0;
+  font-size: clamp(1.3rem, 2.4vw, 1.55rem);
+  line-height: 1.25;
+}
+.section-sub {
   color: var(--muted);
+  font-size: 0.84rem;
+}
+.section-hint,
+.hint {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.empty {
+  margin: 0;
+  padding: 15px 16px;
+  color: var(--muted);
+  font-size: 0.9rem;
   background: var(--surface);
   border: 1px dashed var(--line);
   border-radius: var(--radius);
 }
+.empty-inline {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 8px 13px;
+  color: #fff;
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.4;
+  text-align: center;
+  text-decoration: none;
+  background: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.btn:hover {
+  color: #fff;
+  background: var(--accent-strong);
+  border-color: var(--accent-strong);
+}
+.btn-ghost {
+  color: var(--accent-strong);
+  background: var(--surface);
+  border-color: var(--line);
+}
+.btn-ghost:hover {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+.btn-light,
+.hero a.btn-light {
+  color: var(--accent-strong);
+  background: #fff;
+  border-color: transparent;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+}
+.btn-light:hover,
+.hero a.btn-light:hover {
+  color: var(--accent-strong);
+  background: #f1fffc;
+  border-color: transparent;
+}
+.btn-sm {
+  padding: 6px 10px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+}
+.blocked-link {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.muted {
+  color: var(--muted);
+}
 .day-tabs {
+  position: sticky;
+  top: 54px;
+  z-index: 20;
   display: flex;
-  gap: 8px;
+  gap: 6px;
+  margin: 0 0 8px;
   padding: 6px;
   overflow-x: auto;
-  background: #e9e3d6;
-  border-radius: 14px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
   scrollbar-width: thin;
+  -webkit-overflow-scrolling: touch;
 }
 .day-tab {
   display: flex;
   flex: 1 0 auto;
   flex-direction: column;
   align-items: flex-start;
-  min-width: 132px;
-  padding: 10px 14px;
-  font: inherit;
+  min-width: 140px;
+  padding: 9px 14px;
   color: var(--ink);
+  font: inherit;
   text-align: left;
   background: transparent;
   border: 1px solid transparent;
-  border-radius: 10px;
+  border-radius: 12px;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
 }
-.day-tab:hover { background: rgba(255, 255, 255, 0.55); }
+.day-tab:hover {
+  background: var(--surface-soft);
+}
 .day-tab[aria-selected="true"] {
-  background: var(--surface);
-  border-color: var(--line);
-  box-shadow: 0 3px 10px rgba(31, 41, 51, 0.08);
+  color: #fff;
+  background: linear-gradient(135deg, var(--accent-strong), var(--accent));
+  box-shadow: 0 4px 12px rgba(11, 110, 101, 0.24);
 }
-.day-tab .tab-day { font-weight: 700; }
-.day-tab .tab-date { color: var(--muted); font-size: 0.82rem; }
-.day-tab .tab-title { font-size: 0.78rem; }
-.day-panel { padding-top: 18px; }
-.js .day-panel:not(.is-active) { display: none; }
+.day-tab .tab-day {
+  font-size: 0.94rem;
+  font-weight: 700;
+}
+.day-tab .tab-date {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.day-tab .tab-title {
+  max-width: 190px;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 0.8rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.day-tab[aria-selected="true"] .tab-date,
+.day-tab[aria-selected="true"] .tab-title {
+  color: rgba(255, 255, 255, 0.88);
+}
+.day-panel {
+  padding-top: 8px;
+}
+.js .day-panel:not(.is-active) {
+  display: none;
+}
+.day-panel + .day-panel {
+  margin-top: 28px;
+}
 .day-header {
   display: flex;
   flex-wrap: wrap;
@@ -1535,50 +1835,78 @@ code {
   gap: 8px 14px;
   margin-bottom: 12px;
 }
-.day-header .day-title { margin: 0; color: var(--muted); }
+.day-header h3 {
+  margin: 0;
+  font-size: clamp(1.12rem, 2vw, 1.32rem);
+  line-height: 1.35;
+}
 .day-notes {
   margin: 0 0 14px;
-  padding: 10px 14px 10px 30px;
-  color: var(--muted);
-  background: var(--warn-soft);
-  border-left: 4px solid #d39a2c;
-  border-radius: 8px;
+  padding: 11px 14px;
+  color: var(--ink);
+  font-size: 0.88rem;
+  background: var(--info-soft);
+  border: 1px solid #cfe0f5;
+  border-left: 4px solid var(--info);
+  border-radius: 12px;
+}
+.day-notes-label {
+  display: block;
+  margin-bottom: 3px;
+  color: #1f4f80;
+  font-size: 0.8rem;
+}
+.day-notes ul {
+  margin: 0;
+  padding-left: 18px;
 }
 .timeline {
   position: relative;
   display: grid;
-  gap: 14px;
+  gap: 15px;
   margin: 0;
-  padding: 0 0 0 22px;
+  padding: 0 0 0 26px;
   list-style: none;
 }
 .timeline::before {
   position: absolute;
-  top: 8px;
-  bottom: 8px;
-  left: 7px;
+  top: 12px;
+  bottom: 12px;
+  left: 8px;
   width: 2px;
-  background: var(--line);
+  background: linear-gradient(180deg, var(--accent), var(--line));
+  border-radius: 999px;
   content: "";
 }
-.timeline-item { position: relative; }
+.timeline-item {
+  position: relative;
+  min-width: 0;
+}
 .timeline-item::before {
   position: absolute;
-  top: 24px;
-  left: -20px;
+  top: 22px;
+  left: -24px;
   width: 12px;
   height: 12px;
   background: var(--accent);
   border: 2px solid var(--bg);
   border-radius: 50%;
+  box-shadow: 0 0 0 2px var(--accent-soft);
   content: "";
 }
 .card {
+  min-width: 0;
   padding: 16px 18px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
-  box-shadow: 0 3px 10px rgba(31, 41, 51, 0.04);
+  box-shadow: var(--shadow-sm);
+  transition: box-shadow 0.15s ease;
+}
+@media (hover: hover) {
+  .timeline-item:hover .card {
+    box-shadow: var(--shadow-md);
+  }
 }
 .card-head {
   display: flex;
@@ -1588,17 +1916,46 @@ code {
 }
 .time-chip {
   flex: 0 0 auto;
-  min-width: 82px;
-  padding: 5px 9px;
-  font-size: 0.86rem;
-  font-weight: 700;
-  text-align: center;
+  min-width: 94px;
+  padding: 6px 10px;
   color: var(--accent-strong);
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
   background: var(--accent-soft);
-  border-radius: 8px;
+  border-radius: 10px;
 }
-.card-title-wrap { flex: 1 1 240px; }
-.place-line { margin: 4px 0 0; color: var(--muted); font-size: 0.9rem; }
+.card-title-wrap {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.card-eyebrow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 3px;
+}
+.kind-tag {
+  display: inline-flex;
+  padding: 2px 8px;
+  color: var(--accent-strong);
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: var(--accent-soft);
+  border-radius: 999px;
+}
+.card h4 {
+  margin: 0;
+  font-size: 1.08rem;
+  line-height: 1.35;
+}
+.place-line {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
 .badges {
   display: flex;
   flex-wrap: wrap;
@@ -1608,189 +1965,121 @@ code {
 .badge {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
+  max-width: 100%;
   padding: 3px 9px;
-  font-size: 0.8rem;
   color: var(--ink);
-  background: var(--surface-soft);
-  border: 1px solid var(--line);
-  border-radius: 999px;
-}
-.badge.is-live { background: #e3f4ef; border-color: #b9dfd4; }
-.badge.is-warn { background: var(--warn-soft); border-color: #efd39b; }
-.badge.is-danger { background: var(--danger-soft); border-color: #efbcc3; }
-.item-details { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
-.item-details > summary {
-  cursor: pointer;
-  color: var(--accent-strong);
+  font-size: 0.78rem;
   font-weight: 600;
-  list-style-position: outside;
-}
-.item-details > summary:hover { text-decoration: underline; }
-.facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 8px 16px;
-  margin: 10px 0 0;
-}
-.facts > div {
-  padding: 8px 10px;
+  line-height: 1.5;
   background: var(--surface-soft);
-  border: 1px solid #ece6da;
-  border-radius: 9px;
-}
-.facts dt { margin: 0; color: var(--muted); font-size: 0.76rem; }
-.facts dd { margin: 2px 0 0; word-break: break-word; }
-.note-list { margin: 6px 0 0; padding-left: 18px; }
-.budget-summary {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
-  gap: 12px;
-  margin-bottom: 14px;
-}
-.budget-stat {
-  padding: 14px 16px;
-  background: var(--surface);
   border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.budget-stat .budget-stat-label { display: block; color: var(--muted); font-size: 0.82rem; }
-.budget-stat .budget-stat-value {
-  display: block; margin-top: 3px; font-size: 1.08rem; font-weight: 700;
-}
-.meter {
-  height: 12px;
-  margin: 8px 0 4px;
-  overflow: hidden;
-  background: #e8e1d4;
   border-radius: 999px;
 }
-.meter > span { display: block; height: 100%; background: var(--accent); border-radius: 999px; }
-.meter.is-over > span { background: var(--danger); }
-.budget-lines { display: grid; gap: 12px; margin: 14px 0 0; padding: 0; list-style: none; }
-.budget-line {
-  padding: 14px 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
+.badge.is-live {
+  color: #075e55;
+  background: #e6f6f1;
+  border-color: #bfe3d8;
 }
-.budget-line-head {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 6px 12px;
-}
-.budget-label { font-weight: 600; }
-.budget-amount { font-weight: 700; color: var(--accent-strong); }
-.bar-row { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
-.bar-track {
-  flex: 1;
-  height: 10px;
-  overflow: hidden;
-  background: #ece6da;
-  border-radius: 999px;
-}
-.bar-fill {
-  display: block;
-  height: 100%;
-  min-width: 2px;
-  background: linear-gradient(90deg, #147d76, #4bb3a5);
-  border-radius: 999px;
-}
-.bar-pct { min-width: 54px; color: var(--muted); font-size: 0.8rem; text-align: right; }
-.budget-meta { margin: 7px 0 0; color: var(--muted); font-size: 0.84rem; }
-.note-card {
-  padding: 14px 16px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.note-card ul { margin: 0; padding-left: 18px; }
-.insight-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
-}
-.insight-grid h2 { font-size: 1.1rem; }
-.booking-list { display: grid; gap: 10px; }
-.booking-list ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
-.booking-item {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: 10px 12px;
-  padding: 13px 15px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.booking-check {
-  width: 20px;
-  height: 20px;
-  margin: 2px 0 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-.booking-body { flex: 1 1 260px; }
-.booking-title { display: block; font-weight: 600; }
-.booking-meta { display: block; margin-top: 3px; color: var(--muted); font-size: 0.84rem; }
-.booking-links {
-  display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 6px; font-size: 0.86rem;
-}
-.hint { margin: 0 0 12px; color: var(--muted); font-size: 0.88rem; }
-.weather-warning {
-  margin: 10px 0 12px;
-  padding: 11px 14px;
-  color: var(--warn);
+.badge.is-warn {
+  color: #7a4c00;
   background: var(--warn-soft);
-  border: 1px solid #efd39b;
-  border-left: 4px solid #d39a2c;
-  border-radius: 10px;
-  font-size: 0.9rem;
-  font-weight: 600;
+  border-color: var(--warn-line);
 }
-.weather-backups {
-  margin-top: 14px;
-  padding: 14px 16px;
-  background: var(--accent-soft);
-  border: 1px solid #bfe0dc;
-  border-left: 4px solid var(--accent);
-  border-radius: 10px;
-  font-size: 0.9rem;
+.badge.is-danger {
+  color: #8f1f2b;
+  background: var(--danger-soft);
+  border-color: var(--danger-line);
 }
-.weather-backups h4 { margin: 0 0 8px; color: var(--accent-strong); }
-.weather-backup-list {
-  display: grid;
+.badge.is-free {
+  color: #075e55;
+  background: #e6f6f1;
+  border-color: #bfe3d8;
+}
+.badge.is-cost {
+  background: #f4f0e7;
+}
+.card-actions {
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
-  margin: 0;
-  padding: 0;
+  margin-top: 14px;
+}
+.item-details {
+  margin-top: 14px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.item-details > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--accent-strong);
+  font-size: 0.88rem;
+  font-weight: 600;
+  cursor: pointer;
   list-style: none;
 }
-.weather-backup-item {
-  padding: 10px 12px;
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: 9px;
+.item-details > summary::-webkit-details-marker {
+  display: none;
 }
-.weather-backup-item.is-missing {
-  background: var(--warn-soft);
-  border-color: #efd39b;
+.item-details > summary::before {
+  display: inline-block;
+  content: "▸";
+  transition: transform 0.15s ease;
 }
-.weather-backup-meta {
-  display: block;
-  margin-top: 3px;
+.item-details[open] > summary::before {
+  transform: rotate(90deg);
+}
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px 12px;
+  margin: 12px 0 0;
+}
+.facts > div {
+  min-width: 0;
+  padding: 8px 10px;
+  background: var(--surface-soft);
+  border: 1px solid var(--line-soft);
+  border-radius: var(--radius-sm);
+}
+.facts dt {
+  margin: 0;
   color: var(--muted);
-  font-size: 0.86rem;
+  font-size: 0.74rem;
 }
+.facts dd {
+  margin: 2px 0 0;
+  font-size: 0.88rem;
+}
+.note-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+.subcard-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 10px;
+  font-size: 0.98rem;
+}
+.weather-backups,
 .transit-legs {
   margin-top: 16px;
   padding: 14px 16px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
 }
-.transit-legs h4 { margin: 0 0 8px; }
+.weather-backups {
+  border-left: 4px solid var(--accent);
+}
+.transit-legs {
+  border-left: 4px solid var(--info);
+}
+.weather-backup-list,
 .transit-list {
   display: grid;
   gap: 8px;
@@ -1798,90 +2087,635 @@ code {
   padding: 0;
   list-style: none;
 }
+.weather-backup-item,
 .transit-leg {
+  min-width: 0;
   padding: 10px 12px;
   background: var(--surface-soft);
-  border: 1px solid #ece6da;
-  border-radius: 9px;
+  border: 1px solid var(--line-soft);
+  border-radius: 12px;
 }
+.weather-backup-item.is-missing {
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+}
+.weather-backup-meta,
 .transit-meta {
   display: block;
-  margin-top: 3px;
+  margin-top: 4px;
   color: var(--muted);
   font-size: 0.86rem;
 }
+.weather-backup-item.is-missing .weather-backup-meta {
+  color: #6d4400;
+}
+.transit-route {
+  display: block;
+  font-size: 0.94rem;
+}
+.transit-actions {
+  margin-top: 8px;
+}
 .return-buffer {
   margin: 12px 0 0;
-  padding: 10px 12px;
-  background: var(--accent-soft);
-  border-left: 4px solid var(--accent);
-  border-radius: 8px;
-  font-size: 0.9rem;
+  padding: 11px 14px;
+  color: #1f4166;
+  font-size: 0.88rem;
+  background: var(--info-soft);
+  border: 1px solid #cfe0f5;
+  border-left: 4px solid var(--info);
+  border-radius: 12px;
 }
 .return-buffer.is-tight {
-  color: var(--warn);
-  background: var(--warn-soft);
-  border-left-color: #d39a2c;
+  color: #6d4400;
   font-weight: 600;
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+  border-left-color: #c47a00;
 }
-.amap-list { display: grid; gap: 10px; }
-.amap-card {
-  padding: 12px 15px;
+.budget-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.budget-stat {
+  min-width: 0;
+  padding: 13px 15px;
   background: var(--surface);
   border: 1px solid var(--line);
   border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.budget-stat .budget-stat-label {
+  display: block;
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+.budget-stat .budget-stat-value {
+  display: block;
+  margin-top: 3px;
+  font-size: 1.04rem;
+  font-weight: 700;
+}
+.budget-stat.is-judgment .budget-stat-value {
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+.pending-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 14px;
+}
+.pending-label {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.tag {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  padding: 3px 9px;
+  color: var(--ink);
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: var(--surface-soft);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+.tag.is-warning {
+  color: #7a4c00;
+  background: var(--warn-soft);
+  border-color: var(--warn-line);
+}
+.tag.is-category {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-color: #bfe0dc;
+}
+.meter {
+  height: 14px;
+  margin: 8px 0 4px;
+  overflow: hidden;
+  background: #e8e1d4;
+  border-radius: 999px;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+.meter > span {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #0f6f68, #3aa79b);
+  border-radius: 999px;
+}
+.meter.has-pending > span {
+  background:
+    repeating-linear-gradient(
+      45deg,
+      rgba(255, 255, 255, 0.18) 0 6px,
+      transparent 6px 12px
+    ),
+    linear-gradient(90deg, #0f6f68, #3aa79b);
+}
+.meter.is-over > span {
+  background: linear-gradient(90deg, #a3212f, #d25360);
+}
+.budget-caveat {
+  margin: 6px 0 14px;
+  padding: 8px 11px;
+  color: #6d4400;
+  font-size: 0.84rem;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  border-radius: var(--radius-sm);
+}
+.budget-meta {
+  margin: 7px 0 0;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.budget-lines {
+  display: grid;
+  gap: 12px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.budget-line {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.budget-line-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+.budget-line-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.budget-label {
+  font-weight: 600;
+}
+.budget-amount {
+  color: var(--accent-strong);
+  font-weight: 700;
+  white-space: nowrap;
+}
+.bar-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+}
+.bar-track {
+  flex: 1;
+  height: 8px;
+  overflow: hidden;
+  background: #ece6da;
+  border-radius: 999px;
+}
+.bar-fill {
+  display: block;
+  height: 100%;
+  background: linear-gradient(90deg, #0f6f68, #4bb3a5);
+  border-radius: 999px;
+}
+.bar-pct {
+  min-width: 58px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.note-card {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.note-card ul {
+  margin: 0;
+  padding-left: 18px;
+}
+.note-card li + li {
+  margin-top: 4px;
+}
+.insight-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+  gap: 14px;
+}
+.insight-card {
+  min-width: 0;
+  padding: 15px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--accent);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.insight-card.is-neutral {
+  border-top-color: #7a8694;
+}
+.insight-card.is-warning {
+  background: #fffdf8;
+  border-top-color: #c47a00;
+}
+.insight-card.is-info {
+  border-top-color: var(--info);
+}
+.insight-card h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 8px;
+  font-size: 1.02rem;
+}
+.insight-card ul {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 0.9rem;
+}
+.insight-card li + li {
+  margin-top: 4px;
+}
+.booking-list {
+  display: grid;
+  gap: 10px;
+}
+.booking-list > ul {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.booking-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 10px 12px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
+}
+.booking-item.is-free {
+  background: linear-gradient(90deg, rgba(225, 242, 238, 0.7), var(--surface) 38%);
+  border-left: 4px solid var(--accent);
+}
+.booking-item.is-bookable {
+  border-left: 4px solid #c47a00;
+}
+.booking-item.is-checked {
+  background: #f1f8f6;
+}
+.booking-check {
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.booking-body {
+  flex: 1 1 280px;
+  min-width: 0;
+}
+.booking-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.booking-day {
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+.booking-name {
+  font-weight: 700;
+}
+.booking-meta {
+  display: block;
+  margin-top: 4px;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.booking-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-top: 10px;
+}
+.booking-link-group {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.82rem;
+}
+.amap-section {
+  margin-top: 34px;
+}
+.amap-group {
+  margin-top: 18px;
+}
+.amap-group h3 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+  font-size: 1.05rem;
+}
+.amap-list {
+  display: grid;
+  gap: 10px;
+}
+.amap-card {
+  min-width: 0;
+  padding: 14px 16px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow-sm);
 }
 .amap-card-head {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
+  justify-content: space-between;
   gap: 6px 10px;
 }
-.amap-card-head .muted { font-size: 0.84rem; font-weight: 500; }
-footer {
-  margin-top: 36px;
-  padding: 18px 0 32px;
+.amap-card-head strong {
+  font-size: 1rem;
+}
+.amap-card .facts {
+  margin-top: 10px;
+}
+.amap-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.weather-warning {
+  margin: 10px 0 12px;
+  padding: 11px 14px;
+  color: #6d4400;
+  font-size: 0.88rem;
+  font-weight: 600;
+  line-height: 1.55;
+  background: var(--warn-soft);
+  border: 1px solid var(--warn-line);
+  border-left: 4px solid #c47a00;
+  border-radius: 12px;
+}
+.site-footer {
+  margin-top: 42px;
+  padding: 20px 0 34px;
   color: var(--muted);
   font-size: 0.82rem;
   border-top: 1px solid var(--line);
 }
-@media (max-width: 680px) {
-  .wrap { width: min(100% - 20px, 1120px); }
-  .hero { margin-top: 12px; padding: 20px 16px; border-radius: 16px; }
-  .card { padding: 14px; }
-  .timeline { padding-left: 18px; }
-  .timeline-item::before { left: -16px; }
-  .day-tab { min-width: 112px; padding: 9px 11px; }
-  .budget-line-head { align-items: flex-start; }
+.footer-inner {
+  display: grid;
+  gap: 4px;
+}
+.site-footer p {
+  margin: 0;
+}
+@media (max-width: 720px) {
+  .wrap {
+    width: min(100% - 20px, 1160px);
+  }
+  .topbar-inner {
+    width: min(100% - 18px, 1160px);
+  }
+  .brand {
+    max-width: 34vw;
+    font-size: 0.86rem;
+  }
+  .hero {
+    margin-top: 12px;
+    padding: 22px 16px;
+    border-radius: 20px;
+  }
+  .hero-intro {
+    flex-basis: 100%;
+  }
+  .hero-actions {
+    width: 100%;
+  }
+  .hero-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .day-tabs {
+    top: 50px;
+    border-radius: 14px;
+  }
+  .day-tab {
+    min-width: 124px;
+    padding: 9px 11px;
+  }
+  .card {
+    padding: 14px;
+  }
+  .timeline {
+    padding-left: 20px;
+  }
+  .timeline-item::before {
+    left: -18px;
+  }
+  .facts {
+    grid-template-columns: 1fr;
+  }
+  .booking-item {
+    padding: 13px;
+  }
+  .section {
+    scroll-margin-top: 76px;
+  }
+}
+@media (max-width: 480px) {
+  .brand {
+    display: none;
+  }
+  .quick-nav {
+    justify-content: flex-start;
+  }
+  .hero-kpis {
+    grid-template-columns: 1fr 1fr;
+  }
+  .hero-stat {
+    padding: 10px 12px;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
+  html {
+    scroll-behavior: auto;
+  }
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+    animation: none !important;
+  }
 }
 @media print {
-  :root { --bg: #fff; --surface: #fff; --line: #999; }
-  body { background: #fff; color: #000; }
-  .wrap { width: 100%; }
-  .skip-link, .day-tabs, .no-print { display: none !important; }
-  .hero { color: #000; background: #fff; border: 2px solid #333; box-shadow: none; }
-  .hero code, .hero a { color: #000; background: transparent; }
-  .overview-grid div, .stat {
+  :root {
+    --bg: #fff;
+    --surface: #fff;
+    --surface-soft: #fff;
+    --ink: #000;
+    --muted: #333;
+    --line: #888;
+    --line-soft: #aaa;
+    --accent: #000;
+    --accent-strong: #000;
+    --accent-soft: #fff;
+    --info: #000;
+    --info-soft: #fff;
+    --warn: #000;
+    --warn-soft: #fff;
+    --warn-line: #777;
+    --danger: #000;
+    --danger-soft: #fff;
+    --danger-line: #777;
+    --shadow-sm: none;
+    --shadow-md: none;
+    --shadow-lg: none;
+  }
+  body {
+    color: #000;
+    font-size: 10.5pt;
+    background: #fff;
+  }
+  .wrap {
+    width: 100%;
+  }
+  .topbar,
+  .skip-link,
+  .day-tabs,
+  .no-print {
+    display: none !important;
+  }
+  .hero {
+    margin: 0 0 12pt;
+    padding: 12pt;
+    color: #000;
+    background: #fff;
+    border: 1.5pt solid #333;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .hero a,
+  .hero .meta-label,
+  .hero .eyebrow,
+  .hero .hero-stat-label,
+  .hero .hero-stat-value {
+    color: #000;
+  }
+  .hero .disclaimer,
+  .hero-stat,
+  .hero-meta li,
+  .hero-alert,
+  .status-pill {
     color: #000;
     background: #fff;
     border: 1px solid #777;
   }
-  .status-pill { color: #000; border: 1px solid #555; background: #fff; }
-  .disclaimer { background: #f2f2f2; }
-  .js .day-panel:not(.is-active) { display: block !important; }
-  .day-panel { display: block !important; break-inside: avoid; }
-  .card, .budget-line, .booking-item, .amap-card, .note-card,
-  .weather-backup-item {
+  .js .day-panel:not(.is-active) {
+    display: block !important;
+  }
+  .day-panel {
+    display: block !important;
+  }
+  .day-panel + .day-panel {
+    margin-top: 14pt;
+  }
+  .card,
+  .budget-line,
+  .budget-stat,
+  .booking-item,
+  .amap-card,
+  .note-card,
+  .insight-card,
+  .weather-backups,
+  .weather-backup-item,
+  .transit-legs,
+  .transit-leg,
+  .return-buffer,
+  .weather-warning {
     box-shadow: none;
     break-inside: avoid;
+    page-break-inside: avoid;
   }
-  details::details-content { content-visibility: visible !important; display: block !important; }
-  details > *:not(summary) { display: block !important; }
-  a { color: #000; }
-  a[href]::after { content: " (" attr(href) ")"; font-size: 0.85em; word-break: break-all; }
+  .timeline {
+    padding-left: 0;
+  }
+  .timeline::before,
+  .timeline-item::before {
+    display: none;
+  }
+  .btn,
+  .hero a.btn-light {
+    color: #000;
+    background: #fff;
+    border: 1px solid #555;
+    box-shadow: none;
+  }
+  details {
+    display: block;
+  }
+  details > summary {
+    display: none;
+  }
+  details > *:not(summary) {
+    display: block !important;
+  }
+  details::details-content {
+    display: block !important;
+    content-visibility: visible !important;
+  }
+  a {
+    color: #000;
+  }
+  a[href]::after {
+    content: " (" attr(href) ")";
+    font-size: 0.85em;
+    word-break: break-all;
+  }
 }
 """
 
@@ -1960,21 +2794,43 @@ _HTML_JS = """
     }
   }
 
-  var bookingRoot = document.querySelector("[data-booking-trip]");
+  var bookingRoot = document.querySelector("[data-booking-scope]");
   if (bookingRoot) {
-    var tripId = bookingRoot.getAttribute("data-booking-trip") || "";
-    var checks = bookingRoot.querySelectorAll("input.booking-check[data-item-id]");
+    var scope = bookingRoot.getAttribute("data-booking-scope") || "";
+    var checks = bookingRoot.querySelectorAll(
+      "input.booking-check[data-booking-key]"
+    );
     Array.prototype.forEach.call(checks, function (box) {
-      var itemId = box.getAttribute("data-item-id") || "";
-      var storageKey = "travel-agent:booking:" + tripId + ":" + itemId;
+      var itemKey = box.getAttribute("data-booking-key") || "";
+      var storageKey = "travel-agent:booking:" + scope + ":" + itemKey;
       box.checked = readChecked(storageKey);
+      var row = box.closest ? box.closest(".booking-item") : null;
+      if (row) {
+        row.classList.toggle("is-checked", box.checked === true);
+      }
       box.addEventListener("change", function () {
         writeChecked(storageKey, box.checked);
+        if (row) {
+          row.classList.toggle("is-checked", box.checked === true);
+        }
       });
     });
   }
 })();
 """
+
+
+def _booking_scope_token(trip_id: str) -> str:
+    """Return a stable, non-revealing local-storage scope token for a trip."""
+
+    return hashlib.sha256(trip_id.encode("utf-8")).hexdigest()[:12]
+
+
+def _booking_item_token(trip_id: str, item_id: str) -> str:
+    """Return a stable, non-revealing local-storage key for one checklist row."""
+
+    payload = f"{trip_id}:{item_id}".encode()
+    return hashlib.sha256(payload).hexdigest()[:16]
 
 
 def render_itinerary_html(
@@ -1988,22 +2844,43 @@ def render_itinerary_html(
     def text(value: object) -> str:
         return escape(_clean(value), quote=True)
 
-    def link(label: str, url: str | None) -> str:
+    attr = escape
+
+    def is_unsafe_url(raw: str) -> bool:
+        normalized = re.sub(r"[\x00-\x20]+", "", raw).casefold()
+        return normalized.startswith(("javascript:", "data:", "vbscript:"))
+
+    def link(
+        label: str,
+        url: str | None,
+        *,
+        css_class: str = "",
+    ) -> str:
         if url is None or not url.strip():
             return '<span class="muted">无</span>'
         raw = url.strip()
-        if raw.casefold().startswith(("javascript:", "data:", "vbscript:")):
-            return f'<span class="muted">{escape(raw, quote=True)}</span>'
+        if is_unsafe_url(raw):
+            return f'<span class="blocked-link">{escape(raw, quote=True)}</span>'
         href = escape(raw, quote=True)
+        class_attr = f' class="{attr(css_class, quote=True)}"' if css_class else ""
         return (
-            f'<a href="{href}" rel="noopener noreferrer" target="_blank">'
-            f"{text(label)}</a>"
+            f'<a href="{href}"{class_attr} rel="noopener noreferrer" '
+            f'target="_blank">{text(label)}</a>'
         )
 
-    def source_link(provider: str | None, url: str | None) -> str:
+    def source_link(
+        provider: str | None,
+        url: str | None,
+        *,
+        css_class: str = "btn btn-sm btn-ghost",
+    ) -> str:
         if url is None or not url.strip():
             return '<span class="muted">无</span>'
-        return link(f"查看来源（{_provider_label(provider)}）", url)
+        return link(
+            f"查看来源（{_provider_label(provider)}）",
+            url,
+            css_class=css_class,
+        )
 
     def info_badge(status: InformationStatus) -> str:
         label = _INFORMATION_LABELS.get(status, status.value)
@@ -2014,19 +2891,26 @@ def render_itinerary_html(
             InformationStatus.CONFLICTING: "is-danger",
             InformationStatus.UNAVAILABLE: "is-danger",
         }.get(status, "")
-        return f'<span class="badge {css_class}">信息状态 {text(label)}</span>'
+        return (
+            f'<span class="badge {css_class}">信息状态 {text(label)}</span>'
+        )
 
     def booking_badge(item: ItineraryItem) -> str:
         if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
-            return '<span class="badge is-live">免费项目</span>'
+            return '<span class="badge is-free">免费项目</span>'
         status = item.booking_status
         label = _BOOKING_LABELS.get(status, status.value)
         css_class = "is-warn" if status is BookingStatus.REQUIRES_EXTERNAL_BOOKING else ""
         if status is BookingStatus.UNAVAILABLE:
             css_class = "is-danger"
-        return f'<span class="badge {css_class}">预订状态 {text(label)}</span>'
+        return (
+            f'<span class="badge {css_class}">预订状态 {text(label)}</span>'
+        )
 
-    title = _clean(itinerary.title) if itinerary.title else f"行程 {itinerary.trip_id}"
+    def fact_row(label: str, value_html: str) -> str:
+        return f"<div><dt>{text(label)}</dt><dd>{value_html}</dd></div>"
+
+    title = _clean(itinerary.title) if itinerary.title else "旅行行程"
     date_range = (
         f"{itinerary.date_range.start_date.isoformat()} ~ "
         f"{itinerary.date_range.end_date.isoformat()}"
@@ -2041,7 +2925,16 @@ def render_itinerary_html(
     unconfirmed_count, unconfirmed_labels = _budget_unconfirmed(budget)
     within_text = _budget_status_text(budget, unconfirmed_count)
     within_class = " is-over" if budget.within_budget is False else ""
+    if budget.within_budget is None:
+        verdict_pill_text = "未设置上限"
+    elif budget.within_budget:
+        verdict_pill_text = "在预算内"
+    else:
+        verdict_pill_text = "超出预算"
     buffer_info = analyze_return_buffer(itinerary)
+    weather_notice = _weather_notice(itinerary, evidence)
+    amap_groups = _amap_evidence_groups(evidence)
+    scope_token = _booking_scope_token(itinerary.trip_id)
     last_day = (
         max(itinerary.days, key=lambda value: (value.day, value.date))
         if itinerary.days
@@ -2052,37 +2945,41 @@ def render_itinerary_html(
         blocks: list[str] = []
         if day.transit_legs:
             blocks.append('<div class="transit-legs">')
-            blocks.append("<h4>每日交通衔接</h4>")
+            blocks.append('<h4 class="subcard-title">每日交通衔接</h4>')
             blocks.append('<ul class="transit-list">')
             for leg in day.transit_legs:
-                mode = text(_mode_label(leg.mode))
-                status = text(_leg_status_label(leg.status))
-                line_parts = [
+                meta_parts = [
+                    f"方式：{text(_mode_label(leg.mode))}",
+                    f"距离：{text(_distance_text(leg.distance_meters))}",
+                    f"耗时：{text(_duration_text(leg.duration_minutes))}",
+                    f"状态：{text(_leg_status_label(leg.status))}",
+                ]
+                parts = [
                     '<li class="transit-leg">',
-                    f"<strong>{text(leg.from_name)} → {text(leg.to_name)}</strong>",
-                    '<span class="transit-meta">'
-                    f"方式：{mode} · 距离：{text(_distance_text(leg.distance_meters))} · "
-                    f"耗时：{text(_duration_text(leg.duration_minutes))} · "
-                    f"状态：{status}",
+                    f'<strong class="transit-route">'
+                    f"{text(leg.from_name)} → {text(leg.to_name)}</strong>",
+                    f'<span class="transit-meta">{" · ".join(meta_parts)}</span>',
                 ]
                 if leg.taxi_url:
-                    line_parts.append(
-                        f" · 打车：{link('高德打车', leg.taxi_url)}"
+                    parts.append(
+                        '<div class="transit-actions">'
+                        f'{link("高德打车", leg.taxi_url, css_class="btn btn-sm btn-ghost")}'
+                        "</div>"
                     )
-                line_parts.append("</span></li>")
-                blocks.append("".join(line_parts))
-            blocks.append("</ul>")
-            blocks.append("</div>")
+                parts.append("</li>")
+                blocks.append("".join(parts))
+            blocks.extend(["</ul>", "</div>"])
         if (
             is_last_day
             and buffer_info is not None
             and (day.transit_legs or buffer_info.is_tight)
         ):
             css = " is-tight" if buffer_info.is_tight else ""
+            role = "alert" if buffer_info.is_tight else "note"
             label = "返程缓冲提醒" if buffer_info.is_tight else "返程缓冲"
             blocks.append(
-                f'<p class="return-buffer{css}" role="note">'
-                f"{text(label)}：{text(buffer_info.message)}</p>"
+                f'<p class="return-buffer{css}" role="{role}">'
+                f"<strong>{label}</strong>：{text(buffer_info.message)}</p>"
             )
         return blocks
 
@@ -2090,8 +2987,8 @@ def render_itinerary_html(
         if not day.weather_backups:
             return []
         blocks = [
-            '<div class="weather-backups" role="note">',
-            "<h4>雨天备选</h4>",
+            '<div class="weather-backups" role="note" aria-label="雨天备选">',
+            '<h4 class="subcard-title">雨天备选</h4>',
             '<ul class="weather-backup-list">',
         ]
         for backup in day.weather_backups:
@@ -2119,11 +3016,55 @@ def render_itinerary_html(
             if not missing and backup.source_url:
                 blocks.append(
                     '<span class="weather-backup-meta">来源：'
-                    f"{link('查看来源', backup.source_url)}</span>"
+                    f'{link("查看来源", backup.source_url, css_class="btn btn-sm btn-ghost")}'
+                    "</span>"
                 )
             blocks.append("</li>")
         blocks.extend(["</ul>", "</div>"])
         return blocks
+
+    topbar_nav_links: list[tuple[str, str]] = [
+        ("行程", "#days"),
+        ("预算", "#budget"),
+        ("待预订", "#booking"),
+        ("提示", "#insights"),
+    ]
+    if amap_groups:
+        topbar_nav_links.append(("高德", "#amap"))
+
+    hero_alerts: list[str] = []
+    if weather_notice:
+        hero_alerts.append(
+            '<p class="hero-alert is-warning" role="alert">'
+            f'<span class="alert-label">天气提醒</span>{text(weather_notice)}</p>'
+        )
+    if buffer_info is not None and buffer_info.is_tight:
+        hero_alerts.append(
+            '<p class="hero-alert is-warning" role="alert">'
+            f'<span class="alert-label">返程提醒</span>{text(buffer_info.message)}</p>'
+        )
+    if itinerary.risks:
+        first_risk = _clean(itinerary.risks[0])
+        extra = len(itinerary.risks) - 1
+        risk_summary = first_risk
+        if extra > 0:
+            risk_summary += f" 等共 {len(itinerary.risks)} 项"
+        hero_alerts.append(
+            '<p class="hero-alert is-warning">'
+            f'<span class="alert-label">风险提示</span>{text(risk_summary)} '
+            '<a href="#risks-heading">查看全部</a></p>'
+        )
+    if itinerary.pending_confirmations:
+        first_pending = _clean(itinerary.pending_confirmations[0])
+        extra_pending = len(itinerary.pending_confirmations) - 1
+        pending_summary = first_pending
+        if extra_pending > 0:
+            pending_summary += f" 等共 {len(itinerary.pending_confirmations)} 项"
+        hero_alerts.append(
+            '<p class="hero-alert is-info">'
+            f'<span class="alert-label">待确认提示</span>{text(pending_summary)} '
+            '<a href="#pending-heading">查看全部</a></p>'
+        )
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -2136,53 +3077,85 @@ def render_itinerary_html(
         _HTML_CSS.strip(),
         "</style>",
         "</head>",
-        "<body>",
+        '<body id="top">',
         '<a class="skip-link" href="#main">跳到主要内容</a>',
+        '<header class="topbar">',
+        '<div class="topbar-inner">',
+        f'<a class="brand" href="#top">{text(title)}</a>',
+        '<nav class="quick-nav" aria-label="快速跳转">',
+        *[
+            f'<a href="{href}">{text(label)}</a>'
+            for label, href in topbar_nav_links
+        ],
+        "</nav>",
+        "</div>",
+        "</header>",
         '<div class="wrap">',
-        '<header class="hero">',
-        '<p class="eyebrow">可复核旅行规划 · 行程交付包</p>',
-        f"<h1>{escape(title, quote=True)}</h1>",
-        '<dl class="overview-grid">',
-        f"<div><dt>行程 ID</dt><dd><code>{text(itinerary.trip_id)}</code></dd></div>",
-        f"<div><dt>版本</dt><dd>{escape(str(itinerary.revision), quote=True)}</dd></div>",
-        f"<div><dt>出发地</dt><dd>{text(itinerary.origin or '未提供')}</dd></div>",
-        f"<div><dt>目的地</dt><dd>{text(destinations)}</dd></div>",
-        f"<div><dt>日期范围</dt><dd>{text(date_range)}</dd></div>",
-        f"<div><dt>生成时间</dt><dd>{text(itinerary.generated_at.isoformat())}</dd></div>",
+        '<header class="hero" aria-labelledby="trip-title">',
+        '<div class="hero-top">',
+        '<div class="hero-intro">',
+        '<p class="eyebrow">可复核旅行规划 · 行程指南</p>',
+        f'<h1 id="trip-title">{text(title)}</h1>',
+        '<ul class="hero-meta">',
+        f'<li><span class="meta-label">日期范围</span>{text(date_range)}</li>',
+        f'<li><span class="meta-label">出发地</span>'
+        f"{text(itinerary.origin or '未提供')}</li>",
+        f'<li><span class="meta-label">目的地</span>{text(destinations)}</li>',
+        "</ul>",
     ]
     if itinerary.change_reason:
         parts.append(
-            f"<div><dt>修改原因</dt><dd>{text(itinerary.change_reason)}</dd></div>"
+            '<p class="hero-change"><span class="meta-label">修改原因</span>'
+            f"{text(itinerary.change_reason)}</p>"
         )
+    parts.append("</div>")
     if itinerary.personal_map_url:
-        parts.append(
-            "<div><dt>专属地图</dt><dd>"
-            f"{link('高德专属地图', itinerary.personal_map_url)}"
-            "</dd></div>"
+        parts.extend(
+            [
+                '<div class="hero-actions">',
+                link(
+                    "高德专属地图",
+                    itinerary.personal_map_url,
+                    css_class="btn btn-light",
+                ),
+                "</div>",
+            ]
         )
     parts.extend(
         [
-            "</dl>",
-            '<div class="stat-row" aria-label="预算概览">',
-            '<div class="stat"><span class="stat-label">已知费用小计</span>'
-            f'<span class="stat-value">{text(_money(budget.total, budget.currency))}</span></div>',
-            '<div class="stat"><span class="stat-label">人均（已知费用）</span>'
-            f'<span class="stat-value">{text(_money(budget.per_person, budget.currency))}'
-            "</span></div>",
-            '<div class="stat"><span class="stat-label">待确认项</span>'
-            f'<span class="stat-value">{text(unconfirmed_count)} 项</span></div>',
-            '<div class="stat"><span class="stat-label">预算上限</span>'
-            f'<span class="stat-value">{text(budget_limit)}</span></div>',
-            '<div class="stat"><span class="stat-label">预算判断</span>'
-            f'<span class="stat-value">{text(within_text)}</span>'
-            f'<span class="status-pill{within_class}">{text(within_text)}</span></div>',
             "</div>",
+            '<div class="hero-kpis" aria-label="预算概览">',
+            '<div class="hero-stat"><span class="hero-stat-label">已知费用小计</span>'
+            f'<span class="hero-stat-value">{text(_money(budget.total, budget.currency))}'
+            "</span></div>",
+            '<div class="hero-stat"><span class="hero-stat-label">人均（已知费用）</span>'
+            f'<span class="hero-stat-value">{text(_money(budget.per_person, budget.currency))}'
+            "</span></div>",
+            '<div class="hero-stat"><span class="hero-stat-label">待确认项</span>'
+            f'<span class="hero-stat-value">{text(unconfirmed_count)} 项</span></div>',
+            '<div class="hero-stat"><span class="hero-stat-label">预算上限</span>'
+            f'<span class="hero-stat-value">{text(budget_limit)}</span></div>',
+            '<div class="hero-stat is-judgment">'
+            '<span class="hero-stat-label">预算判断</span>'
+            f'<span class="hero-stat-value">{text(within_text)}</span>'
+            f'<span class="status-pill{within_class}">{text(verdict_pill_text)}</span>'
+            "</div>",
+            "</div>",
+        ]
+    )
+    if hero_alerts:
+        parts.extend(['<div class="hero-alerts">', *hero_alerts, "</div>"])
+    parts.extend(
+        [
             '<p class="disclaimer">说明：信息状态反映查询结果，预订状态以实际为准；'
             "本交付包不代表已完成预订或支付。</p>",
             "</header>",
             '<main id="main">',
-            '<section aria-labelledby="days-heading">',
+            '<section id="days" class="section" aria-labelledby="days-heading">',
+            '<div class="section-head">',
             '<h2 id="days-heading">每日行程</h2>',
+            f'<span class="section-sub">共 {len(itinerary.days)} 天</span>',
+            "</div>",
         ]
     )
 
@@ -2222,9 +3195,11 @@ def render_itinerary_html(
                 "</header>"
             )
             if day.notes:
-                parts.append('<ul class="day-notes">')
+                parts.append('<div class="day-notes" role="note">')
+                parts.append('<strong class="day-notes-label">当天提示</strong>')
+                parts.append("<ul>")
                 parts.extend(f"<li>{text(note)}</li>" for note in day.notes)
-                parts.append("</ul>")
+                parts.append("</ul></div>")
             is_last_day = (
                 last_day is not None
                 and day.day == last_day.day
@@ -2267,60 +3242,64 @@ def render_itinerary_html(
                 )
                 item_cost_text = _item_cost_text(item)
                 detail_html = [
-                    f"<div><dt>时间</dt><dd>{text(_time_range(item))}</dd></div>",
-                    f"<div><dt>类型</dt><dd>{text(_item_kind_label(item.kind))}</dd></div>",
-                    f"<div><dt>城市</dt><dd>{text(item.city or '未提供')}</dd></div>",
-                    f"<div><dt>地点</dt><dd>{text(item.location or '未提供')}</dd></div>",
-                    f"<div><dt>信息状态</dt><dd>{text(info_label)}</dd></div>",
+                    fact_row("时间", text(_time_range(item))),
+                    fact_row("类型", text(_item_kind_label(item.kind))),
+                    fact_row("城市", text(item.city or "未提供")),
+                    fact_row("地点", text(item.location or "未提供")),
+                    fact_row("信息状态", text(info_label)),
                 ]
                 if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
-                    detail_html.append(
-                        f"<div><dt>预订说明</dt><dd>{text(_FREE_ITEM_NOTE)}</dd></div>"
-                    )
+                    detail_html.append(fact_row("预订说明", text(_FREE_ITEM_NOTE)))
                 else:
                     detail_html.append(
-                        f"<div><dt>预订状态</dt><dd>"
-                        f"{text(_booking_label(item.booking_status))}</dd></div>"
+                        fact_row("预订状态", text(_booking_label(item.booking_status)))
                     )
-                detail_html.append(
-                    f"<div><dt>费用</dt><dd>{text(item_cost_text)}</dd></div>"
-                )
+                detail_html.append(fact_row("费用", text(item_cost_text)))
                 for guidance_label, guidance_value in _item_guidance_pairs(
                     itinerary, item
                 ):
                     if guidance_label == "预订说明":
                         continue
                     detail_html.append(
-                        f"<div><dt>{text(guidance_label)}</dt>"
-                        f"<dd>{text(guidance_value)}</dd></div>"
+                        fact_row(guidance_label, text(guidance_value))
                     )
-                detail_html.extend(
-                    [
-                        f"<div><dt>来源链接</dt><dd>"
-                        f"{source_link(item.provider, item.source_url)}</dd></div>",
-                        f"<div><dt>预订链接</dt><dd>"
-                        f"{link('查看预订', item.action_url)}</dd></div>",
-                    ]
-                )
+                detail_html.append(fact_row("备注", notes_html))
+                action_links: list[str] = []
+                if item.source_url:
+                    action_links.append(source_link(item.provider, item.source_url))
+                if item.action_url:
+                    action_links.append(
+                        link(
+                            "查看预订",
+                            item.action_url,
+                            css_class="btn btn-sm btn-primary",
+                        )
+                    )
                 if item.map_url:
-                    detail_html.append(
-                        f"<div><dt>导航链接</dt><dd>"
-                        f"{link('高德导航', item.map_url)}</dd></div>"
+                    action_links.append(
+                        link(
+                            "高德导航",
+                            item.map_url,
+                            css_class="btn btn-sm btn-ghost",
+                        )
                     )
-                detail_html.append(
-                    f"<div><dt>备注</dt><dd>{notes_html}</dd></div>"
+                actions_html = (
+                    '<div class="card-actions">' + "".join(action_links) + "</div>"
+                    if action_links
+                    else ""
                 )
                 parts.extend(
                     [
                         '<li class="timeline-item">',
-                        '<article class="card">',
+                        '<article class="card itinerary-card">',
                         '<header class="card-head">',
                         f'<div class="time-chip"><time datetime="'
                         f'{escape(item.start_at.isoformat(), quote=True)}">'
                         f"{text(short_time)}</time></div>",
                         '<div class="card-title-wrap">',
-                        f'<span class="badge">'
-                        f"{text(_item_kind_label(item.kind))}</span>",
+                        '<p class="card-eyebrow">'
+                        f'<span class="kind-tag">{text(_item_kind_label(item.kind))}</span>'
+                        "</p>",
                         f"<h4>{text(item.title)}</h4>",
                         place_line,
                         "</div>",
@@ -2328,8 +3307,9 @@ def render_itinerary_html(
                         '<div class="badges">',
                         info_badge(item.information_status),
                         booking_badge(item),
-                        f'<span class="badge">费用 {text(item_cost_text)}</span>',
+                        f'<span class="badge is-cost">费用 {text(item_cost_text)}</span>',
                         "</div>",
+                        actions_html,
                         '<details class="item-details">',
                         "<summary>展开详情</summary>",
                         '<dl class="facts">',
@@ -2347,90 +3327,13 @@ def render_itinerary_html(
         parts.append("</div>")
     parts.append("</section>")
 
-    amap_groups = _amap_evidence_groups(evidence)
-    if amap_groups:
-        weather_notice = _weather_notice(itinerary, evidence)
-        parts.extend(
-            [
-                '<section class="amap-section" aria-labelledby="amap-heading">',
-                '<h2 id="amap-heading">高德出行增强</h2>',
-                f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>',
-            ]
-        )
-        for group_title, group_items in amap_groups:
-            visible_items, hidden_nearby = _limit_amap_group_items(group_items)
-            parts.append(f"<h3>{text(group_title)}</h3>")
-            if group_title == "天气" and weather_notice:
-                parts.append(
-                    f'<p class="weather-warning" role="alert">'
-                    f"{text(weather_notice)}</p>"
-                )
-            if group_title == "高德唤端链接":
-                parts.append(f'<p class="hint">提示：{text(_AMAP_DISCLAIMER)}</p>')
-            parts.append('<div class="amap-list">')
-            for evidence_item in visible_items:
-                card_facts = [
-                    (
-                        f"<div><dt>{text(fact_label)}</dt>"
-                        f"<dd>{text(fact_value)}</dd></div>"
-                    )
-                    for fact_label, fact_value in _amap_fact_pairs(evidence_item.data)
-                    if fact_label != "地点 ID"
-                ]
-                if evidence_item.source_url:
-                    card_facts.append(
-                        "<div><dt>来源链接</dt><dd>"
-                        + source_link(evidence_item.provider, evidence_item.source_url)
-                        + "</dd></div>"
-                    )
-                if evidence_item.action_url:
-                    action_label = (
-                        "唤起高德"
-                        if _is_amap_deeplink(evidence_item.action_url)
-                        else "查看预订"
-                    )
-                    card_facts.append(
-                        "<div><dt>高德入口</dt><dd>"
-                        + link(action_label, evidence_item.action_url)
-                        + "</dd></div>"
-                    )
-                card_title = (
-                    _clean(evidence_item.title)
-                    if evidence_item.title
-                    else next(
-                        (
-                            value
-                            for label, value in _amap_fact_pairs(evidence_item.data)
-                            if label in {"名称", "地址", "格式化地址", "摘要"}
-                        ),
-                        group_title,
-                    )
-                )
-                parts.extend(
-                    [
-                        '<article class="amap-card">',
-                        '<div class="amap-card-head">'
-                        f"<strong>{text(card_title)}</strong>"
-                        f'<span class="muted">来源：'
-                        f"{text(_provider_label(evidence_item.provider))}</span>"
-                        "</div>",
-                        '<dl class="facts">',
-                        *card_facts,
-                        "</dl>",
-                        "</article>",
-                    ]
-                )
-            parts.append("</div>")
-            if hidden_nearby > 0:
-                parts.append(
-                    f'<p class="hint">其余 {hidden_nearby} 条周边地点已省略。</p>'
-                )
-        parts.append("</section>")
-
     parts.extend(
         [
-            '<section aria-labelledby="budget-heading">',
+            '<section id="budget" class="section" aria-labelledby="budget-heading">',
+            '<div class="section-head">',
             '<h2 id="budget-heading">预算汇总</h2>',
+            f'<span class="section-sub">币种 {text(budget.currency)}</span>',
+            "</div>",
             '<div class="budget-summary">',
             '<div class="budget-stat"><span class="budget-stat-label">币种</span>'
             f'<span class="budget-stat-value">{text(budget.currency)}</span></div>',
@@ -2444,15 +3347,25 @@ def render_itinerary_html(
             f'<span class="budget-stat-value">{text(unconfirmed_count)} 项</span></div>',
             '<div class="budget-stat"><span class="budget-stat-label">预算上限</span>'
             f'<span class="budget-stat-value">{text(budget_limit)}</span></div>',
-            '<div class="budget-stat"><span class="budget-stat-label">预算判断</span>'
+            '<div class="budget-stat is-judgment">'
+            '<span class="budget-stat-label">预算判断</span>'
             f'<span class="budget-stat-value">{text(within_text)}</span></div>',
             "</div>",
         ]
     )
     if unconfirmed_labels:
-        parts.append(
-            f'<p class="budget-meta">待确认项目：'
-            f'{text("、".join(unconfirmed_labels))}</p>'
+        parts.extend(
+            [
+                '<div class="pending-tags">',
+                '<p class="pending-label">待确认项目：</p>',
+                '<ul class="tag-list" aria-label="待确认项目列表">',
+                *[
+                    f'<li class="tag is-warning">{text(label)}</li>'
+                    for label in unconfirmed_labels
+                ],
+                "</ul>",
+                "</div>",
+            ]
         )
 
     total_dec = Decimal(str(budget.total))
@@ -2465,15 +3378,24 @@ def render_itinerary_html(
             usage_pct = Decimal("0.00")
         bar_pct = min(usage_pct, Decimal("100.00"))
         meter_class = " is-over" if usage_pct > 100 else ""
+        if unconfirmed_count > 0:
+            meter_class += " has-pending"
         parts.extend(
             [
                 f'<div class="meter{meter_class}" role="progressbar" '
-                'aria-label="预算使用比例" aria-valuemin="0" aria-valuemax="100" '
+                'aria-label="预算使用比例（按已知费用）" aria-valuemin="0" '
+                'aria-valuemax="100" '
                 f'aria-valuenow="{bar_pct:.2f}">'
                 f'<span style="width: {bar_pct:.2f}%"></span></div>',
                 f'<p class="budget-meta">预算使用比例（按已知费用）：{usage_pct:.2f}%</p>',
             ]
         )
+        if unconfirmed_count > 0:
+            parts.append(
+                '<p class="budget-caveat">'
+                f"仍有 {text(unconfirmed_count)} 项费用待确认，"
+                "以上进度仅按已知费用计算，未包含待确认费用，实际占比可能更高。</p>"
+            )
 
     if not budget.lines:
         parts.append('<p class="empty">无预算明细</p>')
@@ -2505,9 +3427,11 @@ def render_itinerary_html(
                 [
                     '<li class="budget-line">',
                     '<div class="budget-line-head">',
-                    f'<span class="budget-label">'
-                    f"{text(_budget_category_label(line.category))} "
-                    f"{text(line.label)}</span>",
+                    '<div class="budget-line-title">'
+                    f'<span class="tag is-category">{text(_budget_category_label(line.category))}'
+                    "</span>"
+                    f'<span class="budget-label">{text(line.label)}</span>'
+                    "</div>",
                     f'<span class="budget-amount">{text(subtotal_text)}</span>',
                     "</div>",
                     '<div class="bar-row">',
@@ -2517,8 +3441,8 @@ def render_itinerary_html(
                     f'<span class="bar-pct">{line_pct:.2f}%</span>',
                     "</div>",
                     f'<p class="budget-meta">数量 {line.quantity} · 单价 '
-                    f"{text(unit_text)} · 小计 "
-                    f"{text(subtotal_text)} · 信息状态 {text(line_status)}</p>",
+                    f"{text(unit_text)} · 小计 {text(subtotal_text)} · "
+                    f"信息状态 {text(line_status)}</p>",
                     "</li>",
                 ]
             )
@@ -2529,52 +3453,43 @@ def render_itinerary_html(
         parts.append("</ul></div>")
     parts.append("</section>")
 
-    parts.append('<div class="insight-grid">')
-    for heading, values in (
-        ("假设", itinerary.assumptions),
-        ("风险", itinerary.risks),
-        ("待确认项", itinerary.pending_confirmations),
-    ):
-        parts.append(f'<section aria-labelledby="heading-{heading}"><h2 id="heading-{heading}">'
-                     f"{text(heading)}</h2>")
-        if not values:
-            parts.append('<p class="empty">无</p>')
-        else:
-            parts.append('<div class="note-card"><ul>')
-            parts.extend(f"<li>{text(value)}</li>" for value in values)
-            parts.append("</ul></div>")
-        parts.append("</section>")
-    parts.append("</div>")
-
     parts.extend(
         [
-            '<section aria-labelledby="booking-heading">',
+            '<section id="booking" class="section" aria-labelledby="booking-heading">',
+            '<div class="section-head">',
             '<h2 id="booking-heading">待预订清单</h2>',
-            '<p class="hint">勾选仅作为当前浏览器本地标记，不代表已完成预订或支付。</p>',
+            "</div>",
+            '<p class="section-hint">勾选仅作为当前浏览器本地标记，'
+            "不代表已完成预订或支付。</p>",
         ]
     )
     booking_rows = _booking_relevant_items(itinerary)
     if not booking_rows:
         parts.append('<p class="empty">无待预订项</p>')
     else:
-        parts.append(f'<div class="booking-list" data-booking-trip="{text(itinerary.trip_id)}">')
+        parts.append(
+            f'<div class="booking-list" data-booking-scope="{attr(scope_token, quote=True)}">'
+        )
         parts.append("<ul>")
         for index, (day_number, day_date, item) in enumerate(booking_rows):
             checkbox_id = f"booking-check-{index}"
+            item_key = _booking_item_token(itinerary.trip_id, item.item_id)
+            item_is_free = _is_free_item(item) and item.kind in _BOOKABLE_KINDS
+            item_class = "booking-item is-free" if item_is_free else "booking-item is-bookable"
             booking_label = _BOOKING_LABELS.get(
                 item.booking_status, item.booking_status.value
             )
             info_label = _INFORMATION_LABELS.get(
                 item.information_status, item.information_status.value
             )
-            if _is_free_item(item) and item.kind in _BOOKABLE_KINDS:
+            if item_is_free:
                 status_text = f"预订说明：{_FREE_ITEM_NOTE}"
             else:
                 status_text = f"预订状态：{booking_label}"
             booking_meta = [
-                f'<span class="booking-meta">{text(status_text)} · '
-                f"信息状态：{text(info_label)} · 费用："
-                f"{text(_item_cost_text(item))}</span>"
+                f'<span class="booking-meta">{text(status_text)}</span>',
+                '<span class="booking-meta">'
+                f"信息状态：{text(info_label)} · 费用：{text(_item_cost_text(item))}</span>",
             ]
             for guidance_label, guidance_value in _item_guidance_pairs(
                 itinerary, item
@@ -2585,25 +3500,42 @@ def render_itinerary_html(
                     f'<span class="booking-meta">{text(guidance_label)}：'
                     f"{text(guidance_value)}</span>"
                 )
+            booking_links: list[str] = []
+            if item.source_url:
+                booking_links.append(
+                    '<span class="booking-link-group">来源：'
+                    f"{source_link(item.provider, item.source_url)}</span>"
+                )
+            if item.action_url:
+                booking_links.append(
+                    '<span class="booking-link-group">预订：'
+                    f"{link('查看预订', item.action_url, css_class='btn btn-sm btn-primary')}"
+                    "</span>"
+                )
+            if item.map_url:
+                booking_links.append(
+                    '<span class="booking-link-group">导航：'
+                    f"{link('高德导航', item.map_url, css_class='btn btn-sm btn-ghost')}"
+                    "</span>"
+                )
+            links_html = (
+                '<div class="booking-links">' + "".join(booking_links) + "</div>"
+                if booking_links
+                else ""
+            )
             parts.extend(
                 [
-                    '<li class="booking-item">',
+                    f'<li class="{item_class}">',
                     f'<input class="booking-check" type="checkbox" id="{checkbox_id}" '
-                    f'data-item-id="booking-{index}">',
+                    f'data-booking-key="{attr(item_key, quote=True)}">',
                     '<div class="booking-body">',
                     f'<label class="booking-title" for="{checkbox_id}">'
-                    f"第 {day_number} 天（{text(day_date)}）· "
-                    f"{text(_item_kind_label(item.kind))} {text(item.title)}</label>",
+                    f'<span class="booking-day">第 {day_number} 天（{text(day_date)}）</span>'
+                    f'<span class="tag is-category">{text(_item_kind_label(item.kind))}</span>'
+                    f'<span class="booking-name">{text(item.title)}</span>'
+                    "</label>",
                     *booking_meta,
-                    '<span class="booking-links">'
-                    f"来源：{source_link(item.provider, item.source_url)} "
-                    f"预订：{link('查看预订', item.action_url)}"
-                    + (
-                        f" 导航：{link('高德导航', item.map_url)}"
-                        if item.map_url
-                        else ""
-                    )
-                    + "</span>",
+                    links_html,
                     "</div>",
                     "</li>",
                 ]
@@ -2611,12 +3543,132 @@ def render_itinerary_html(
         parts.append("</ul>")
         parts.append("</div>")
     parts.append("</section>")
+
+    parts.extend(
+        [
+            '<section id="insights" class="section" aria-labelledby="insights-heading">',
+            '<div class="section-head">',
+            '<h2 id="insights-heading">出行提示</h2>',
+            "</div>",
+            '<div class="insight-grid">',
+        ]
+    )
+    insight_cards: tuple[tuple[str, str, str, Sequence[str]], ...] = (
+        ("假设", "assumptions-heading", "is-neutral", itinerary.assumptions),
+        ("风险", "risks-heading", "is-warning", itinerary.risks),
+        ("待确认项", "pending-heading", "is-info", itinerary.pending_confirmations),
+    )
+    for heading, heading_id, css_class, values in insight_cards:
+        parts.append(f'<article class="insight-card {css_class}">')
+        parts.append(f'<h3 id="{heading_id}">{text(heading)}</h3>')
+        if not values:
+            parts.append('<p class="empty-inline">暂无</p>')
+        else:
+            parts.append("<ul>")
+            parts.extend(f"<li>{text(value)}</li>" for value in values)
+            parts.append("</ul>")
+        parts.append("</article>")
+    parts.extend(["</div>", "</section>"])
+
+    if amap_groups:
+        parts.extend(
+            [
+                '<section id="amap" class="section amap-section" '
+                'aria-labelledby="amap-heading">',
+                '<div class="section-head">',
+                '<h2 id="amap-heading">高德出行增强</h2>',
+                "</div>",
+                f'<p class="section-hint">提示：{text(_AMAP_DISCLAIMER)}</p>',
+            ]
+        )
+        for group_title, group_items in amap_groups:
+            visible_items, hidden_nearby = _limit_amap_group_items(group_items)
+            parts.append('<div class="amap-group">')
+            parts.append(f"<h3>{text(group_title)}</h3>")
+            if group_title == "天气" and weather_notice:
+                parts.append(
+                    f'<p class="weather-warning" role="alert">{text(weather_notice)}</p>'
+                )
+            if group_title == "高德唤端链接":
+                parts.append(
+                    f'<p class="section-hint">提示：{text(_AMAP_DISCLAIMER)}</p>'
+                )
+            parts.append('<div class="amap-list">')
+            for evidence_item in visible_items:
+                card_facts: list[str] = []
+                for fact_label, fact_value in _amap_fact_pairs(evidence_item.data):
+                    if fact_label == "地点 ID":
+                        continue
+                    card_facts.append(
+                        f"<div><dt>{text(fact_label)}</dt>"
+                        f"<dd>{text(fact_value)}</dd></div>"
+                    )
+                card_links: list[str] = []
+                if evidence_item.source_url:
+                    card_links.append(
+                        source_link(evidence_item.provider, evidence_item.source_url)
+                    )
+                if evidence_item.action_url:
+                    action_label = (
+                        "唤起高德"
+                        if _is_amap_deeplink(evidence_item.action_url)
+                        else "查看预订"
+                    )
+                    card_links.append(
+                        link(
+                            action_label,
+                            evidence_item.action_url,
+                            css_class="btn btn-sm btn-primary",
+                        )
+                    )
+                card_title = (
+                    _clean(evidence_item.title)
+                    if evidence_item.title
+                    else next(
+                        (
+                            value
+                            for label, value in _amap_fact_pairs(evidence_item.data)
+                            if label in {"名称", "地址", "格式化地址", "摘要"}
+                        ),
+                        group_title,
+                    )
+                )
+                parts.extend(
+                    [
+                        '<article class="amap-card">',
+                        '<div class="amap-card-head">'
+                        f"<strong>{text(card_title)}</strong>"
+                        f'<span class="badge">来源：'
+                        f"{text(_provider_label(evidence_item.provider))}</span>"
+                        "</div>",
+                    ]
+                )
+                if card_facts:
+                    parts.extend(['<dl class="facts">', *card_facts, "</dl>"])
+                if card_links:
+                    parts.append(
+                        '<div class="amap-actions">' + "".join(card_links) + "</div>"
+                    )
+                parts.append("</article>")
+            parts.append("</div>")
+            if hidden_nearby > 0:
+                parts.append(
+                    f'<p class="hint">其余 {hidden_nearby} 条周边地点已省略。</p>'
+                )
+            parts.append("</div>")
+        parts.append("</section>")
+
     parts.extend(
         [
             "</main>",
-            '<footer><div class="wrap">行程 ID <code>'
-            f"{text(itinerary.trip_id)}</code> · 版本 {escape(str(itinerary.revision), quote=True)}"
-            " · 本页为离线自包含交付文件，不发起网络请求。</div></footer>",
+            '<footer class="site-footer">',
+            '<div class="footer-inner">',
+            f"<p>版本 {escape(str(itinerary.revision), quote=True)} · 生成时间 "
+            f"{text(itinerary.generated_at.isoformat())}</p>",
+            "<p>本页为离线自包含行程指南，不发起网络请求；"
+            "信息状态反映查询结果，不代表已完成预订或支付。</p>",
+            "</div>",
+            "</footer>",
             "</div>",
             "<script>",
             _HTML_JS.strip(),

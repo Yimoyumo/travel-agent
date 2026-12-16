@@ -683,7 +683,7 @@ def test_interactive_html_budget_booking_and_evidence_sections() -> None:
     output = render_itinerary_html(itinerary, evidence)
 
     # Overview and budget facts derived from the models.
-    assert "trip-render-001" in output
+    assert "trip-render-001" not in output
     assert "杭州 2 日行程" in output
     assert "修改原因" in output and "调整酒店" in output
     assert "CNY 473.00" in output
@@ -697,10 +697,11 @@ def test_interactive_html_budget_booking_and_evidence_sections() -> None:
     assert "47.30%" in output
     assert "预算使用比例" in output
     assert "按 2 人分摊" in output
-    # Local-only booking checklist, keyed by trip and item in the inline script.
-    assert 'data-booking-trip="trip-render-001"' in output
-    assert 'data-item-id="booking-0"' in output
-    assert 'data-item-id="booking-1"' in output
+    # Local-only booking checklist uses hashed storage keys without raw IDs.
+    assert 'data-booking-scope="' in output
+    assert 'data-booking-trip=' not in output
+    assert 'data-item-id=' not in output
+    assert output.count('data-booking-key="') == 3
     assert 'type="checkbox"' in output
     assert "travel-agent:booking:" in output
     assert "不代表已完成预订或支付" in output
@@ -1199,7 +1200,11 @@ def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
     assert "费用待确认" in html_output
     assert "已知费用小计" in html_output
     assert "已知费用在预算范围内（仍有 1 项待确认）" in html_output
-    assert "待确认项目：待确认展馆" in html_output
+    assert '<div class="meter is-over has-pending"' not in html_output
+    assert '<div class="meter has-pending"' in html_output
+    assert "未包含待确认费用，实际占比可能更高" in html_output
+    assert '<li class="tag is-warning">待确认展馆</li>' in html_output
+    assert "待确认项目" in visible_html_text(html_output)
     assert "费用：免费" in html_output
     assert "费用：费用待确认" in html_output
     assert "CNY 0.00" not in html_output
@@ -1473,6 +1478,7 @@ def test_markdown_and_html_render_transit_nav_personal_map_and_buffer() -> None:
         '&amp;lat=30.25&amp;lon=120.15"'
     )
     assert expected_href in html_output
+    assert 'class="return-buffer is-tight" role="alert"' in html_output
     assert "已确认" not in html_output
     assert "已预订" not in html_output
     assert render_itinerary_markdown(itinerary, evidence) == markdown
@@ -1487,6 +1493,7 @@ def test_render_sufficient_return_buffer_shows_reserved_minutes() -> None:
 
     assert "已预留约 159 分钟" in markdown
     assert "已预留约 159 分钟" in html_output
+    assert 'class="return-buffer" role="note"' in html_output
     assert "返程前时间偏紧" not in markdown
     assert "返程前时间偏紧" not in html_output
     assert "已确认" not in markdown
@@ -1821,7 +1828,14 @@ def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None
     output = render_itinerary_html(combined, evidence)
     visible = visible_html_text(output)
 
-    assert "行程 ID" in visible
+    assert "行程 ID" not in visible
+    assert "trip-render-001" not in output
+    assert "data-item-id" not in output
+    assert "data-booking-trip" not in output
+    assert "ev-train-1" not in output
+    assert "ev-poi-1" not in output
+    assert "ev-route-1" not in output
+    assert "ev-nearby-1" not in output
     assert "交通" in visible
     assert "景点" in visible
     assert "住宿" in visible
@@ -2038,3 +2052,184 @@ def test_html_weather_backups_escape_malicious_fields_and_block_unsafe_links() -
     assert "ev-secret-indoor" not in visible
     assert "已确认" not in output
     assert "已预订" not in output
+
+
+def test_html_modern_guide_layout_and_navigation() -> None:
+    itinerary = make_itinerary()
+    evidence = [*make_evidence(), *make_amap_evidence()]
+
+    output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(output)
+
+    assert '<header class="topbar">' in output
+    assert '<nav class="quick-nav" aria-label="快速跳转">' in output
+    for label, anchor in (
+        ("行程", "#days"),
+        ("预算", "#budget"),
+        ("待预订", "#booking"),
+        ("提示", "#insights"),
+        ("高德", "#amap"),
+    ):
+        assert f'<a href="{anchor}">{label}</a>' in output
+    for section_id in ("days", "budget", "booking", "insights", "amap"):
+        assert f'id="{section_id}"' in output
+    assert '<header class="hero" aria-labelledby="trip-title">' in output
+    assert 'class="hero-kpis" aria-label="预算概览"' in output
+    assert 'class="hero-alerts"' in output
+    assert "风险提示" in visible
+    assert "待确认提示" in visible
+    assert "查看全部" in visible
+    assert "在预算范围内" in visible
+
+    plain = render_itinerary_html(itinerary)
+    plain_visible = visible_html_text(plain)
+    assert 'href="#amap"' not in plain
+    assert 'id="amap"' not in plain
+    assert "高德出行增强" not in plain
+    assert "高德出行增强" not in plain_visible
+
+
+def test_html_hero_weather_and_return_buffer_alerts() -> None:
+    itinerary = _make_transit_itinerary(sufficient_buffer=False)
+    weather = make_weather_evidence(["2026-12-16", "2026-12-17"])
+    output = render_itinerary_html(itinerary, weather)
+    visible = visible_html_text(output)
+    hero = output.split('<div class="hero-alerts">', 1)[1].split("</header>", 1)[0]
+
+    assert 'class="hero-alert is-warning" role="alert"' in hero
+    assert "天气提醒" in hero
+    assert "不覆盖本次行程日期" in hero
+    assert "返程提醒" in hero
+    assert "返程前时间偏紧" in hero
+    assert "高德专属地图" in visible
+    assert 'class="btn btn-light"' in output
+    assert 'href="amapuri://workInAmap/createWithToken' in output
+    assert "已确认" not in output
+    assert "已预订" not in output
+
+
+def test_html_booking_checklist_hashed_keys_and_local_storage_guards() -> None:
+    itinerary = make_itinerary()
+    output = render_itinerary_html(itinerary, make_evidence())
+    scope = hashlib.sha256(itinerary.trip_id.encode()).hexdigest()[:12]
+
+    assert f'data-booking-scope="{scope}"' in output
+    assert "trip-render-001" not in output
+    for item_id in ("transport-1", "poi-1", "hotel-1"):
+        key = hashlib.sha256(
+            f"{itinerary.trip_id}:{item_id}".encode()
+        ).hexdigest()[:16]
+        assert f'data-booking-key="{key}"' in output
+
+    checkbox_ids = re.findall(
+        r'<input class="booking-check" type="checkbox" id="([^"]+)"', output
+    )
+    assert len(checkbox_ids) == 3
+    for checkbox_id in checkbox_ids:
+        assert output.count(f'id="{checkbox_id}"') == 1
+        assert f'<label class="booking-title" for="{checkbox_id}">' in output
+
+    script = output.split("<script>", 1)[1].split("</script>", 1)[0]
+    assert "localStorage.getItem" in script
+    assert "localStorage.setItem" in script
+    assert script.count("try {") >= 2
+    assert script.count("catch (error)") >= 2
+    assert "JSON.parse(raw) === true" in script
+    assert "JSON.stringify(checked === true)" in script
+    assert "travel-agent:booking:" in script
+    assert "innerHTML" not in script
+    assert "fetch(" not in script
+    assert "XMLHttpRequest" not in output
+    assert 'class="booking-item is-free"' in output
+    assert "免费项目（无需购票；如需场馆预约请以官方要求为准）" in visible_html_text(
+        output
+    )
+
+
+def test_html_responsive_print_reduced_motion_and_self_contained() -> None:
+    output = render_itinerary_html(make_itinerary(), make_evidence())
+
+    assert "@media (max-width: 720px)" in output
+    assert "@media (prefers-reduced-motion: reduce)" in output
+    assert "scroll-behavior: auto" in output
+    assert "font-family: -apple-system" in output
+    assert "PingFang SC" in output
+    assert "overflow-x: auto" in output
+    assert ":focus-visible" in output
+    assert "outline:" in output
+
+    print_css = output.split("@media print", 1)[1]
+    for marker in (".topbar", ".day-tabs", ".no-print"):
+        assert marker in print_css
+    assert ".js .day-panel:not(.is-active)" in print_css
+    assert "display: block !important" in print_css
+    assert "break-inside: avoid" in print_css
+    assert "details::details-content" in print_css
+    assert "a[href]::after" in print_css
+
+    for forbidden in ("<link", "@import", "url(", "<img", "cdn.", "@font-face"):
+        assert forbidden not in output
+    assert not re.search(r"<script[^>]*\bsrc=", output)
+    assert "innerHTML" not in output
+    assert "fetch(" not in output
+    assert "XMLHttpRequest" not in output
+
+
+def test_html_progressive_enhancement_and_tab_keyboard_support() -> None:
+    itinerary = make_itinerary()
+    output = render_itinerary_html(itinerary)
+    markup = output.split("<script>", 1)[0]
+
+    assert markup.count('role="tabpanel"') == len(itinerary.days)
+    assert markup.count('role="tab"') == len(itinerary.days)
+    assert not re.search(r'id="day-panel-\d+"[^>]*\bhidden\b', output)
+    assert ".js .day-panel:not(.is-active)" in output
+    assert "杭州自由活动" in output
+    for key in ("ArrowRight", "ArrowLeft", "ArrowUp", "ArrowDown", "Home", "End"):
+        assert key in output
+    assert "event.preventDefault()" in output
+    assert "setAttribute(\"aria-selected\"" in output
+    assert "setAttribute(\"tabindex\"" in output
+    assert "tab.focus()" in output
+
+
+def test_html_body_omits_internal_technical_fields_in_markup() -> None:
+    itinerary = _make_transit_itinerary()
+    evidence = [*make_evidence(), *make_amap_evidence()]
+    output = render_itinerary_html(itinerary, evidence)
+    body = output.split("<body", 1)[1]
+
+    for forbidden in (
+        "data-item-id",
+        "data-evidence-id",
+        "data-booking-trip",
+        "item_id",
+        "evidence_id",
+        "external_id",
+        "link_type",
+        "raw_hash",
+        "live_verified",
+        "not_booked",
+        "requires_external_booking",
+        "cached_fresh",
+        "attraction",
+        "transportation",
+        "accommodation",
+        "nav_link",
+        "taxi_link",
+        "personal_map",
+        "poi_detail",
+        "trip-render-001",
+        "transport-1",
+        "poi-1",
+        "free-1",
+        "return-transport-1",
+        "ev-train-1",
+        "ev-poi-1",
+        "ev-route-1",
+        "ev-nearby-1",
+    ):
+        assert forbidden not in body
+    assert "localStorage" in body
+    assert "data-booking-scope=" in body
+    assert "data-booking-key=" in body

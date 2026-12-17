@@ -535,6 +535,7 @@ travel-agent/
 ├── evaluation/            # 固定 12 题评估集与说明
 ├── docs/
 ├── tests/                 # 按渲染/研究/MCP/评估等主题拆分，共享 helper 在 tests/*_helpers.py
+├── frontend/              # Vue 3 + TypeScript + Vite + Naive UI 前端（Pinia / Vue Router / Vitest / ESLint）
 └── Makefile / pyproject.toml / uv.lock
 ```
 

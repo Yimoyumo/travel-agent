@@ -23,9 +23,11 @@
 - SQLite 跨进程检查点、持久幂等与审批存储；
 - `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；
 - 交互式单文件 HTML 行程指南（Jinja2 模板 + 内联 CSS/JS，离线可用、响应式、打印友好）与 ICS 日历导出；
-- FastAPI 会话、恢复、重规划和交付包查询接口；
+- FastAPI 会话、恢复、重规划、历史行程列表与交付包查询/文件读取接口；开发环境配置 CORS，存在 `frontend/dist` 时自动托管前端生产构建并支持页面路由回退；
+- Vue 3 + TypeScript + Vite + Naive UI 前端（`frontend/`）：新建行程、历史任务筛选搜索、每日行程与预算、澄清问答、Agent 执行状态、校验与审批（批准/驳回/取消/重新规划）、交付包在线预览与文件下载、工具状态；
+- 前端采用 Pinia 状态管理、Vue Router、Lucide 图标与统一深青主题，包含旅行主题背景、卡片层次、入场动画、鼠标高亮、涟漪与进度动效；
 - 代码结构分层：`core/` 公共工具、`agents/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
-- pytest / Ruff / mypy / Pylint 检查入口。
+- 后端 pytest / Ruff / mypy / Pylint 与前端 ESLint / vue-tsc / Vitest 检查入口。
 
 ## MCP 数据源
 
@@ -53,16 +55,87 @@ uv run uvicorn travel_agent.api.app:app --reload
 curl http://127.0.0.1:8000/health
 ```
 
+## 前端
+
+前端位于 `frontend/`，技术栈为 **Vue 3 + TypeScript + Vite + Naive UI + Pinia + Vue Router + @lucide/vue**，包管理使用 `pnpm`（依赖源已配置为 `https://registry.npmmirror.com`）。
+
+### 开发模式
+
+```bash
+# 终端 1：启动后端（默认 8000）
+uv run uvicorn travel_agent.api.app:app --reload
+
+# 终端 2：启动前端开发服务器（默认 5173，代理 /trips、/tools、/health 到后端）
+cd frontend
+pnpm install
+pnpm dev
+```
+
+打开 `http://127.0.0.1:5173`。Vite 已配置代理：浏览器直接刷新前端页面路由时返回 SPA，API 请求转发到 FastAPI。
+
+### 生产构建 / 由 FastAPI 托管
+
+```bash
+cd frontend
+pnpm build
+```
+
+构建产物输出到 `frontend/dist`。重新启动后端后，FastAPI 会自动托管 `frontend/dist`，直接访问 `http://127.0.0.1:8000` 即可；前端页面路由（`/trips`、`/trips/{id}`、`/trips/{id}/approval`、`/trips/{id}/package` 等）会按浏览器 `Accept` 回退到 SPA，API 路径仍返回 JSON。
+
+### 前端页面与结构
+
+| 路由 | 页面 |
+|---|---|
+| `/` | 首页：新建旅行任务表单 + 最近行程 |
+| `/trips` | 我的行程：状态筛选与搜索 |
+| `/trips/:tripId` | 行程详情：每日行程、预算概要、澄清问卷、规划进度 |
+| `/trips/:tripId/agents` | Agent 执行状态：Planner / Research / Validator、节点轨迹、最近动态 |
+| `/trips/:tripId/approval` | 校验与审批：校验报告、批准/驳回/取消/重新规划 |
+| `/trips/:tripId/package` | 行程交付包：`itinerary.html` 预览与 8 个文件下载 |
+| `/tools` | 工具状态：已注册工具与能力可用性 |
+
+```text
+frontend/
+├── index.html / package.json / pnpm-lock.yaml
+├── vite.config.ts / vitest.config.ts / eslint.config.js / tsconfig.json
+├── public/bg-travel.svg            # 旅行主题矢量背景
+├── src/
+│   ├── api/                        # client.ts / types.ts（对齐后端 schemas 与领域模型）
+│   ├── stores/                     # Pinia：trips / app
+│   ├── router/                     # Vue Router 路由
+│   ├── views/                      # Home / Trips / TripDetail / TripAgents / TripApproval / TripPackage / Tools
+│   ├── components/                 # AppShell / TripCard / TripBanner / TripSubnav / DayItinerary
+│   ├── utils/                      # labels.ts（中文文案与格式化）/ motion.ts（动效）
+│   ├── styles/main.css             # 设计变量、卡片、响应式与动效
+│   └── App.vue / main.ts           # Naive UI ConfigProvider 主题覆盖
+├── tests/                          # Vitest 单元测试
+└── preview/                        # 早期静态 HTML 视觉原型与截图（仅作设计参考，不参与构建）
+```
+
+### 前端检查命令
+
+```bash
+cd frontend
+pnpm lint        # ESLint（eslint-plugin-vue + @vue/eslint-config-typescript）
+pnpm typecheck   # vue-tsc --noEmit 严格类型检查
+pnpm test        # Vitest
+pnpm build       # 类型检查 + Vite 生产构建
+```
+
 ## API
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
+| `GET` | `/trips` | 历史行程列表（含状态、日期、预算与交付包可用性） |
 | `POST` | `/trips` | 创建行程并运行到澄清/审批中断或完成 |
 | `GET` | `/trips/{trip_id}` | 查询行程状态与待处理中断 |
 | `POST` | `/trips/{trip_id}/resume` | 回答澄清或提交审批决定 |
 | `POST` | `/trips/{trip_id}/replan` | 提交反馈并重新规划 |
 | `GET` | `/trips/{trip_id}/package` | 查询已批准的交付包 |
+| `GET` | `/trips/{trip_id}/package/files/{filename}` | 读取或预览交付包文件；`?download=1` 以附件下载 |
 | `GET` | `/tools/status` | 查看 MCP 工具可用性 |
+
+> 浏览器直接访问页面路由时若命中同名 API 路径（如 `/trips`、`/trips/{id}`、`/trips/{id}/package`），后端会根据 `Accept: text/html` 返回前端入口；`fetch`/`curl` 等非 HTML 请求仍返回 JSON。
 
 创建行程示例：
 
@@ -105,6 +178,7 @@ src/travel_agent/
 ├── rendering/     # templates/ static/ markdown/ html/ package/ calendar
 ├── evaluation/    # dataset/ runner/ execution/ report/ scenarios/
 └── api/           # app/ schemas/ service（bootstrap/ trips/ views/ errors）
+frontend/          # Vue 3 + TypeScript + Vite + Naive UI 前端
 ```
 
 ## 检查命令
@@ -118,3 +192,12 @@ uv run pytest
 ```
 
 也可直接运行 `make check`（Ruff + mypy + Pylint + pytest）。
+
+前端检查（在 `frontend/` 目录执行）：
+
+```bash
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm build
+```

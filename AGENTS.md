@@ -14,6 +14,7 @@ cp .env.example .env
 ```
 
 - `.env` 含密钥且已被 `.gitignore` 忽略，不要提交。本地默认使用 Fake Tools 即可跑通测试，真实端到端需要填写 `LLM_API_KEY`、`AMAP_API_KEY`、`FLYAI_API_KEY`、`TAVILY_API_KEY`。
+- 前端位于 `frontend/`，使用 Node.js + `pnpm`（依赖源已配置为 npmmirror，见 `frontend/.npmrc`）。首次准备：`cd frontend && pnpm install`。前端技术栈为 Vue 3 + TypeScript + Vite + Naive UI + Pinia + Vue Router + `@lucide/vue`。
 
 ## 常用命令
 
@@ -28,6 +29,18 @@ uv run uvicorn travel_agent.api.app:app --reload  # 启动 FastAPI
 
 也可以用 `Makefile`：`make install`、`make test`、`make lint`、`make type`、`make pylint`、`make check`。
 提交前至少运行 Ruff、mypy、Pylint 与 pytest，保持全部通过；代码写完后必须用 Pylint 做静态检查。
+
+前端命令（在 `frontend/` 目录执行）：
+
+```bash
+pnpm dev         # Vite 开发服务器（5173，代理 /trips、/tools、/health 到 8000）
+pnpm build       # vue-tsc 类型检查 + Vite 生产构建到 frontend/dist
+pnpm lint        # ESLint（eslint-plugin-vue + @vue/eslint-config-typescript）
+pnpm typecheck   # vue-tsc --noEmit
+pnpm test        # Vitest
+```
+
+构建后重启 `uv run uvicorn travel_agent.api.app:app --reload`，FastAPI 会托管 `frontend/dist` 并在页面路由上回退到 SPA；开发时不要修改 Vite 的 HTML 导航 bypass 规则，否则浏览器刷新前端路由会命中同名 API 返回 JSON。
 
 ## 目录结构
 
@@ -63,6 +76,19 @@ src/travel_agent/
 evaluation/        # 固定 12 题评估集与说明（README.md / tasks.json / models.py）
 tests/             # pytest 测试（按渲染/研究/评估等主题拆分），conftest.py 自动隔离本地 .env
 docs/              # 技术报告、评估结果、演示脚本等
+frontend/
+  src/
+    api/           # client.ts（fetch 封装与错误处理）/ types.ts（对齐 api/schemas.py 与领域模型）
+    stores/        # Pinia：trips（列表/当前行程/交付包）、app（工具状态）
+    router/        # Vue Router 路由：/ /trips /trips/:tripId/{agents,approval,package} /tools
+    views/         # Home / Trips / TripDetail / TripAgents / TripApproval / TripPackage / Tools
+    components/    # AppShell / TripCard / TripBanner / TripSubnav / DayItinerary
+    utils/         # labels.ts（中文状态文案、金额/日期格式化）/ motion.ts（入场、高光、涟漪）
+    styles/        # main.css（设计变量、统一深青主题、旅行背景、卡片与响应式）
+    App.vue        # Naive UI ConfigProvider themeOverrides 与 Provider
+  tests/           # Vitest 单元测试
+  preview/         # 早期静态 HTML 视觉原型与截图，仅作设计参考，不参与构建
+  public/          # bg-travel.svg 等静态资源
 ```
 
 - 阶段 1~3 重构后，旧模块路径（如 `agents/planner_common.py`、`agents/planner_itinerary.py`、`tools/mcp_schemas.py`、`tools/mcp_adapter.py`、`tools/normalizers.py`、`services/validator.py`、`services/scheduler.py`、`rendering/renderers.py`、`graph/builder.py`、`api/service.py`）保留为兼容 facade/re-export，新代码优先放到对应子包。
@@ -117,12 +143,22 @@ docs/              # 技术报告、评估结果、演示脚本等
 - 图节点应可重入、幂等，并通过条件边表达修复/审批分支；用户交互只通过 `interrupt`，不要在节点内阻塞等待输入。
 - 修改图状态、检查点或中断行为时，同步考虑恢复、重放与幂等（参考 `tests/test_graph_recovery.py`、`tests/test_idempotency.py`、`tests/test_graph_interrupts.py`）。
 
+### 前端约定
+
+- 使用 `<script setup lang="ts">` 与严格类型，不新增 `any`；组件显式从 `naive-ui` 导入所需组件（`unplugin-vue-components` 仅作补充），全局主题在 `App.vue` 的 `themeOverrides` 中统一配置。
+- API 请求统一走 `src/api/client.ts`，错误解析后端 `{detail, error}`；类型定义放 `src/api/types.ts`，后端 `api/schemas.py` 或领域模型变更时同步更新。
+- 页面数据状态放 Pinia store；不要在组件里直接散落 `fetch`（交付包 Markdown 文件预览读取除外）。
+- 视觉保持统一的深海青 + 暖琥珀强调色与旅行主题背景，新增卡片/标签复用 `styles/main.css` 中的 `panel-card`、`pill-*`、`tile-*` 与设计变量，不引入多彩拼盘；动效需遵循 `prefers-reduced-motion`。
+- 修改 API 路由或新增前端页面路由时，同步检查 `vite.config.ts` 的 SPA bypass 与 `api/app.py` 的 HTML 导航回退逻辑。
+- 前端改动提交前运行 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build`。
+
 ### 测试与质量
 
 - 测试文件命名为 `tests/test_<module>.py`（渲染/研究/MCP 等较大主题可按子主题拆分，共享构造器放在 `tests/*_helpers.py`），使用 pytest 函数风格与 `pytest-asyncio`（`asyncio_mode = "auto"`）；依赖通过 fixture/构造参数注入，不访问真实网络或读取真实 `.env`。
 - 新增行为应有对应测试，覆盖正常路径、边界条件、结构化错误/错误层以及必要的恢复或幂等场景；避免只测 happy path。
 - 不修改既有测试预期来迁就实现错误，除非需求明确变更；评估集题目和判定口径固定，不要改动 `evaluation/tasks.json`。
 - 提交前运行 `uv run ruff check .`、`uv run mypy src evaluation tests`、`uv run --with pylint pylint -E src/travel_agent evaluation`、`uv run --with pylint pylint --disable=all --enable=C0114,C0115,C0116 src/travel_agent evaluation`、`uv run pytest`；必须全部通过。代码写完后要用 Pylint 做静态检查，发现错误级问题（error）必须修复，并消除 C0114/C0115/C0116 缺失文档字符串信息。
+- 前端新增/修改功能需补充对应 `frontend/tests/` 用例，并确保 `pnpm lint`、`pnpm typecheck`、`pnpm test`、`pnpm build` 全部通过；后端新增 API 同步在 `tests/test_api.py` 覆盖正常路径与错误路径。
 
 ## 评估
 

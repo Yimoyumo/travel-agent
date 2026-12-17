@@ -165,12 +165,16 @@ flowchart TB
 - 在校验通过后提交 `save-itinerary` 审批，并将驳回意见写入状态后定向修复。
 - 输出用户可理解的行程说明。
 
-模块划分：
+模块划分（Planner 已拆分为包，旧模块名保留兼容 facade）：
 
-- `planner.py`：澄清、LLM 约束抽取和查询计划编排，并保持既有公开导入路径。
-- `planner_parsing.py`：正则常量、`ExtractedConstraints` 与各字段的确定性解析辅助函数。
-- `planner_common.py`：Planner 私有状态、反馈能力映射、行程哈希与 `trip_id` 等共享定义。
-- `planner_itinerary.py`：以 mixin 形式提供行程生成、修复计划与候选选择逻辑。
+- `agents/planner/agent.py`：PlannerAgent 入口、澄清、LLM 约束抽取和查询计划编排。
+- `agents/planner/extraction.py`：模型约束抽取与缺失字段补全逻辑。
+- `agents/planner/research_plan.py`：`plan_research`、查询能力/新鲜度要求与修复计划。
+- `agents/planner/itinerary.py`：行程生成、候选选择、预算行和每日交通衔接组装。
+- `agents/planner/weather_backups.py`：真实天气证据覆盖判断与雨天室内备选选择。
+- `agents/planner/reminders.py`：费用、天气、酒店、景点、交通等待确认/风险提醒聚合。
+- `agents/planner/parsing.py`、`common.py`、`constants.py`：解析、共享状态/哈希/文案常量。
+- 旧 `planner.py`、`planner_parsing.py`、`planner_common.py`、`planner_itinerary.py` 仅作 re-export 兼容。
 
 限制：
 
@@ -200,9 +204,22 @@ flowchart TB
 | 酒店 / 门票 | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp==1.0.2` |
 | 攻略 | Tavily 官方远程 MCP |
 
+后置增强（主图 `enrich` 节点）：
+
+- 针对最终生成行程中的真实行程项调用高德 POI 详情回填坐标/地址，复用已有详情证据；
+- 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
+- 为有坐标的行程项生成高德导航链接（`create-nav-link`），并按天生成专属地图（`create-personal-map`）；
+- 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
+
+模块划分（Research 已拆分为包，旧 `agents/research.py` 导入路径由包 `__init__.py` 保持）：
+
+- `agents/research/pipeline.py`、`planning.py`：两阶段并行查数与查询计划。
+- `agents/research/enrichment.py`、`enrichment_legs.py`：最终行程高德增强、交通腿与唤端链接。
+- `agents/research/normalization.py`、`helpers.py`、`routes.py`、`base.py`、`models.py`、`constants.py`：归一化、站点/坐标/路线辅助和状态模型。
+
 限制：
 
-- 只执行查询计划内的工具调用。
+- 只执行查询计划内与最终行程 enrich 所需的工具调用。
 - 受全局工具次数、超时和配额限制。
 - 不进行最终排程和预算决策。
 - 查询失败时返回明确状态，不使用模型补造数据。
@@ -247,7 +264,8 @@ flowchart TD
     Q -- 是 --> R[Research Agent: 并行查数]
     R --> E[证据合并与候选集]
     E --> S[Planner Agent: 预算与排程]
-    S --> VA[Validator Agent: 独立语义审查]
+    S --> EN[Research Agent: enrich 最终行程高德增强与交通链]
+    EN --> VA[Validator Agent: 独立语义审查]
     VA --> V[确定性校验器]
     V -->|通过| C[用户审批 interrupt]
     C -->|批准| W[save-itinerary 写工具]
@@ -433,7 +451,9 @@ Evidence
 
 ```text
 trip-package/
+├── itinerary.html       # 交互式单文件行程指南（Jinja2 模板 + 内联 CSS/JS）
 ├── itinerary.md
+├── itinerary.ics        # RFC 5545 日历
 ├── trip.json
 ├── evidence.json
 ├── budget.md
@@ -441,15 +461,17 @@ trip-package/
 └── manifest.json
 ```
 
+默认格式为 `md`、`json`、`html`、`ics`（`SUPPORTED_FORMATS` 也支持别名 `ical`/`icalendar` 映射到 `ics`）。HTML 模板与静态资源位于 `rendering/templates/`、`rendering/static/`，渲染时内联为单文件并自动转义。
+
 行程卡片必须包含：
 
-- 每日时间线；
-- 交通、景点、酒店、门票；
-- 每项信息状态；
-- 来源和跳转链接；
-- 预算汇总；
-- 假设、风险与待确认项；
-- 待预订清单。
+- 每日时间线（中文类型/状态文案，不向用户暴露原始枚举代码）；
+- 交通、景点、酒店、门票，以及每日交通衔接与返程缓冲提示；
+- 费用：已知免费标注「免费」，未知显示「费用待确认」，预算区分已知费用小计与待确认项；
+- 雨天备选、天气日期覆盖警告；
+- 高德导航/打车/专属地图唤端链接和周边搜索摘要；
+- 来源/预订链接（HTML 主视图隐藏内部 ID、证据列表和原始查询字段，完整审计保留在 JSON 文件）；
+- 风险与待确认项、待预订清单（免费项目保留并标注免费）。
 
 状态分两层：
 
@@ -460,51 +482,60 @@ trip-package/
 
 ## 12. 项目结构
 
+阶段 1~3 重构后目录结构如下；旧模块路径保留为薄 facade/re-export，保证既有 public import 兼容：
+
 ```text
 travel-agent/
 ├── pyproject.toml
 ├── .env.example
 ├── README.md
 ├── DESIGN.md
+├── AGENTS.md
 ├── src/travel_agent/
+│   ├── config.py
+│   ├── prompts.py
+│   ├── core/              # hashing / geo / links / mapping / text / time（仅标准库）
 │   ├── agents/
-│   │   ├── planner.py
-│   │   ├── planner_parsing.py
-│   │   ├── planner_common.py
-│   │   ├── planner_itinerary.py
-│   │   ├── research.py
+│   │   ├── planner/       # agent / extraction / research_plan / itinerary / weather_backups / reminders / parsing / common
+│   │   ├── research/      # pipeline / planning / enrichment / enrichment_legs / normalization / helpers / routes
 │   │   ├── validator.py
-│   │   └── protocols.py
+│   │   ├── model_factory.py / structured.py / protocols.py
+│   │   └── 兼容 facade：planner_common.py / planner_parsing.py / planner_itinerary.py
 │   ├── graph/
-│   │   ├── state.py
-│   │   └── builder.py
+│   │   ├── builder.py     # 图编译与注册
+│   │   ├── runtime.py
+│   │   ├── nodes/         # clarify / research / plan / enrich / validate / repair / approval / save
+│   │   └── state.py
 │   ├── tools/
-│   │   ├── base.py
-│   │   ├── registry.py
-│   │   ├── gateway.py
-│   │   ├── mcp_connections.py
-│   │   ├── mcp_adapter.py
-│   │   ├── normalizers.py
-│   │   └── write_itinerary.py
+│   │   ├── mcp/           # specs / aliases / params / compatibility / discovery / adapter / errors / queries
+│   │   ├── normalizing/   # models / payload / provider_fields / result
+│   │   ├── mcp_connections.py / base.py / registry.py / gateway.py / fake.py / write_itinerary.py
+│   │   └── 兼容 facade：mcp_schemas.py / mcp_adapter.py / normalizers.py
 │   ├── services/
-│   │   ├── evidence.py
-│   │   ├── budget.py
-│   │   ├── scheduler.py
-│   │   ├── validator.py
-│   │   ├── checkpoint.py
-│   │   ├── idempotency.py
-│   │   ├── audit.py
-│   │   ├── metrics.py
-│   │   └── cache.py
+│   │   ├── validation/    # options / helpers / links / budget / weather / evidence / service
+│   │   ├── scheduling/    # models / opening_hours / checks / repair
+│   │   ├── budget.py / evidence.py / weather.py / transport.py / cache.py / metrics.py
+│   │   ├── approval_store.py / audit.py / checkpoint.py / idempotency.py
+│   │   └── 兼容 facade：validator.py / scheduler.py
+│   ├── domain/            # enums / models / protocols / state
 │   ├── rendering/
+│   │   ├── renderers.py   # 兼容 facade
+│   │   ├── package.py / common.py / labels.py / calendar.py
+│   │   ├── markdown/      # itinerary / amap / budget / sections
+│   │   ├── html/          # context / days / panels / links / renderer
+│   │   ├── templates/     # itinerary.html.j2
+│   │   └── static/        # itinerary.css / itinerary.js
 │   ├── evaluation/
+│   │   ├── scenarios/     # common / normal / back_edge / negative / resolver / toolkit
+│   │   └── dataset.py / runner.py / execution.py / report.py / runner_models.py
 │   └── api/
+│       ├── app.py / schemas.py
+│       ├── service.py     # 兼容入口
+│       └── bootstrap.py / trips.py / views.py / errors.py
+├── evaluation/            # 固定 12 题评估集与说明
 ├── docs/
-│   ├── tech-report.md
-│   ├── eval-results.md
-│   ├── demo-script.md
-│   └── division.md
-└── tests/
+├── tests/                 # 按渲染/研究/MCP/评估等主题拆分，共享 helper 在 tests/*_helpers.py
+└── Makefile / pyproject.toml / uv.lock
 ```
 
 ## 13. 第一版实施顺序
@@ -547,7 +578,7 @@ travel-agent/
 | `search-hotels` | `city: string`、`check_in: string`、`check_out: string`、`guests: integer` | 只读 | 8s | 20 家酒店 |
 | `search-tickets` | `poi_id: string`、`date: string`、`quantity: integer` | 只读 | 8s | 20 个票种 |
 | `search-web` | `query: string`、`max_results: integer` | 只读 | 10s | 5 条结果 |
-| `save-itinerary` | `trip_id: string`、`revision: integer`、`output_dir: string`、`formats: string[]`、`content_hash: string`、`overwrite_policy: string` | 写入 | 10s | 6 个文件 |
+| `save-itinerary` | `trip_id: string`、`revision: integer`、`output_dir: string`、`formats: string[]`、`content_hash: string`、`overwrite_policy: string` | 写入 | 10s | 8 个默认文件（md/json/html/ics） |
 
 `save-itinerary` 参数 Schema 示例：
 

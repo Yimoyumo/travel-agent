@@ -34,18 +34,38 @@ uv run uvicorn travel_agent.api.app:app --reload  # 启动 FastAPI
 ```text
 src/travel_agent/
   config.py        # pydantic-settings 配置，环境变量来自 .env
-  api/             # FastAPI 路由、请求模型、会话服务（app.py / schemas.py / service.py）
-  graph/           # LangGraph 主图编排、状态定义、条件边与中断
-  agents/          # Planner / Research / Validator、模型工厂、结构化输出与解析
+  prompts.py       # 提示词、澄清问题文案与版本
+  core/            # 跨层纯工具：hashing / geo / links / mapping / text / time（仅依赖标准库）
+  api/             # FastAPI 薄路由与请求模型；service.py 为兼容入口，内部拆为 bootstrap/trips/views/errors
+  graph/           # builder.py 负责编译/注册；nodes/* 拆 clarify/research/plan/enrich/validate/repair/approval/save
+  agents/
+    planner/       # Planner 包：agent / extraction / research_plan / itinerary / weather_backups / reminders / parsing / common
+    research/      # Research 包：pipeline / planning / enrichment / normalization / helpers / routes 等
+    validator.py   # Validator Agent
   domain/          # 领域枚举、Pydantic 模型、协议与共享状态
-  services/        # 确定性服务：预算、排程、校验、证据、审批、幂等、检查点、审计、缓存
-  tools/           # 工具注册表、网关、MCP 连接/适配/Schema、规范化、Fake Tools、写工具
-  rendering/       # 行程卡片与交付包渲染
-  evaluation/      # 评估运行器、数据集、场景与报告
+  services/
+    validation/    # 确定性校验规则：budget / weather / evidence / links / service 等
+    scheduling/    # 排程：opening_hours / checks / repair / models
+    budget.py, evidence.py, weather.py, transport.py, persistence 等
+  tools/
+    mcp/           # MCP 拆分：specs / params / compatibility / discovery / adapter / errors
+    normalizing/   # MCP 结果归一化：payload / provider_fields / result / models
+    registry.py, gateway.py, write_itinerary.py 等
+  rendering/
+    templates/     # Jinja2 模板 itinerary.html.j2
+    static/        # itinerary.css / itinerary.js（渲染时内联为单文件）
+    markdown/      # Markdown 分块：itinerary / amap / budget / sections
+    html/          # HTML context / days / panels / links / renderer
+    renderers.py   # 兼容 facade；package.py 负责格式/manifest/交付包
+  evaluation/
+    scenarios/     # 评估场景包：common / normal / back_edge / negative / toolkit
+    runner.py, execution.py, report.py, dataset.py 等
 evaluation/        # 固定 12 题评估集与说明（README.md / tasks.json / models.py）
-tests/             # pytest 测试，conftest.py 自动隔离本地 .env
+tests/             # pytest 测试（按渲染/研究/评估等主题拆分），conftest.py 自动隔离本地 .env
 docs/              # 技术报告、评估结果、演示脚本等
 ```
+
+- 阶段 1~3 重构后，旧模块路径（如 `agents/planner_common.py`、`agents/planner_itinerary.py`、`tools/mcp_schemas.py`、`tools/mcp_adapter.py`、`tools/normalizers.py`、`services/validator.py`、`services/scheduler.py`、`rendering/renderers.py`、`graph/builder.py`、`api/service.py`）保留为兼容 facade/re-export，新代码优先放到对应子包。
 
 ## 架构与修改约定
 
@@ -55,9 +75,10 @@ docs/              # 技术报告、评估结果、演示脚本等
 - 所有事实必须携带证据（来源、抓取时间、状态、查询参数、链接）；查不到时标记「待确认」或「估算」，不得虚构实时信息。
 - 业务查询只读；任何保存都必须经过用户审批、权限校验、幂等去重与结构化审计。禁止自动订票、下单或支付。
 - MCP 数据源固定为 12306、高德、飞猪（FlyAI，Node/npx）、Trip.com（`china-travel-mcp==1.0.2`，uvx）、Tavily；优先通过现有 MCP 适配，不要手写供应商 HTTP 接口。Trip.com 版本已在依赖锁定，勿随意升级。
-- 依赖通过 `uv add` / `uv sync` 管理并同步更新 `uv.lock`；不要手工编辑锁文件。
+- 依赖通过 `uv add` / `uv sync` 管理并同步更新 `uv.lock`；不要手工编辑锁文件。当前渲染层使用固定版本 `jinja2` 加载包内模板并自动转义 HTML；模板/静态资源位于 `rendering/templates`、`rendering/static`，修改后需确认 `uv build --wheel` 仍包含这些 package data。
 - `tests/conftest.py` 会自动清空环境变量与 `.env` 配置，测试应保持确定性且不依赖真实网络或密钥；需要真实服务的测试用显式标记或跳过。
-- 代码风格遵循现有分层：领域模型放 `domain/`，确定性逻辑放 `services/`，外部工具适配放 `tools/`，编排放 `graph/`，避免把业务逻辑堆进 API 路由或 Agent 提示词。
+- 代码风格遵循现有分层：纯工具放 `core/`，领域模型放 `domain/`，确定性逻辑放 `services/`，外部工具适配放 `tools/`，编排与节点放 `graph/`/`agents/`，渲染放 `rendering/`；避免把业务逻辑堆进 API 路由或 Agent 提示词，也避免在业务代码中重复实现 `core/` 已有辅助函数。
+- 修改大型模块时优先拆到对应子包并保留原模块的薄 facade/re-export，维持既有 public import 路径兼容（参考各包 `__init__.py` 与 `tests/test_*_structure.py`）。
 
 ## 代码规范
 
@@ -87,18 +108,18 @@ docs/              # 技术报告、评估结果、演示脚本等
 - 函数有多个可选配置时使用 keyword-only 参数（`*, travelers: int = 1, limit: float | None = None`），避免位置参数歧义。
 - 工具名称使用动词-名词短横线格式（如 `search-pois`、`save-itinerary`），新增工具必须提供合法 JSON Schema、副作用级别、超时、重试/限流/缓存策略，并在 `tools/registry.py` 注册。
 - 写工具必须声明为 `SideEffectLevel.WRITE`，并依赖审批、权限 scope、幂等与审计链路；不要把审批或权限校验写在路由里绕过网关。
-- MCP 适配保持分层：连接配置在 `mcp_connections.py`、Schema 处理在 `mcp_schemas.py`、结果规范化在 `normalizers.py`，不要把供应商字段细节泄漏到 Agent 或领域模型中。
+- MCP 适配保持分层：连接配置在 `tools/mcp_connections.py`，Schema/参数/兼容/发现/执行分别在 `tools/mcp/{specs,params,compatibility,discovery,adapter,errors}.py`，结果规范化在 `tools/normalizing/`；旧 `mcp_schemas.py`/`mcp_adapter.py`/`normalizers.py` 仅作为兼容 facade，不要把供应商字段细节泄漏到 Agent 或领域模型中。
 - 所有外部查询结果转换为统一领域模型/证据结构，并保留来源、抓取时间、状态、查询参数和链接；缺失信息显式标记，不要编造默认事实。
 
 ### API 与图编排
 
-- API 路由只负责请求/响应转换与调用 `api/service.py`，业务编排放 `graph/`/`agents/`，确定性逻辑放 `services/`。
+- API 路由只负责请求/响应转换与调用服务层（`api/service.py` 为兼容入口，内部为 `bootstrap.py`/`trips.py`/`views.py`/`errors.py`），业务编排放 `graph/`/`agents/`，确定性逻辑放 `services/`。
 - 图节点应可重入、幂等，并通过条件边表达修复/审批分支；用户交互只通过 `interrupt`，不要在节点内阻塞等待输入。
 - 修改图状态、检查点或中断行为时，同步考虑恢复、重放与幂等（参考 `tests/test_graph_recovery.py`、`tests/test_idempotency.py`、`tests/test_graph_interrupts.py`）。
 
 ### 测试与质量
 
-- 测试文件命名为 `tests/test_<module>.py`，使用 pytest 函数风格与 `pytest-asyncio`（`asyncio_mode = "auto"`）；依赖通过 fixture/构造参数注入，不访问真实网络或读取真实 `.env`。
+- 测试文件命名为 `tests/test_<module>.py`（渲染/研究/MCP 等较大主题可按子主题拆分，共享构造器放在 `tests/*_helpers.py`），使用 pytest 函数风格与 `pytest-asyncio`（`asyncio_mode = "auto"`）；依赖通过 fixture/构造参数注入，不访问真实网络或读取真实 `.env`。
 - 新增行为应有对应测试，覆盖正常路径、边界条件、结构化错误/错误层以及必要的恢复或幂等场景；避免只测 happy path。
 - 不修改既有测试预期来迁就实现错误，除非需求明确变更；评估集题目和判定口径固定，不要改动 `evaluation/tasks.json`。
 - 提交前运行 `uv run ruff check .`、`uv run mypy src evaluation tests`、`uv run --with pylint pylint -E src/travel_agent evaluation`、`uv run --with pylint pylint --disable=all --enable=C0114,C0115,C0116 src/travel_agent evaluation`、`uv run pytest`；必须全部通过。代码写完后要用 Pylint 做静态检查，发现错误级问题（error）必须修复，并消除 C0114/C0115/C0116 缺失文档字符串信息。

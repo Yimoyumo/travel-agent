@@ -45,7 +45,7 @@
 
 ### 3.1 主图与状态
 
-主图位于 `src/travel_agent/graph/builder.py`，包含 9 个节点：`clarify`、`ask_clarification`、`research`、`plan`、`validate`、`repair`、`request_approval`、`approval`、`save`。关键边如下：
+主图位于 `src/travel_agent/graph/builder.py`（节点实现拆在 `graph/nodes/`，兼容 facade 保留在 `builder.py`），包含 10 个节点：`clarify`、`ask_clarification`、`research`、`plan`、`enrich`、`validate`、`repair`、`request_approval`、`approval`、`save`。关键边如下：
 
 ```python
 graph.add_edge(START, "clarify")
@@ -55,6 +55,16 @@ graph.add_conditional_edges(
     {"research": "research", "ask_clarification": "ask_clarification", END: END},
 )
 graph.add_edge("research", "plan")
+graph.add_conditional_edges(
+    "plan",
+    self._after_plan,
+    {"enrich": "enrich", END: END},
+)
+graph.add_conditional_edges(
+    "enrich",
+    self._after_enrich,
+    {"validate": "validate", END: END},
+)
 graph.add_conditional_edges(
     "validate",
     self._after_validate,
@@ -79,33 +89,36 @@ graph.add_conditional_edges(
 
 ### 3.2 三个 Agent
 
-- **Planner Agent**（`src/travel_agent/agents/planner.py`）：`enrich_request/clarify` 先用确定性正则提取出发地、目的地、日期、人数、预算；注入模型时再通过 LangChain structured output 补齐缺失字段，模型失败自动回退。`plan_research` 生成包含能力、工具预算与时效要求的 `ResearchTask`；`generate_itinerary` 只选择有证据引用且未过期/未下架的候选，调用确定性预算与排程服务；`prepare_repair` 将反馈或校验缺口映射到受影响能力。
-- **Research Agent**（`src/travel_agent/agents/research.py`）：按 `required_capabilities` 分两阶段执行。第一阶段并行查询 `TRAIN/POI/WEATHER/HOTEL/WEB`；第二阶段基于 POI 候选并行查询 `ROUTE/TICKET`，调用次数受 `task.tool_budget` 与 `_MAX_POIS_FOR_SECOND_PHASE = 2` 限制。结果统一归一化为 `Evidence` 和 `Candidate`；缓存命中会降级为 `EvidenceStatus.CACHED` / `InformationStatus.CACHED_FRESH`。
+- **Planner Agent**（`src/travel_agent/agents/planner/`，旧 `planner.py` 为兼容 facade）：`agent.py` 的 `enrich_request/clarify` 先用确定性正则提取出发地、目的地、日期、人数、预算；注入模型时再通过 LangChain structured output 补齐缺失字段，模型失败自动回退。`research_plan.py` 生成包含能力、工具预算与时效要求的 `ResearchTask`；`itinerary.py` 只选择有证据引用且未过期/未下架的候选，调用确定性预算与排程服务；`weather_backups.py` 依据真实天气证据生成雨天室内备选；`reminders.py` 生成费用/天气/酒店/景点/交通待确认与风险提醒。
+- **Research Agent**（`src/travel_agent/agents/research/`）：`pipeline.py/planning.py` 按 `required_capabilities` 分两阶段并行查询；`enrichment.py/enrichment_legs.py` 在主图 `enrich` 节点针对最终行程项回填高德详情坐标/地址，生成每日交通衔接、打车/导航/专属地图唤端链接和周边搜索，并计算返程缓冲提醒。结果统一归一化为 `Evidence` 和 `Candidate`；缓存命中会降级为 `EvidenceStatus.CACHED` / `InformationStatus.CACHED_FRESH`。
 - **Validator Agent**（`src/travel_agent/agents/validator.py`）：结合确定性校验 `validate_itinerary` 与独立语义审查；可选 LLM 审查失败时回退确定性审查；额外检查跨城交通证据缺失并生成 `EvidenceGap`，供 Planner 定向补查。
 
 ### 3.3 工具网关、MCP 适配与写工具
 
 - **Gateway**（`src/travel_agent/tools/gateway.py`）：统一执行参数 Schema 校验、scope 鉴权、写工具审批校验（默认 fail-closed）、幂等键计算、TTL 缓存、滑动窗口限流、超时与指数退避重试、结果截断、JSONL 审计和调用指标。写操作执行前检查审批验证器，并通过 `compute_idempotency_key(tool_name, valid_params)` 在 `SqliteIdempotencyStore` 中重放首次结果。
-- **MCP**（`src/travel_agent/tools/mcp_connections.py`、`mcp_adapter.py`、`normalizers.py`）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店/门票按 `飞猪 → Trip.com` 顺序回退。
-- **写工具**（`src/travel_agent/tools/write_itinerary.py`）：`save-itinerary` 声明 `SideEffectLevel.WRITE`、`required_scope="itinerary:write"`、`requires_approval=True`、`max_retries=0`；校验 `trip_id/revision/content_hash` 一致性、输出目录必须位于配置根目录内且拒绝路径穿越，先在临时目录落盘并 `fsync`，再原子替换目标目录；渲染 `itinerary.md`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`。
+- **MCP**（`src/travel_agent/tools/mcp_connections.py`、`tools/mcp/`、`tools/normalizing/`，旧 `mcp_schemas.py`/`mcp_adapter.py`/`normalizers.py` 保留兼容 facade）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店/门票按 `飞猪 → Trip.com` 顺序回退。
+- **写工具**（`src/travel_agent/tools/write_itinerary.py`）：`save-itinerary` 声明 `SideEffectLevel.WRITE`、`required_scope="itinerary:write"`、`requires_approval=True`、`max_retries=0`；校验 `trip_id/revision/content_hash` 一致性、输出目录必须位于配置根目录内且拒绝路径穿越，先在临时目录落盘并 `fsync`，再原子替换目标目录；默认渲染 8 个文件：`itinerary.html`、`itinerary.md`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`。
+- **渲染层**（`src/travel_agent/rendering/`，旧 `renderers.py` 为 39 行兼容 facade）：`package.py` 负责格式/哈希/manifest/交付包，`markdown/` 按 itinerary/amap/budget/sections 分块，`html/` 通过 Jinja2 `PackageLoader` + `select_autoescape` 渲染模板，`templates/itinerary.html.j2` 与 `static/itinerary.{css,js}` 作为包内资源在渲染时内联为离线单文件；`calendar.py` 输出 RFC 5545 `itinerary.ics`。共享 text/geo/links/mapping/hashing 辅助统一位于 `src/travel_agent/core/`。
 - **审批与审计**（`src/travel_agent/services/approval_store.py`、`audit.py`）：审批记录持久化到 SQLite，`TravelService.verify_approval` 校验审批 ID、状态、工具名、参数哈希、trip_id 与决定；审计日志每次拦截、审批、执行、重试、裁剪和失败写入一行 JSONL。
 - **检查点**（`src/travel_agent/services/checkpoint.py`）：使用 `SqliteSaver` 持久化线程状态；API 服务重启后通过同一 `thread_id` 从 `next_node` 恢复。
 
 ### 3.4 API 与服务层
 
-`src/travel_agent/api/app.py` 暴露 `/health`、`/tools/status`、`POST /trips`、`GET /trips/{trip_id}`、`POST /trips/{trip_id}/resume`、`POST /trips/{trip_id}/replan`、`GET /trips/{trip_id}/package`。`TravelService` 负责串联 MCP 注册、审批持久化、图调用和异常回滚：审批恢复时若图调用失败，会将审批记录回滚为 `pending`；`get_package` 只在已批准且 manifest 存在时返回文件清单。
+`src/travel_agent/api/app.py` 暴露 `/health`、`/tools/status`、`POST /trips`、`GET /trips/{trip_id}`、`POST /trips/{trip_id}/resume`、`POST /trips/{trip_id}/replan`、`GET /trips/{trip_id}/package`。`TravelService`（`api/service.py` 为兼容入口，内部拆分为 `bootstrap.py`/`trips.py`/`views.py`/`errors.py`）负责串联 MCP 注册、审批持久化、图调用和异常回滚：审批恢复时若图调用失败，会将审批记录回滚为 `pending`；`get_package` 只在已批准且 manifest 存在时返回文件清单。
 
 ### 3.5 测试覆盖
 
-`tests/` 共 215 个测试函数，覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、研究 Agent、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API、可选 LLM 结构化抽取与指标以及评估运行器。检查命令为：
+`tests/` 当前共 346 个测试函数（按渲染、研究、MCP、评估等主题拆分为多个文件，共享构造器在 `tests/*_helpers.py`），覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、高德增强与最终行程绑定、研究 Agent、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API、可选 LLM 结构化抽取与指标以及评估运行器。检查命令为：
 
 ```bash
 uv run ruff check .
 uv run mypy src evaluation tests
-uv run pytest -q
-# 可选：Pylint 错误级检查
 uv run --with pylint pylint -E src/travel_agent evaluation
+uv run --with pylint pylint --disable=all --enable=C0114,C0115,C0116 src/travel_agent evaluation
+uv run pytest -q
 ```
+
+也可直接运行 `make check`。
 
 另使用正式 Key 完成了真实 MCP/LLM 端到端测试，覆盖 12306、高德、飞猪、Tavily、Trip.com、DeepSeek、跨进程审批恢复和交付包哈希校验，详见 [`real-key-test.md`](./real-key-test.md)。
 
@@ -240,7 +253,7 @@ uv run --with pylint pylint -E src/travel_agent evaluation
 
 ### 结论
 
-1. **功能闭环已实现**：澄清、两阶段并行查数、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包写入和 FastAPI 接口均已落地，并由 215 个测试覆盖。
+1. **功能闭环已实现**：澄清、两阶段并行查数、高德最终行程 enrich、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包（默认 8 文件，含交互式 HTML 与 ICS）写入和 FastAPI 接口均已落地，并由 346 个测试覆盖。
 2. **对照实验显示编排改进有效**：在同一 12 题评估集、同一 Fake Tools、同一确定性服务下，三 Agent 版本完成率 12/12（100.0%），单 Agent 基线 8/12（66.7%）；差异全部来自 4 个回边任务（back_edge 0/4 → 4/4）。
 3. **代价可观测**：改进版平均多 1.09 轮 Agent、1.08 次工具调用和 71.41 ms 耗时，修复次数合计 5，审批轮次合计 10；两版重复工具调用均为 0，未出现无限循环或重复写。
 4. **安全边界符合设计**：未批准不执行 `save-itinerary`，审批参数与 `content_hash` 绑定，未授权/参数不匹配均 fail-closed；负例中自动订票和绕过审批被拒绝。

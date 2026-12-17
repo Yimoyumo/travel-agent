@@ -15,14 +15,17 @@
 项目已实现完整主链路：
 
 - Python + uv 环境，依赖精确锁定；
-- 3 Agent 多 Agent 图编排；
+- 3 Agent 多 Agent 图编排（clarify → research → plan → enrich → validate → approval → save）；
 - 12306、高德、飞猪、Trip.com、Tavily MCP 接入；
-- 确定性预算、排程、证据与校验服务；
+- 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
+- 确定性预算、排程、证据与校验服务；未知费用显示「待确认」、已知免费标注「免费」并保留；
 - 澄清、校验修复、用户审批、驳回重做；
 - SQLite 跨进程检查点、持久幂等与审批存储；
-- `save-itinerary` 原子写入与旅行交付包渲染；
+- `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；
+- 交互式单文件 HTML 行程指南（Jinja2 模板 + 内联 CSS/JS，离线可用、响应式、打印友好）与 ICS 日历导出；
 - FastAPI 会话、恢复、重规划和交付包查询接口；
-- pytest / Ruff / mypy 检查入口。
+- 代码结构分层：`core/` 公共工具、`agents/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
+- pytest / Ruff / mypy / Pylint 检查入口。
 
 ## MCP 数据源
 
@@ -69,6 +72,41 @@ curl -X POST http://127.0.0.1:8000/trips \
   -d '{"raw_input":"2026年12月26日从上海去北京玩3天，2人，预算6000元，喜欢历史文化"}'
 ```
 
+## 交付包
+
+批准 `save-itinerary` 后，输出目录默认包含 8 个文件：
+
+```text
+output/<trip_id>/
+├── itinerary.html       # 交互式单文件行程指南（主视图，离线可用）
+├── itinerary.md         # Markdown 行程卡（仅展示关联证据摘要）
+├── itinerary.ics        # RFC 5545 日历，可导入手机/日历应用
+├── trip.json            # 完整行程结构化数据
+├── evidence.json        # 完整证据与溯源数据
+├── budget.md            # 已知费用/待确认项预算汇总
+├── booking-checklist.md # 待预订清单（免费项目标注免费）
+└── manifest.json        # 文件哈希、大小与版本清单
+```
+
+HTML 卡片面向普通用户，不展示内部 ID、原始枚举代码和大段证据；完整审计信息保留在 JSON 文件中。
+
+## 目录结构
+
+详细结构见 [`AGENTS.md`](./AGENTS.md) 与 [`DESIGN.md`](./DESIGN.md#12-项目结构)，核心分层：
+
+```text
+src/travel_agent/
+├── core/          # 跨层纯工具（hashing/geo/links/mapping/text/time）
+├── domain/        # 领域模型、枚举、协议与图状态
+├── agents/        # planner/ research/ validator/ 模型与结构化输出
+├── graph/         # 图编译与 nodes/ 节点实现
+├── services/      # validation/ scheduling/ budget/ evidence/ weather/ transport/ 持久化
+├── tools/         # mcp/ normalizing/ registry/ gateway/ write_itinerary
+├── rendering/     # templates/ static/ markdown/ html/ package/ calendar
+├── evaluation/    # dataset/ runner/ execution/ report/ scenarios/
+└── api/           # app/ schemas/ service（bootstrap/ trips/ views/ errors）
+```
+
 ## 检查命令
 
 ```bash
@@ -78,3 +116,5 @@ uv run --with pylint pylint -E src/travel_agent evaluation
 uv run --with pylint pylint --disable=all --enable=C0114,C0115,C0116 src/travel_agent evaluation
 uv run pytest
 ```
+
+也可直接运行 `make check`（Ruff + mypy + Pylint + pytest）。

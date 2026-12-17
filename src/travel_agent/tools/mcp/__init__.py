@@ -1,0 +1,47 @@
+"""MCP tool schemas, discovery, adapter and error classification package."""
+
+from __future__ import annotations
+
+from travel_agent.tools.mcp.adapter import MCPAdapter, MCPToolAdapter
+from travel_agent.tools.mcp.aliases import PARAM_ALIASES
+from travel_agent.tools.mcp.compatibility import SchemaCompatibility, check_schema_compatibility
+from travel_agent.tools.mcp.discovery import (
+    MCPClientProtocol,
+    MCPDiscoveryResult,
+    MCPToolBinding,
+    MCPToolInfo,
+)
+from travel_agent.tools.mcp.errors import classify_mcp_error
+from travel_agent.tools.mcp.params import (
+    map_canonical_params,
+    normalize_canonical_params,
+    validate_canonical_params,
+)
+from travel_agent.tools.mcp.queries import build_query
+from travel_agent.tools.mcp.specs import (
+    CANONICAL_TOOL_BY_CAPABILITY,
+    CAPABILITY_BY_CANONICAL_TOOL,
+    canonical_spec_for,
+    canonical_tool_specs,
+)
+
+__all__ = [
+    "CANONICAL_TOOL_BY_CAPABILITY",
+    "CAPABILITY_BY_CANONICAL_TOOL",
+    "MCPAdapter",
+    "MCPClientProtocol",
+    "MCPDiscoveryResult",
+    "MCPToolAdapter",
+    "MCPToolBinding",
+    "MCPToolInfo",
+    "PARAM_ALIASES",
+    "SchemaCompatibility",
+    "build_query",
+    "canonical_spec_for",
+    "canonical_tool_specs",
+    "check_schema_compatibility",
+    "classify_mcp_error",
+    "map_canonical_params",
+    "normalize_canonical_params",
+    "validate_canonical_params",
+]

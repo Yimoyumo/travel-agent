@@ -211,3 +211,24 @@ class AgentStatus(StrEnum):
     FAILED = "failed"
     NEEDS_INPUT = "needs_input"
     BLOCKED = "blocked"
+
+
+class RunKind(StrEnum):
+    """Kinds of background trip execution runs."""
+
+    CREATE = "create"
+    RESUME = "resume"
+    REPLAN = "replan"
+
+
+class RunStatus(StrEnum):
+    """Lifecycle states of a persisted trip execution run."""
+
+    QUEUED = "queued"
+    RUNNING = "running"
+    WAITING_CLARIFICATION = "waiting_clarification"
+    WAITING_APPROVAL = "waiting_approval"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+    INTERRUPTED = "interrupted"

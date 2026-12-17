@@ -13,6 +13,7 @@ import {
 } from '@lucide/vue';
 import { computed } from 'vue';
 import type { TripView } from '@/api/types';
+import { useTripsStore } from '@/stores/trips';
 import {
   formatDateRange,
   formatMoney,
@@ -23,6 +24,18 @@ import {
 const props = defineProps<{
   trip: TripView;
 }>();
+
+const tripsStore = useTripsStore();
+const liveState = computed(() => tripsStore.liveTrips[props.trip.trip_id] ?? null);
+const effectiveStatus = computed(() => {
+  const live = liveState.value;
+  if (live?.active && live.status) return live.status;
+  return props.trip.status;
+});
+const liveNode = computed(() => {
+  const live = liveState.value;
+  return live?.active && live.current_node ? live.current_node : null;
+});
 
 const title = computed(() => {
   const itineraryTitle = props.trip.itinerary?.title?.trim();
@@ -46,8 +59,11 @@ const budgetLimit = computed(() => {
   return props.trip.itinerary?.budget.limit ?? constraints.value?.budget_range?.max_amount ?? null;
 });
 const validationPassed = computed(() => props.trip.validation?.status === 'pass');
-const statusTone = computed(() => workflowTone(props.trip.status));
-const statusLabel = computed(() => workflowStatusLabel(props.trip.status));
+const statusTone = computed(() => workflowTone(effectiveStatus.value));
+const statusLabel = computed(() => {
+  const label = workflowStatusLabel(effectiveStatus.value);
+  return liveNode.value ? `${label} · ${liveNode.value}` : label;
+});
 const revisionLabel = computed(() => `第 ${props.trip.revision} 版行程`);
 </script>
 

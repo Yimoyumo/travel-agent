@@ -9,7 +9,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from travel_agent.api.schemas import (
@@ -28,9 +28,13 @@ from travel_agent.api.service import (
     TravelServiceError,
     TripNotFoundError,
 )
+from travel_agent.api.trips import _request_id_for_trip
 from travel_agent.config import Settings
 from travel_agent.config import settings as default_settings
+from travel_agent.domain.enums import WorkflowStatus
 from travel_agent.services.approval_store import ApprovalStore
+from travel_agent.services.run_coordinator import RunCoordinator
+from travel_agent.services.run_store import TripRun, TripRunStore
 from travel_agent.tools.gateway import ToolGateway
 from travel_agent.tools.registry import ToolRegistry
 
@@ -44,6 +48,7 @@ def create_app(
     registry: ToolRegistry | None = None,
     graph: Any | None = None,
     graph_builder: Any | None = None,
+    coordinator: RunCoordinator | None = None,
 ) -> FastAPI:
     """Create the FastAPI app, optionally with an injected fake service/graph."""
 
@@ -57,13 +62,34 @@ def create_app(
             graph=graph,
             graph_builder=graph_builder,
         )
+    elif settings is None:
+        resolved_settings = service.settings
+
+    run_db_path = resolved_settings.run_db_path or str(
+        Path(resolved_settings.data_dir) / "runs.sqlite"
+    )
+    coordinators: list[RunCoordinator] = [coordinator] if coordinator is not None else []
+
+    def _get_coordinator() -> RunCoordinator:
+        if not coordinators:
+            coordinators.append(
+                RunCoordinator(
+                    service,
+                    TripRunStore(run_db_path),
+                )
+            )
+        app.state.coordinator = coordinators[0]
+        return coordinators[0]
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         del application
+        active = _get_coordinator()
+        active.ensure_started()
         try:
             yield
         finally:
+            active.shutdown()
             service.close()
 
     app = FastAPI(
@@ -73,6 +99,7 @@ def create_app(
     )
     app.state.service = service
     app.state.settings = resolved_settings
+    app.state.coordinator = coordinator
 
     frontend_dist = Path(__file__).resolve().parents[3] / "frontend" / "dist"
     frontend_index = frontend_dist / "index.html"
@@ -141,7 +168,21 @@ def create_app(
         return service.list_trips()
 
     @app.post("/trips", response_model=TripView)
-    def create_trip(payload: CreateTripRequest) -> TripView:
+    def create_trip(
+        payload: CreateTripRequest,
+        background: bool = False,
+    ) -> TripView:
+        if background:
+            run = _get_coordinator().submit_create(payload)
+            return TripView(
+                trip_id=run.trip_id,
+                thread_id=run.thread_id,
+                request_id=_request_id_for_trip(run.trip_id),
+                status=WorkflowStatus.PLANNING,
+                progress=0.0,
+                revision=1,
+                interrupts=[],
+            )
         return service.create_trip(payload)
 
     @app.get("/trips/{trip_id}", response_model=TripView)
@@ -152,12 +193,65 @@ def create_app(
         return service.get_trip(trip_id)
 
     @app.post("/trips/{trip_id}/resume", response_model=TripView)
-    def resume_trip(trip_id: str, payload: ResumeRequest) -> TripView:
+    def resume_trip(
+        trip_id: str,
+        payload: ResumeRequest,
+        background: bool = False,
+    ) -> TripView:
+        if background:
+            _get_coordinator().submit_resume(trip_id, payload)
+            return service.get_trip(trip_id)
         return service.resume_trip(trip_id, payload)
 
     @app.post("/trips/{trip_id}/replan", response_model=TripView)
-    def replan_trip(trip_id: str, payload: ReplanRequest | None = None) -> TripView:
-        return service.replan_trip(trip_id, payload if payload is not None else ReplanRequest())
+    def replan_trip(
+        trip_id: str,
+        payload: ReplanRequest | None = None,
+        background: bool = False,
+    ) -> TripView:
+        request_payload = payload if payload is not None else ReplanRequest()
+        if background:
+            _get_coordinator().submit_replan(trip_id, request_payload)
+            return service.get_trip(trip_id)
+        return service.replan_trip(trip_id, request_payload)
+
+    @app.get("/trips/{trip_id}/runs/latest", response_model=TripRun)
+    def latest_trip_run(trip_id: str) -> TripRun:
+        run = _get_coordinator().latest_run(trip_id)
+        if run is None:
+            raise TripNotFoundError(f"暂无执行任务: {trip_id}")
+        return run
+
+    @app.get("/trips/{trip_id}/runs", response_model=list[TripRun])
+    def list_trip_runs(trip_id: str) -> list[TripRun]:
+        return _get_coordinator().list_runs(trip_id)
+
+    @app.get("/trips/{trip_id}/events")
+    async def trip_events(
+        trip_id: str,
+        request: Request,
+        follow: bool = True,
+        after_seq: int = 0,
+    ) -> StreamingResponse:
+        start_seq = max(0, after_seq)
+        header_value = request.headers.get("last-event-id", "").strip()
+        if header_value.isdigit():
+            start_seq = max(start_seq, int(header_value))
+        coordinator = _get_coordinator()
+        stream = coordinator.stream_events(
+            trip_id,
+            after_seq=start_seq,
+            follow=follow,
+        )
+        return StreamingResponse(
+            stream,
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.get("/trips/{trip_id}/package", response_model=PackageView)
     def get_package(trip_id: str, request: Request) -> PackageView | FileResponse:

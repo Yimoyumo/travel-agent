@@ -105,7 +105,7 @@ async function submitTrip(): Promise<void> {
   }
   try {
     const trip = await tripsStore.createTrip(payload);
-    message.success('已创建行程，正在为你规划');
+    message.success('已创建行程，正在后台为你规划');
     await router.push(`/trips/${trip.trip_id}`);
   } catch (error) {
     message.error(error instanceof Error ? error.message : '创建行程失败');

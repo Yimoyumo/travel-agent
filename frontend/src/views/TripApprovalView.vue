@@ -63,6 +63,8 @@ const requiredScope = computed(
       ? approvalRequest.value?.required_scope ?? 'itinerary:write'
       : approvalRequest.value?.required_scope ?? 'itinerary:write',
 );
+const liveState = computed(() => tripsStore.liveTrips[tripId.value] ?? null);
+const liveActive = computed(() => Boolean(liveState.value?.active));
 const contentHash = computed(() => {
   const hash = approvalParams.value.content_hash;
   if (typeof hash !== 'string' || !hash) return '—';
@@ -146,6 +148,7 @@ async function loadTrip(): Promise<void> {
   const id = tripId.value;
   if (!id) return;
   await tripsStore.fetchTrip(id);
+  await tripsStore.syncTripLive(id);
   await nextTick();
   enhanceMotion(document);
 }
@@ -155,14 +158,21 @@ watch(tripId, loadTrip, { immediate: true });
 async function approve(): Promise<void> {
   if (!trip.value || approving.value) return;
   approving.value = true;
+  const id = trip.value.trip_id;
   try {
-    await tripsStore.resumeTrip(trip.value.trip_id, {
+    await tripsStore.resumeTrip(id, {
       decision: 'approve',
       approval_id: approvalId.value ?? undefined,
       granted_scopes: [requiredScope.value],
     });
+    const result = await tripsStore.waitForTripSettled(id);
+    await tripsStore.fetchTrip(id);
+    if (!result.ok) {
+      message.error(result.error ?? '审批执行失败');
+      return;
+    }
     message.success('审批已通过，正在生成行程交付包');
-    await router.push(`/trips/${trip.value.trip_id}/package`);
+    await router.push(`/trips/${id}/package`);
   } catch (error) {
     message.error(error instanceof Error ? error.message : '审批失败');
   } finally {
@@ -178,15 +188,22 @@ async function reject(): Promise<void> {
     return;
   }
   rejecting.value = true;
+  const id = trip.value.trip_id;
   try {
-    await tripsStore.resumeTrip(trip.value.trip_id, {
+    await tripsStore.resumeTrip(id, {
       decision: 'reject',
       feedback,
       approval_id: approvalId.value ?? undefined,
     });
+    const result = await tripsStore.waitForTripSettled(id);
+    await tripsStore.fetchTrip(id);
     rejectFeedback.value = '';
     rejectOpen.value = false;
-    message.success('已提交驳回意见，正在重新规划行程');
+    if (result.ok) {
+      message.success('已提交驳回意见，正在重新规划行程');
+    } else {
+      message.error(result.error ?? '驳回失败');
+    }
     await nextTick();
     enhanceMotion(document);
   } catch (error) {
@@ -199,12 +216,19 @@ async function reject(): Promise<void> {
 async function cancelTrip(): Promise<void> {
   if (!trip.value || cancelling.value) return;
   cancelling.value = true;
+  const id = trip.value.trip_id;
   try {
-    await tripsStore.resumeTrip(trip.value.trip_id, {
+    await tripsStore.resumeTrip(id, {
       decision: 'cancel',
       approval_id: approvalId.value ?? undefined,
     });
-    message.success('已取消本次规划');
+    const result = await tripsStore.waitForTripSettled(id);
+    await tripsStore.fetchTrip(id);
+    if (result.ok) {
+      message.success('已取消本次规划');
+    } else {
+      message.error(result.error ?? '取消失败');
+    }
   } catch (error) {
     message.error(error instanceof Error ? error.message : '取消失败');
   } finally {
@@ -220,10 +244,17 @@ async function replan(): Promise<void> {
     return;
   }
   replanning.value = true;
+  const id = trip.value.trip_id;
   try {
-    await tripsStore.replanTrip(trip.value.trip_id, { feedback });
-    replanFeedback.value = '';
-    message.success('已提交修改意见，行程已更新');
+    await tripsStore.replanTrip(id, { feedback });
+    const result = await tripsStore.waitForTripSettled(id);
+    await tripsStore.fetchTrip(id);
+    if (result.ok) {
+      replanFeedback.value = '';
+      message.success('已提交修改意见，行程已更新');
+    } else {
+      message.error(result.error ?? '重新规划失败');
+    }
     await nextTick();
     enhanceMotion(document);
   } catch (error) {
@@ -262,6 +293,7 @@ function tripTitle(state: TripView): string {
         <div>
           <span class="pill" :class="workflowTone(trip.status)" style="margin-bottom: 10px">
             <shield :size="13" />{{ workflowStatusLabel(trip.status) }}
+            <template v-if="liveActive && liveState?.current_node"> · {{ liveState.current_node }}</template>
           </span>
           <h1><shield :size="28" />校验与审批</h1>
           <p>

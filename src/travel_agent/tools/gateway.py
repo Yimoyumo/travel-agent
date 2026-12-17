@@ -27,6 +27,7 @@ from travel_agent.services.idempotency import (
     InMemoryIdempotencyStore,
 )
 from travel_agent.services.metrics import MetricsRecorder
+from travel_agent.services.run_events import emit_tool_event
 from travel_agent.tools.base import (
     ApprovalVerifier,
     RateLimit,
@@ -409,6 +410,19 @@ class ToolGateway:
             error_layer=error.layer if error is not None else None,
             cache_hit=cache_hit,
             detail=(error.code if error is not None else None),
+        )
+        emit_tool_event(
+            {
+                "tool": tool_name,
+                "node": ctx.node,
+                "success": success,
+                "attempts": attempts,
+                "latency_ms": latency_ms,
+                "cache_hit": cache_hit,
+                "idempotent_replay": idempotent_replay,
+                "error_layer": error.layer.value if error is not None else None,
+                "error_code": error.code if error is not None else None,
+            }
         )
         return result
 

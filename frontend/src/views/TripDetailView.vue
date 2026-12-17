@@ -47,6 +47,7 @@ async function loadTrip(): Promise<void> {
   const id = tripId.value;
   if (!id) return;
   await tripsStore.fetchTrip(id);
+  await tripsStore.syncTripLive(id);
   for (const question of questions.value) {
     if (!(question.field in answers)) answers[question.field] = '';
   }
@@ -69,9 +70,16 @@ async function submitClarification(): Promise<void> {
   }
   submitting.value = true;
   try {
-    await tripsStore.resumeTrip(trip.value.trip_id, { answers: payload });
-    for (const key of Object.keys(answers)) answers[key] = '';
-    message.success('已提交澄清回答，继续为你规划');
+    const id = trip.value.trip_id;
+    await tripsStore.resumeTrip(id, { answers: payload });
+    const result = await tripsStore.waitForTripSettled(id);
+    await tripsStore.fetchTrip(id);
+    if (result.ok) {
+      for (const key of Object.keys(answers)) answers[key] = '';
+      message.success('已提交澄清回答，继续为你规划');
+    } else {
+      message.error(result.error ?? '提交澄清回答失败');
+    }
     await nextTick();
     enhanceMotion(document);
   } catch (error) {
@@ -80,6 +88,17 @@ async function submitClarification(): Promise<void> {
     submitting.value = false;
   }
 }
+
+const liveState = computed(() => tripsStore.liveTrips[tripId.value] ?? null);
+const liveActive = computed(() => Boolean(liveState.value?.active));
+const effectiveStatus = computed(() => {
+  if (liveActive.value && liveState.value?.status) return liveState.value.status;
+  return trip.value?.status ?? 'clarifying';
+});
+const effectiveProgress = computed(() => {
+  if (liveActive.value && liveState.value) return liveState.value.progress;
+  return trip.value?.progress ?? 0;
+});
 
 const itinerary = computed(() => trip.value?.itinerary ?? null);
 const budget = computed(() => itinerary.value?.budget ?? null);
@@ -106,7 +125,7 @@ const withinBudget = computed(() => {
 });
 
 const statusIndex = computed(() => {
-  const status = trip.value?.status ?? 'clarifying';
+  const status = effectiveStatus.value;
   if (status === 'clarifying') return 0;
   if (status === 'planning' || status === 'researching') return 1;
   if (status === 'scheduling') return 2;
@@ -119,7 +138,7 @@ const statusIndex = computed(() => {
 const planningSteps = computed(() => {
   const labels = ['需求澄清', '并行查证', '生成行程', '独立校验', '用户审批', '保存交付包'];
   const activeIndex = statusIndex.value;
-  const closed = statusCategory(trip.value?.status ?? '') === 'closed';
+  const closed = statusCategory(effectiveStatus.value) === 'closed';
   return labels.map((label, index) => ({
     label,
     done: activeIndex > index && activeIndex >= 0,
@@ -263,9 +282,14 @@ const cta = computed(() => {
           <section v-else-if="!clarification" class="panel-card waiting-card">
             <span class="tile tile-teal"><loader-circle class="spin" :size="22" /></span>
             <div>
-              <h2>{{ workflowStatusLabel(trip.status) }}</h2>
+              <h2>
+                {{ workflowStatusLabel(effectiveStatus) }}
+                <template v-if="liveActive && liveState?.current_node">
+                  · {{ liveState.current_node }}
+                </template>
+              </h2>
               <p>
-                当前进度 {{ Math.round(trip.progress * 100) }}%。行程生成后会在这里展示每日安排、预算与校验结果。
+                当前进度 {{ Math.round(effectiveProgress * 100) }}%。行程生成后会在这里展示每日安排、预算与校验结果。
               </p>
             </div>
             <router-link class="btn btn-soft btn-sm" :to="`/trips/${trip.trip_id}/agents`">
@@ -329,7 +353,7 @@ const cta = computed(() => {
           <section class="panel-card">
             <div class="panel-title">
               <h3><clock :size="18" />规划进度</h3>
-              <span class="panel-sub">{{ Math.round(trip.progress * 100) }}%</span>
+              <span class="panel-sub">{{ Math.round(effectiveProgress * 100) }}%</span>
             </div>
             <ol class="step-list">
               <li
@@ -344,7 +368,7 @@ const cta = computed(() => {
                 </span>
                 {{ step.label }}
                 <small>
-                  {{ step.done ? '完成' : step.active ? workflowStatusLabel(trip.status) : '未开始' }}
+                  {{ step.done ? '完成' : step.active ? workflowStatusLabel(effectiveStatus) : '未开始' }}
                 </small>
               </li>
             </ol>

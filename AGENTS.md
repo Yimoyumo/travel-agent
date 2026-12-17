@@ -50,7 +50,7 @@ src/travel_agent/
   prompts.py       # 提示词、澄清问题文案与版本
   core/            # 跨层纯工具：hashing / geo / links / mapping / text / time（仅依赖标准库）
   api/             # FastAPI 薄路由与请求模型；service.py 为兼容入口，内部拆为 bootstrap/trips/views/errors
-  graph/           # builder.py 负责编译/注册；nodes/* 拆 clarify/research/plan/enrich/validate/repair/approval/save
+  graph/           # builder.py 负责编译/注册；streaming.py 流式节点事件；nodes/* 拆 clarify/research/plan/enrich/validate/repair/approval/save
   agents/
     planner/       # Planner 包：agent / extraction / research_plan / itinerary / weather_backups / reminders / parsing / common
     research/      # Research 包：pipeline / planning / enrichment / normalization / helpers / routes 等
@@ -59,6 +59,7 @@ src/travel_agent/
   services/
     validation/    # 确定性校验规则：budget / weather / evidence / links / service 等
     scheduling/    # 排程：opening_hours / checks / repair / models
+    run_store.py / run_coordinator.py / run_events.py  # 持久化后台任务表、事件总线、SSE 与断点恢复
     budget.py, evidence.py, weather.py, transport.py, persistence 等
   tools/
     mcp/           # MCP 拆分：specs / params / compatibility / discovery / adapter / errors
@@ -140,6 +141,7 @@ frontend/
 ### API 与图编排
 
 - API 路由只负责请求/响应转换与调用服务层（`api/service.py` 为兼容入口，内部为 `bootstrap.py`/`trips.py`/`views.py`/`errors.py`），业务编排放 `graph/`/`agents/`，确定性逻辑放 `services/`。
+- 后台任务与 SSE：`POST /trips|resume|replan?background=true` 创建持久化任务并由 `RunCoordinator` 后台线程执行，`GET /trips/{id}/events` 推送 `run_started/node_started/node_finished/tool_call/approval_required/clarification_required/run_completed/run_failed` 等事件；任务表 `trip_runs` 与事件表 `trip_run_events` 存于 `RUN_DB_PATH`（默认 `./data/runs.sqlite`），启动时自动恢复 `queued/interrupted` 且 `recoverable=1` 的任务并更新租约/attempt。保持默认同步接口兼容，同步接口测试不要改成依赖后台线程时序。修改后台任务、审批重放或恢复逻辑时同步更新 `tests/test_background_runs.py` 与前端 store 的 SSE 处理。
 - 图节点应可重入、幂等，并通过条件边表达修复/审批分支；用户交互只通过 `interrupt`，不要在节点内阻塞等待输入。
 - 修改图状态、检查点或中断行为时，同步考虑恢复、重放与幂等（参考 `tests/test_graph_recovery.py`、`tests/test_idempotency.py`、`tests/test_graph_interrupts.py`）。
 

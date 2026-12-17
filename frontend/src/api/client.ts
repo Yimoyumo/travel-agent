@@ -4,6 +4,7 @@ import type {
   ReplanPayload,
   ResumePayload,
   ToolsStatus,
+  TripRun,
   TripSummary,
   TripView,
 } from './types';
@@ -80,8 +81,9 @@ export const api = {
     return request('/trips');
   },
 
-  createTrip(payload: CreateTripPayload): Promise<TripView> {
-    return request('/trips', {
+  createTrip(payload: CreateTripPayload, background = true): Promise<TripView> {
+    const query = background ? '?background=true' : '';
+    return request(`/trips${query}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
@@ -91,18 +93,33 @@ export const api = {
     return request(`/trips/${encodeURIComponent(tripId)}`);
   },
 
-  resumeTrip(tripId: string, payload: ResumePayload): Promise<TripView> {
-    return request(`/trips/${encodeURIComponent(tripId)}/resume`, {
+  resumeTrip(tripId: string, payload: ResumePayload, background = true): Promise<TripView> {
+    const query = background ? '?background=true' : '';
+    return request(`/trips/${encodeURIComponent(tripId)}/resume${query}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
   },
 
-  replanTrip(tripId: string, payload: ReplanPayload): Promise<TripView> {
-    return request(`/trips/${encodeURIComponent(tripId)}/replan`, {
+  replanTrip(tripId: string, payload: ReplanPayload, background = true): Promise<TripView> {
+    const query = background ? '?background=true' : '';
+    return request(`/trips/${encodeURIComponent(tripId)}/replan${query}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     });
+  },
+
+  listTripRuns(tripId: string): Promise<TripRun[]> {
+    return request(`/trips/${encodeURIComponent(tripId)}/runs`);
+  },
+
+  getLatestTripRun(tripId: string): Promise<TripRun> {
+    return request(`/trips/${encodeURIComponent(tripId)}/runs/latest`);
+  },
+
+  tripEventsUrl(tripId: string, afterSeq = 0): string {
+    const base = `${API_BASE}/trips/${encodeURIComponent(tripId)}/events`;
+    return afterSeq > 0 ? `${base}?after_seq=${afterSeq}` : base;
   },
 
   getPackage(tripId: string): Promise<PackageView> {

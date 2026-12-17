@@ -14,9 +14,11 @@ from travel_agent.api.errors import (
     InvalidResumeError,
     PackageNotFoundError,
     ReplanNotAllowedError,
-    TravelServiceError,
     TripNotFoundError,
 )
+from travel_agent.api.history import summarize_trips
+from travel_agent.api.package_files import resolve_package_file_path
+from travel_agent.api.run_recovery import approval_replay_payload
 from travel_agent.api.schemas import (
     CreateTripRequest,
     InterruptView,
@@ -30,7 +32,6 @@ from travel_agent.api.views import (
     ViewsMixin,
     _model_or_none,
     _snapshot_values,
-    build_trip_summary,
 )
 from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
 from travel_agent.domain.models import (
@@ -42,6 +43,7 @@ from travel_agent.domain.models import (
 )
 from travel_agent.domain.state import create_initial_state
 from travel_agent.graph.builder import TravelGraphBuilder, make_thread_config, run_coroutine_sync
+from travel_agent.graph.streaming import EventEmitter, invoke_graph
 from travel_agent.services.idempotency import SqliteIdempotencyStore
 from travel_agent.tools.mcp_adapter import MCPToolAdapter
 from travel_agent.tools.write_itinerary import resolve_output_dir
@@ -72,7 +74,12 @@ class TripsMixin(ViewsMixin):
     _lock: Any
     mcp_adapter: MCPToolAdapter | None
 
-    def create_trip(self, request: CreateTripRequest) -> TripView:
+    def create_trip(
+        self,
+        request: CreateTripRequest,
+        *,
+        emit: EventEmitter | None = None,
+    ) -> TripView:
         """Start a new graph thread and return its first state/interrupt."""
 
         trip_id, request_id, thread_id = self._resolve_ids(request)
@@ -87,9 +94,11 @@ class TripsMixin(ViewsMixin):
         with self._lock:
             if self.mcp_adapter is not None:
                 run_coroutine_sync(self.mcp_adapter.discover())
-            result = self.graph.invoke(
+            result = invoke_graph(
+                self.graph,
                 create_initial_state(travel_request),
                 make_thread_config(thread_id),
+                emit,
             )
             return self._build_view(trip_id, thread_id, result=result)
 
@@ -101,7 +110,13 @@ class TripsMixin(ViewsMixin):
             self._require_state(trip_id, thread_id)
             return self._build_view(trip_id, thread_id, result=None)
 
-    def resume_trip(self, trip_id: str, request: ResumeRequest) -> TripView:
+    def resume_trip(
+        self,
+        trip_id: str,
+        request: ResumeRequest,
+        *,
+        emit: EventEmitter | None = None,
+    ) -> TripView:
         """Resume a clarification or approval interrupt."""
 
         thread_id = self._thread_id(trip_id)
@@ -128,9 +143,11 @@ class TripsMixin(ViewsMixin):
                     else request.model_dump(mode="json", exclude_none=True)
                 )
             try:
-                result = self.graph.invoke(
+                result = invoke_graph(
+                    self.graph,
                     Command(resume=resume_value),
                     make_thread_config(thread_id),
+                    emit,
                 )
             except Exception:
                 if approval_id is not None:
@@ -142,7 +159,13 @@ class TripsMixin(ViewsMixin):
                 raise
             return self._build_view(trip_id, thread_id, result=result)
 
-    def replan_trip(self, trip_id: str, request: ReplanRequest) -> TripView:
+    def replan_trip(
+        self,
+        trip_id: str,
+        request: ReplanRequest,
+        *,
+        emit: EventEmitter | None = None,
+    ) -> TripView:
         """Request a feedback-driven repair/revision of an existing trip."""
 
         thread_id = self._thread_id(trip_id)
@@ -202,46 +225,52 @@ class TripsMixin(ViewsMixin):
                     extra_updates,
                     as_node="approval",
                 )
-                result = self.graph.invoke(None, make_thread_config(thread_id))
+                result = invoke_graph(
+                    self.graph,
+                    None,
+                    make_thread_config(thread_id),
+                    emit,
+                )
                 return self._build_view(trip_id, thread_id, result=result)
             raise ReplanNotAllowedError("当前图不支持从终态重新规划")
 
     def list_trips(self) -> list[TripSummary]:
         """List persisted trips registered in the approval store, newest first."""
 
-        summaries: list[TripSummary] = []
         with self._lock:
-            for trip_id, _thread_id in self.approval_store.list_trip_threads():
-                try:
-                    view = self.get_trip(trip_id)
-                except TravelServiceError:
-                    continue
-                package_available = False
-                try:
-                    self.get_package(view.trip_id)
-                    package_available = True
-                except TravelServiceError:
-                    package_available = False
-                summaries.append(build_trip_summary(view, package_available=package_available))
-        summaries.sort(
-            key=lambda item: item.updated_at.timestamp() if item.updated_at else 0.0,
-            reverse=True,
+            trip_ids = [trip_id for trip_id, _thread_id in self.approval_store.list_trip_threads()]
+        return summarize_trips(
+            trip_ids,
+            get_trip=self.get_trip,
+            get_package=self.get_package,
         )
-        return summaries
 
     def resolve_package_file(self, trip_id: str, filename: str) -> Path:
         """Resolve one approved package file, rejecting path traversal attempts."""
 
-        if not filename or Path(filename).name != filename or "/" in filename or "\\" in filename:
-            raise PackageNotFoundError(f"非法的交付包文件名: {filename}")
-        package = self.get_package(trip_id)
-        if filename not in package.files:
-            raise PackageNotFoundError(f"交付包文件不存在: {filename}")
-        target = Path(package.output_dir).resolve()
-        candidate = (target / filename).resolve()
-        if candidate.parent != target or not candidate.is_file():
-            raise PackageNotFoundError(f"交付包文件不存在: {filename}")
-        return candidate
+        return resolve_package_file_path(self.get_package(trip_id), filename)
+
+    def resolve_trip_ids(self, request: CreateTripRequest) -> tuple[str, str, str]:
+        """Resolve deterministic trip/request/thread ids for a create request."""
+
+        return self._resolve_ids(request)
+
+    def current_interrupts(self, trip_id: str) -> list[InterruptView]:
+        """Return currently pending interrupts for a trip, or raise when missing."""
+
+        thread_id = self._thread_id(trip_id)
+        with self._lock:
+            snapshot = self._require_state(trip_id, thread_id)
+            return self._pending_interrupts(snapshot)
+
+    def continue_trip(self, trip_id: str, *, emit: EventEmitter | None = None) -> TripView:
+        """Continue a trip from its latest checkpoint without new user input."""
+
+        thread_id = self._thread_id(trip_id)
+        with self._lock:
+            self._require_state(trip_id, thread_id)
+            result = invoke_graph(self.graph, None, make_thread_config(thread_id), emit)
+            return self._build_view(trip_id, thread_id, result=result)
 
     def get_package(self, trip_id: str) -> PackageView:
         """Return the approved delivery package metadata from disk."""
@@ -370,6 +399,9 @@ class TripsMixin(ViewsMixin):
         if record is None:
             raise InvalidResumeError(f"审批记录不存在: {approval_id}")
         if record.status is not ApprovalStatus.PENDING:
+            replay = approval_replay_payload(record, decision, request, approval_id)
+            if replay is not None:
+                return replay, approval_id
             raise InvalidResumeError(f"审批已处理，当前状态为 {record.status.value}: {approval_id}")
 
         if decision is ApprovalDecision.APPROVE:

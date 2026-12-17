@@ -87,7 +87,23 @@ const traces = computed<NodeTrace[]>(() => {
   );
 });
 
-const traceRows = computed(() => {
+const liveState = computed(() => tripsStore.liveTrips[tripId.value] ?? null);
+const liveActive = computed(() => Boolean(liveState.value?.active));
+const liveEvents = computed(() => liveState.value?.events ?? []);
+
+interface TraceRow {
+  timestamp: string;
+  node: string;
+  nodeLabel: string;
+  agentName: string;
+  agent: 'planner' | 'research' | 'validator';
+  time: string;
+  detail?: string | null;
+  duration: string;
+  active: boolean;
+}
+
+const persistedTraceRows = computed<TraceRow[]>(() => {
   const list = traces.value;
   const closingStatuses = new Set(['completed', 'cancelled', 'blocked', 'failed']);
   const isTerminal = closingStatuses.has(trip.value?.status ?? '');
@@ -104,7 +120,9 @@ const traceRows = computed(() => {
       duration = '进行中';
     }
     return {
-      ...entry,
+      timestamp: entry.timestamp,
+      node: entry.node,
+      detail: entry.detail,
       time: formatTime(entry.timestamp),
       nodeLabel: nodeLabels[entry.node] ?? entry.node,
       agentName: agentNames[agentByNode[entry.node] ?? 'planner'],
@@ -115,6 +133,93 @@ const traceRows = computed(() => {
   });
 });
 
+const liveTraceRows = computed<TraceRow[]>(() => {
+  if (!liveActive.value || !liveEvents.value.length) return [];
+  const rows: TraceRow[] = [];
+  for (const event of liveEvents.value) {
+    const payload = event.payload ?? {};
+    if (event.type === 'node_started') {
+      const node = payloadString(payload, 'node');
+      if (!node) continue;
+      const agent = agentByNode[node] ?? 'planner';
+      rows.push({
+        timestamp: event.created_at,
+        node,
+        nodeLabel: nodeLabels[node] ?? node,
+        agentName: agentNames[agent],
+        agent,
+        time: formatTime(event.created_at),
+        detail: '正在执行…',
+        duration: '进行中',
+        active: true,
+      });
+    } else if (event.type === 'node_finished') {
+      const node = payloadString(payload, 'node');
+      if (!node) continue;
+      const agent = agentByNode[node] ?? 'planner';
+      const detail = payloadString(payload, 'detail') ?? '已完成';
+      const progress =
+        typeof payload.progress === 'number'
+          ? ` · ${Math.round(payload.progress * 100)}%`
+          : '';
+      const existing = [...rows]
+        .reverse()
+        .find((row) => row.node === node && row.active);
+      if (existing) {
+        existing.detail = `${detail}${progress}`;
+        existing.duration = '完成';
+        existing.active = false;
+      } else {
+        rows.push({
+          timestamp: event.created_at,
+          node,
+          nodeLabel: nodeLabels[node] ?? node,
+          agentName: agentNames[agent],
+          agent,
+          time: formatTime(event.created_at),
+          detail: `${detail}${progress}`,
+          duration: '完成',
+          active: false,
+        });
+      }
+    } else if (event.type === 'tool_call') {
+      const tool = payloadString(payload, 'tool') ?? 'tool';
+      const success = payload.success === true;
+      const latency =
+        typeof payload.latency_ms === 'number' ? `${payload.latency_ms}ms` : '—';
+      rows.push({
+        timestamp: event.created_at,
+        node: `tool:${tool}`,
+        nodeLabel: '工具调用',
+        agentName: 'Research Agent',
+        agent: 'research',
+        time: formatTime(event.created_at),
+        detail: `${tool} · ${success ? '成功' : '失败'}${latency !== '—' ? ` · ${latency}` : ''}`,
+        duration: latency,
+        active: false,
+      });
+    }
+  }
+  return rows.slice(-16);
+});
+
+const traceRows = computed<TraceRow[]>(() =>
+  liveTraceRows.value.length ? liveTraceRows.value : persistedTraceRows.value,
+);
+
+function payloadString(payload: Record<string, unknown>, key: string): string | null {
+  const value = payload[key];
+  return typeof value === 'string' && value ? value : null;
+}
+
+const liveToolCallCount = computed(
+  () => liveEvents.value.filter((event) => event.type === 'tool_call').length,
+);
+const totalToolCalls = computed(() => {
+  const persisted = runtime.value?.metrics.tool_calls ?? 0;
+  return persisted + (liveActive.value ? liveToolCallCount.value : 0);
+});
+
 function tracesFor(agent: 'planner' | 'research' | 'validator') {
   return traces.value.filter((entry) => (agentByNode[entry.node] ?? 'planner') === agent);
 }
@@ -123,7 +228,18 @@ const plannerTraces = computed(() => tracesFor('planner'));
 const researchTraces = computed(() => tracesFor('research'));
 const validatorTraces = computed(() => tracesFor('validator'));
 
-const currentStatusLabel = computed(() => workflowStatusLabel(trip.value?.status ?? 'clarifying'));
+const currentStatusLabel = computed(() => {
+  const live = liveState.value;
+  if (live?.active) {
+    const base = workflowStatusLabel(live.status ?? trip.value?.status ?? 'planning');
+    if (live.current_node) {
+      const nodeLabel = nodeLabels[live.current_node] ?? live.current_node;
+      return `${base} · ${nodeLabel}`;
+    }
+    return base;
+  }
+  return workflowStatusLabel(trip.value?.status ?? 'clarifying');
+});
 const elapsedText = computed(() => {
   const elapsed = runtime.value?.metrics.elapsed_ms ?? 0;
   if (elapsed > 0) return formatElapsed(elapsed);
@@ -202,6 +318,7 @@ async function loadTrip(): Promise<void> {
   const id = tripId.value;
   if (!id) return;
   await tripsStore.fetchTrip(id);
+  await tripsStore.syncTripLive(id);
   if (!appStore.toolsStatus) await appStore.fetchToolsStatus();
   await nextTick();
   enhanceMotion(document);
@@ -271,7 +388,7 @@ onMounted(() => {
         </div>
         <div class="metric-card">
           <span class="tile tile-blue"><layers :size="19" /></span>
-          <div><span>工具调用</span><b class="num">{{ runtime?.metrics.tool_calls ?? 0 }} 次</b></div>
+          <div><span>工具调用</span><b class="num">{{ totalToolCalls }} 次</b></div>
         </div>
         <div class="metric-card">
           <span class="tile tile-green"><shield-check :size="19" /></span>

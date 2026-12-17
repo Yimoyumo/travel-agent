@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     checkpoint_db_path: str = "./data/checkpoints.sqlite"
     approval_db_path: str = "./data/approvals.sqlite"
     idempotency_db_path: str = "./data/idempotency.sqlite"
+    run_db_path: str = ""
     audit_log_path: str = "./data/audit.jsonl"
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 

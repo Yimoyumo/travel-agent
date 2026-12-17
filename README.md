@@ -24,6 +24,7 @@
 - `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；
 - 交互式单文件 HTML 行程指南（Jinja2 模板 + 内联 CSS/JS，离线可用、响应式、打印友好）与 ICS 日历导出；
 - FastAPI 会话、恢复、重规划、历史行程列表与交付包查询/文件读取接口；开发环境配置 CORS，存在 `frontend/dist` 时自动托管前端生产构建并支持页面路由回退；
+- 持久化后台任务：`trip_runs` / `trip_run_events` SQLite 任务与事件表、进程内后台执行器、SSE 实时事件流（节点开始/结束、工具调用、审批/澄清中断、完成/失败）与断点恢复（进程重启后自动恢复可重入任务，写工具依赖持久化幂等与审批记录避免重复写入）；
 - Vue 3 + TypeScript + Vite + Naive UI 前端（`frontend/`）：新建行程、历史任务筛选搜索、每日行程与预算、澄清问答、Agent 执行状态、校验与审批（批准/驳回/取消/重新规划）、交付包在线预览与文件下载、工具状态；
 - 前端采用 Pinia 状态管理、Vue Router、Lucide 图标与统一深青主题，包含旅行主题背景、卡片层次、入场动画、鼠标高亮、涟漪与进度动效；
 - 代码结构分层：`core/` 公共工具、`agents/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
@@ -127,13 +128,18 @@ pnpm build       # 类型检查 + Vite 生产构建
 | 方法 | 路径 | 说明 |
 |---|---|---|
 | `GET` | `/trips` | 历史行程列表（含状态、日期、预算与交付包可用性） |
-| `POST` | `/trips` | 创建行程并运行到澄清/审批中断或完成 |
+| `POST` | `/trips` | 创建行程并运行到澄清/审批中断或完成；`?background=true` 立即返回并转入后台任务 |
 | `GET` | `/trips/{trip_id}` | 查询行程状态与待处理中断 |
-| `POST` | `/trips/{trip_id}/resume` | 回答澄清或提交审批决定 |
-| `POST` | `/trips/{trip_id}/replan` | 提交反馈并重新规划 |
+| `POST` | `/trips/{trip_id}/resume` | 回答澄清或提交审批决定；支持 `?background=true` |
+| `POST` | `/trips/{trip_id}/replan` | 提交反馈并重新规划；支持 `?background=true` |
+| `GET` | `/trips/{trip_id}/runs` | 查询行程的持久化后台任务列表 |
+| `GET` | `/trips/{trip_id}/runs/latest` | 查询最新后台任务状态（queued/running/waiting_*/succeeded/failed/interrupted） |
+| `GET` | `/trips/{trip_id}/events` | SSE 事件流；支持 `Last-Event-ID` / `after_seq` 断线续传，`?follow=false` 仅回放已持久化事件 |
 | `GET` | `/trips/{trip_id}/package` | 查询已批准的交付包 |
 | `GET` | `/trips/{trip_id}/package/files/{filename}` | 读取或预览交付包文件；`?download=1` 以附件下载 |
 | `GET` | `/tools/status` | 查看 MCP 工具可用性 |
+
+> 后台任务状态持久化在 `RUN_DB_PATH`（默认 `./data/runs.sqlite`）。任务因进程崩溃/强制退出中断时，下次启动会把遗留的 `running` 任务标记为 `interrupted` 并以租约重新入队，从 LangGraph SQLite Checkpoint 继续执行；等待澄清/审批的任务保持等待，不会自动重跑。前端页面在刷新或 SSE 断线后会通过 `Last-Event-ID` 与 `/runs/latest` 恢复状态并继续接收实时事件。
 
 > 浏览器直接访问页面路由时若命中同名 API 路径（如 `/trips`、`/trips/{id}`、`/trips/{id}/package`），后端会根据 `Accept: text/html` 返回前端入口；`fetch`/`curl` 等非 HTML 请求仍返回 JSON。
 

@@ -339,6 +339,46 @@ export interface PackageView {
   file_entries: PackageFileEntry[];
 }
 
+export interface TripRun {
+  run_id: string;
+  trip_id: string;
+  thread_id: string;
+  kind: 'create' | 'resume' | 'replan' | string;
+  status:
+    | 'queued'
+    | 'running'
+    | 'waiting_clarification'
+    | 'waiting_approval'
+    | 'succeeded'
+    | 'failed'
+    | 'cancelled'
+    | 'interrupted'
+    | string;
+  current_node?: string | null;
+  progress: number;
+  payload?: Record<string, unknown>;
+  error?: string | null;
+  recoverable: boolean;
+  attempt: number;
+  worker_id?: string | null;
+  heartbeat_at?: string | null;
+  created_at: string;
+  started_at?: string | null;
+  finished_at?: string | null;
+  updated_at: string;
+}
+
+export interface RunEventMessage {
+  id: number;
+  seq: number;
+  run_id: string;
+  trip_id: string;
+  type: string;
+  event?: string;
+  payload: Record<string, unknown>;
+  created_at: string;
+}
+
 export interface ToolAvailability {
   available: boolean;
   servers?: string[];

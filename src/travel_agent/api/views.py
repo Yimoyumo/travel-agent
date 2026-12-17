@@ -1,0 +1,213 @@
+"""Trip view assembly, snapshot parsing and interrupt extraction helpers."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, TypeVar
+
+from pydantic import BaseModel
+
+from travel_agent.api.bootstrap import BootstrapMixin
+from travel_agent.api.schemas import InterruptView, TripView
+from travel_agent.domain.enums import ApprovalStatus, WorkflowStatus
+from travel_agent.domain.models import (
+    ApprovalState,
+    Itinerary,
+    RuntimeState,
+    TravelRequest,
+    ValidationReport,
+)
+from travel_agent.graph.builder import make_thread_config
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
+
+
+def _get_field(obj: Any, name: str) -> Any:
+    """Read a field from either a mapping or an attribute-bearing object."""
+
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _snapshot_values(snapshot: Any) -> dict[str, Any]:
+    """Extract graph state values from a checkpoint snapshot."""
+
+    if snapshot is None:
+        return {}
+    values = _get_field(snapshot, "values")
+    if isinstance(values, Mapping):
+        return {str(key): value for key, value in values.items()}
+    if isinstance(snapshot, Mapping) and "values" not in snapshot:
+        return {str(key): value for key, value in snapshot.items()}
+    return {}
+
+
+def _snapshot_tasks(snapshot: Any) -> list[Any]:
+    """Extract pending task records from a checkpoint snapshot."""
+
+    tasks = _get_field(snapshot, "tasks")
+    if isinstance(tasks, (list, tuple)):
+        return list(tasks)
+    return []
+
+
+def _result_values(result: Any) -> dict[str, Any]:
+    """Extract state values from an invoke result, ignoring interrupts."""
+
+    if not isinstance(result, Mapping):
+        return {}
+    return {
+        str(key): value
+        for key, value in result.items()
+        if key != "__interrupt__"
+    }
+
+
+def _model_or_none(model_type: type[ModelT], value: Any) -> ModelT | None:
+    """Validate a raw state value into a domain model when possible."""
+
+    if value is None:
+        return None
+    if isinstance(value, model_type):
+        return value
+    if isinstance(value, Mapping):
+        try:
+            return model_type.model_validate(dict(value))
+        except Exception:
+            return None
+    return None
+
+
+def _status_from_interrupts(interrupts: list[InterruptView]) -> WorkflowStatus:
+    """Infer a workflow status from the first recognized pending interrupt."""
+
+    for interrupt in interrupts:
+        if interrupt.type == "approval":
+            return WorkflowStatus.AWAITING_APPROVAL
+        if interrupt.type == "clarification":
+            return WorkflowStatus.CLARIFYING
+    return WorkflowStatus.CLARIFYING
+
+
+class ViewsMixin(BootstrapMixin):
+    """Build API views from graph results, snapshots and interrupts."""
+
+    graph: Any
+
+    def _build_view(
+        self,
+        trip_id: str,
+        thread_id: str,
+        *,
+        result: Any = None,
+    ) -> TripView:
+        snapshot: Any = None
+        if hasattr(self.graph, "get_state"):
+            try:
+                snapshot = self.graph.get_state(make_thread_config(thread_id))
+            except Exception:  # pragma: no cover - tolerate fake graphs without state
+                snapshot = None
+        snapshot_values = _snapshot_values(snapshot)
+        result_values = _result_values(result)
+        values = result_values if result_values else snapshot_values
+        if not values:
+            if snapshot_values:
+                values = snapshot_values
+        interrupts = self._result_interrupts(result)
+        if not interrupts and snapshot is not None:
+            interrupts = self._pending_interrupts(snapshot)
+        for interrupt in interrupts:
+            if interrupt.type == "approval":
+                self._persist_pending_approval(trip_id, thread_id, interrupt)
+
+        runtime = _model_or_none(RuntimeState, values.get("runtime"))
+        approval = _model_or_none(ApprovalState, values.get("approval"))
+        request = _model_or_none(TravelRequest, values.get("request"))
+        itinerary = _model_or_none(Itinerary, values.get("itinerary"))
+        validation = _model_or_none(ValidationReport, values.get("validation"))
+        raw_evidence = values.get("evidence")
+        raw_candidates = values.get("candidates")
+        evidence_count = len(raw_evidence) if isinstance(raw_evidence, list) else 0
+        candidate_count = len(raw_candidates) if isinstance(raw_candidates, list) else 0
+        status = runtime.status if runtime is not None else _status_from_interrupts(interrupts)
+        return TripView(
+            trip_id=trip_id,
+            thread_id=thread_id,
+            request_id=request.request_id if request is not None else None,
+            status=status,
+            next_node=runtime.next_node if runtime is not None else None,
+            progress=runtime.progress if runtime is not None else 0.0,
+            revision=(
+                itinerary.revision
+                if itinerary is not None
+                else runtime.revision
+                if runtime is not None
+                else 1
+            ),
+            interrupts=interrupts,
+            approval_status=approval.status if approval is not None else None,
+            request=request,
+            itinerary=itinerary,
+            validation=validation,
+            approval=approval,
+            runtime=runtime,
+            evidence_count=evidence_count,
+            candidate_count=candidate_count,
+        )
+
+    def _result_interrupts(self, result: Any) -> list[InterruptView]:
+        if not isinstance(result, Mapping):
+            return []
+        raw = result.get("__interrupt__")
+        if raw is None:
+            return []
+        if not isinstance(raw, (list, tuple)):
+            raw = [raw]
+        return [InterruptView.from_value(item) for item in raw]
+
+    def _pending_interrupts(self, snapshot: Any) -> list[InterruptView]:
+        tasks = _snapshot_tasks(snapshot)
+        interrupts: list[InterruptView] = []
+        for task in tasks:
+            task_interrupts = _get_field(task, "interrupts")
+            if isinstance(task_interrupts, (list, tuple)):
+                for interrupt in task_interrupts:
+                    interrupts.append(InterruptView.from_value(interrupt))
+        if interrupts:
+            return interrupts
+        values = _snapshot_values(snapshot)
+        runtime = _model_or_none(RuntimeState, values.get("runtime"))
+        if runtime is None:
+            return []
+        approval = _model_or_none(ApprovalState, values.get("approval"))
+        if (
+            runtime.next_node == "approval"
+            and approval is not None
+            and approval.request is not None
+            and approval.status is ApprovalStatus.PENDING
+        ):
+            request = approval.request
+            return [
+                InterruptView(
+                    type="approval",
+                    approval_id=request.approval_id,
+                    action=request.action,
+                    params=request.params.model_dump(mode="json"),
+                    round=approval.round,
+                    revision=request.params.revision,
+                )
+            ]
+        return []
+
+
+__all__ = [
+    "ModelT",
+    "ViewsMixin",
+    "_get_field",
+    "_model_or_none",
+    "_result_values",
+    "_snapshot_tasks",
+    "_snapshot_values",
+    "_status_from_interrupts",
+]

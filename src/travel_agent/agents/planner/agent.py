@@ -1,4 +1,4 @@
-"""Planner Agent: clarification, query planning, itinerary generation and repair."""
+"""PlannerAgent core: clarification, constraint enrichment and answer application."""
 
 from __future__ import annotations
 
@@ -6,14 +6,9 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from travel_agent.agents.planner_common import (
-    PlannerPrivateState,
-    build_save_itinerary_params,
-    compute_itinerary_content_hash,
-    trip_id_for_request,
-)
-from travel_agent.agents.planner_itinerary import PlannerItineraryMixin
-from travel_agent.agents.planner_parsing import (
+from travel_agent.agents.planner.extraction import PlannerExtractionMixin
+from travel_agent.agents.planner.itinerary import PlannerItineraryMixin
+from travel_agent.agents.planner.parsing import (
     _CN_DIGITS,
     _CN_TRAVELERS_RE,
     _DESTINATION_RE,
@@ -40,14 +35,8 @@ from travel_agent.agents.planner_parsing import (
     _parse_travelers_answer,
     _parse_trip_days_answer,
 )
-from travel_agent.agents.structured import invoke_structured_output
-from travel_agent.domain.enums import (
-    AgentRole,
-    AgentStatus,
-    Capability,
-    IntercityTransportPreference,
-    LocalTransportPreference,
-)
+from travel_agent.agents.planner.research_plan import PlannerResearchPlanMixin
+from travel_agent.domain.enums import AgentRole, AgentStatus
 from travel_agent.domain.models import (
     BudgetRange,
     ClarificationAnswer,
@@ -56,19 +45,16 @@ from travel_agent.domain.models import (
     DateRange,
     TravelRequest,
 )
-from travel_agent.domain.protocols import (
-    AgentResult,
-    FreshnessRequirement,
-    ResearchTask,
-)
-from travel_agent.prompts import (
-    CLARIFICATION_PROMPTS,
-    PLANNER_EXTRACT_CONSTRAINTS,
-)
+from travel_agent.domain.protocols import AgentResult
+from travel_agent.prompts import CLARIFICATION_PROMPTS
 from travel_agent.services.metrics import MetricsRecorder
 
 
-class PlannerAgent(PlannerItineraryMixin):
+class PlannerAgent(
+    PlannerExtractionMixin,
+    PlannerResearchPlanMixin,
+    PlannerItineraryMixin,
+):
     """Deterministic Planner with optional structured-LLM enrichment hooks."""
 
     def __init__(
@@ -182,107 +168,6 @@ class PlannerAgent(PlannerItineraryMixin):
         merged = {**constraints.model_dump(), **updates}
         new_constraints = Constraints.model_validate(merged)
         return request.model_copy(update={"constraints": new_constraints})
-
-    def _extract_constraints_with_model(self, text: str) -> ExtractedConstraints | None:
-        if self.model is None:
-            return None
-        if text in self._extraction_cache:
-            return self._extraction_cache[text]
-        prompt = PLANNER_EXTRACT_CONSTRAINTS.render(text=text)
-        extracted, _ = invoke_structured_output(
-            self.model,
-            ExtractedConstraints,
-            prompt,
-            name="planner.extract_constraints",
-            node="planner",
-            metrics=self.metrics,
-            metadata={"raw_input_length": len(text)},
-        )
-        self._extraction_cache[text] = extracted
-        return extracted
-
-    @staticmethod
-    def _missing_fields_from_extraction(
-        constraints: Constraints,
-        deterministic_updates: dict[str, Any],
-        extracted: ExtractedConstraints,
-    ) -> dict[str, Any]:
-        missing: dict[str, Any] = {}
-        if (
-            not constraints.origin
-            and "origin" not in deterministic_updates
-            and extracted.origin
-        ):
-            origin = extracted.origin.strip()
-            if origin:
-                missing["origin"] = origin
-        if (
-            not constraints.destinations
-            and "destinations" not in deterministic_updates
-            and extracted.destinations
-        ):
-            destinations = [
-                item.strip() for item in extracted.destinations if item and item.strip()
-            ]
-            if destinations:
-                missing["destinations"] = list(dict.fromkeys(destinations))
-        if (
-            constraints.date_range is None
-            and "date_range" not in deterministic_updates
-            and extracted.date_range is not None
-        ):
-            missing["date_range"] = extracted.date_range
-        if (
-            constraints.travelers is None
-            and "travelers" not in deterministic_updates
-            and extracted.travelers is not None
-        ):
-            missing["travelers"] = extracted.travelers
-        if (
-            constraints.trip_days is None
-            and "trip_days" not in deterministic_updates
-            and extracted.trip_days is not None
-            and (
-                constraints.date_range is None
-                or constraints.date_range.days == extracted.trip_days
-            )
-        ):
-            missing["trip_days"] = extracted.trip_days
-        if (
-            constraints.budget_range is None
-            and "budget_range" not in deterministic_updates
-            and extracted.budget_range is not None
-        ):
-            missing["budget_range"] = extracted.budget_range
-        if (
-            constraints.intercity_transport is None
-            and "intercity_transport" not in deterministic_updates
-            and extracted.intercity_transport is not None
-        ):
-            missing["intercity_transport"] = extracted.intercity_transport
-        if (
-            constraints.local_transport is None
-            and "local_transport" not in deterministic_updates
-            and extracted.local_transport is not None
-        ):
-            missing["local_transport"] = extracted.local_transport
-        if (
-            not constraints.interests
-            and "interests" not in deterministic_updates
-            and extracted.interests
-        ):
-            interests = [
-                item.strip() for item in extracted.interests if item and item.strip()
-            ]
-            if interests:
-                missing["interests"] = list(dict.fromkeys(interests))
-        if (
-            "pace" not in deterministic_updates
-            and constraints.pace is None
-            and extracted.pace is not None
-        ):
-            missing["pace"] = extracted.pace
-        return missing
 
     def clarify(self, request: TravelRequest) -> AgentResult:
         """Return a structured clarification request when constraints are missing."""
@@ -546,89 +431,3 @@ class PlannerAgent(PlannerItineraryMixin):
                 "default_assumptions": default_assumptions,
             }
         )
-
-    # ------------------------------------------------------------------
-    # Query planning
-    # ------------------------------------------------------------------
-    def plan_research(self, request: TravelRequest) -> AgentResult:
-        """Build the structured ResearchTask for the current request."""
-
-        request = self.enrich_request(request)
-        constraints = request.constraints
-        if not constraints.is_complete or constraints.date_range is None:
-            return AgentResult(
-                agent=AgentRole.PLANNER,
-                status=AgentStatus.NEEDS_INPUT,
-                clarification_questions=self.clarify(request).clarification_questions,
-                next_node="clarify",
-            )
-
-        capabilities: list[Capability] = []
-        if constraints.origin and constraints.origin not in constraints.destinations:
-            capabilities.append(Capability.TRAIN)
-        capabilities.append(Capability.POI)
-        capabilities.append(Capability.WEATHER)
-        capabilities.append(Capability.GEOCODE)
-        if constraints.date_range.nights > 0:
-            capabilities.append(Capability.HOTEL)
-        if constraints.interests:
-            capabilities.append(Capability.WEB)
-        capabilities.append(Capability.TICKET)
-        capabilities = list(dict.fromkeys(capabilities))
-
-        freshness = [
-            FreshnessRequirement(capability=Capability.TRAIN, max_age_seconds=900),
-            FreshnessRequirement(capability=Capability.ROUTE, max_age_seconds=600),
-            FreshnessRequirement(capability=Capability.TICKET, max_age_seconds=600),
-            FreshnessRequirement(capability=Capability.POI, max_age_seconds=86400),
-            FreshnessRequirement(capability=Capability.POI_DETAIL, max_age_seconds=3600),
-            FreshnessRequirement(capability=Capability.NEARBY, max_age_seconds=3600),
-            FreshnessRequirement(capability=Capability.WEATHER, max_age_seconds=3600),
-            FreshnessRequirement(capability=Capability.HOTEL, max_age_seconds=3600),
-            FreshnessRequirement(capability=Capability.WEB, max_age_seconds=86400),
-            FreshnessRequirement(capability=Capability.GEOCODE, max_age_seconds=86400),
-            FreshnessRequirement(
-                capability=Capability.REVERSE_GEOCODE,
-                max_age_seconds=86400,
-            ),
-            FreshnessRequirement(capability=Capability.DISTANCE, max_age_seconds=600),
-            FreshnessRequirement(capability=Capability.NAV_LINK, max_age_seconds=600),
-            FreshnessRequirement(capability=Capability.TAXI_LINK, max_age_seconds=600),
-            FreshnessRequirement(
-                capability=Capability.PERSONAL_MAP,
-                max_age_seconds=600,
-            ),
-        ]
-        task = ResearchTask(
-            destinations=list(constraints.destinations),
-            date_range=constraints.date_range,
-            origin=constraints.origin or "",
-            travelers=constraints.travelers or 1,
-            budget_range=constraints.budget_range,
-            intercity_transport=constraints.intercity_transport
-            or IntercityTransportPreference.FLEXIBLE,
-            local_transport=constraints.local_transport
-            or LocalTransportPreference.FLEXIBLE,
-            interests=list(constraints.interests),
-            required_capabilities=capabilities,
-            tool_budget=max(30, len(constraints.destinations) * 12 + 10),
-            freshness_requirements=[
-                item for item in freshness if item.capability in capabilities
-            ],
-        )
-        return AgentResult(
-            agent=AgentRole.PLANNER,
-            status=AgentStatus.SUCCESS,
-            research_task=task,
-            next_node="research",
-        )
-
-
-__all__ = [
-    "ExtractedConstraints",
-    "PlannerAgent",
-    "PlannerPrivateState",
-    "build_save_itinerary_params",
-    "compute_itinerary_content_hash",
-    "trip_id_for_request",
-]

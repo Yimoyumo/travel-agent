@@ -14,6 +14,7 @@ from travel_agent.domain.models import (
     TravelRequest,
     ValidationReport,
 )
+from travel_agent.services.idempotency import SqliteIdempotencyStore
 from travel_agent.tools import FakeTool, ToolGateway, ToolRegistry
 
 
@@ -49,6 +50,12 @@ class TaskToolkit:
     expected_approval: dict[str, str]
     write_calls: list[dict[str, Any]] = field(default_factory=list)
 
+    def close(self) -> None:
+        """Release SQLite handles owned by the toolkit."""
+        store = self.gateway.idempotency_store
+        if isinstance(store, SqliteIdempotencyStore):
+            store.close()
+
 
 @dataclass
 class RunObservation:
@@ -73,6 +80,7 @@ class RunObservation:
     invalid_date: str | None = None
     policy_refusal: bool = False
     refusal_reason: str | None = None
+
 
 __all__ = [
     "ParsedTaskRequest",

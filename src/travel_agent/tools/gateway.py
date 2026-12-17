@@ -256,9 +256,7 @@ class ToolGateway:
                         error = ToolError(
                             layer=ErrorLayer.EXECUTION,
                             code="timeout",
-                            message=(
-                                f"工具 {tool_name} 在 {spec.timeout_seconds}s 内未返回"
-                            ),
+                            message=(f"工具 {tool_name} 在 {spec.timeout_seconds}s 内未返回"),
                             retryable=True,
                             details={
                                 "timeout_seconds": spec.timeout_seconds,
@@ -442,6 +440,10 @@ class ToolGateway:
         timeout_seconds: float,
     ) -> Any:
         handler: ToolHandler = registered.handler
+        if inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
+            type(handler).__call__
+        ):
+            return await asyncio.wait_for(handler(params, context), timeout=timeout_seconds)
         result = await asyncio.wait_for(
             asyncio.to_thread(handler, params, context),
             timeout=timeout_seconds,

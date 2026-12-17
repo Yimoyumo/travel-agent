@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行迹 · 校验与审批</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark"><i data-icon="compass"></i></span>
+    行迹 <small>可复核旅行规划</small>
+  </a>
+  <nav class="topnav" aria-label="主导航">
+    <a href="index.html"><i data-icon="compass"></i>首页</a>
+    <a href="trips.html" aria-current="page"><i data-icon="history"></i>我的行程</a>
+    <a href="package.html"><i data-icon="package"></i>行程包</a>
+  </nav>
+  <div class="topbar-right">
+    <span class="online">MCP 工具在线 12 / 15</span>
+    <a class="btn btn-primary btn-sm" href="index.html#new-trip"><i data-icon="plus"></i>新建行程</a>
+    <span class="avatar" title="演示用户">林</span>
+  </div>
+</header>
+
+<main class="shell">
+  <nav class="breadcrumb" aria-label="面包屑">
+    <a href="trips.html">我的行程</a>
+    <i data-icon="chevron"></i>
+    <a href="trip.html">三日京华 · 历史文化行</a>
+    <i data-icon="chevron"></i>
+    <span>校验与审批</span>
+  </nav>
+
+  <div class="page-head">
+    <div>
+      <span class="pill pill-coral" style="margin-bottom:10px"><i data-icon="shield"></i>等待你的审批</span>
+      <h1><i data-icon="shield"></i>校验与审批</h1>
+      <p>三日京华 · 历史文化行 · 第 1 版 · 上海 → 北京 · 2026年12月26日 – 12月28日</p>
+    </div>
+    <a class="btn btn-ghost" href="trip.html"><i data-icon="arrow-left"></i>返回行程详情</a>
+  </div>
+
+  <nav class="subnav" style="margin-top:0" aria-label="行程子页面">
+    <a href="trip.html"><i data-icon="map"></i>行程详情</a>
+    <a href="agents.html"><i data-icon="bot"></i>执行状态</a>
+    <a href="approval.html" aria-current="page"><i data-icon="shield"></i>校验与审批</a>
+    <a href="package.html"><i data-icon="package"></i>行程交付包</a>
+  </nav>
+
+  <div class="approval-layout" style="margin-top:24px">
+    <!-- 左侧校验结果 -->
+    <div>
+      <section class="pass-banner" aria-labelledby="pass-title">
+        <span class="pass-icon"><i data-icon="check"></i></span>
+        <div>
+          <h2 id="pass-title">行程校验通过</h2>
+          <p>独立校验 Agent 与确定性规则共同检查，可以进入审批。</p>
+        </div>
+        <div class="pass-stats">
+          <div><b>6</b><span>硬约束通过</span></div>
+          <div><b>1</b><span>条提醒</span></div>
+          <div><b>2</b><span>项待确认</span></div>
+        </div>
+      </section>
+
+      <div class="checks">
+        <article class="check-card">
+          <span class="check-icon"><i data-icon="check"></i></span>
+          <div>
+            <strong>预算未超上限</strong>
+            <p>已知费用 ¥4,344，低于预算上限 ¥6,000，剩余 ¥1,656；人均 ¥2,172。</p>
+          </div>
+        </article>
+        <article class="check-card">
+          <span class="check-icon"><i data-icon="check"></i></span>
+          <div>
+            <strong>每日行程时间无冲突</strong>
+            <p>3 天共 9 个日程项，交通衔接均留有步行与候车余量。</p>
+          </div>
+        </article>
+        <article class="check-card">
+          <span class="check-icon"><i data-icon="check"></i></span>
+          <div>
+            <strong>返程缓冲充足</strong>
+            <p>市内行程结束至返程高铁发车预留 1 小时 50 分钟。</p>
+          </div>
+        </article>
+        <article class="check-card is-warn">
+          <span class="check-icon"><i data-icon="alert-triangle"></i></span>
+          <div>
+            <strong>提醒：酒店价格为待确认</strong>
+            <p>飞猪返回的价格为区间价，预订前请再次确认；不影响生成交付包。</p>
+          </div>
+        </article>
+      </div>
+
+      <section class="panel-card" style="margin-top:22px">
+        <div class="panel-title">
+          <h3><i data-icon="alert-triangle"></i>需要留意</h3>
+          <span class="pill pill-orange">2 项待确认</span>
+        </div>
+        <ul class="pending-list">
+          <li>
+            <i data-icon="ticket"></i>
+            <span><strong>故宫需实名预约：</strong>提前 7 天 20:00 放票，目前尚未预约，请留意放票时间。</span>
+          </li>
+          <li>
+            <i data-icon="bed"></i>
+            <span><strong>酒店价格待确认：</strong>¥1,360 / 2 晚为查询区间价，以实际下单为准。</span>
+          </li>
+        </ul>
+        <div class="source-row" aria-label="本次证据来源">
+          <span class="source-chip"><i></i>12306 <b>实时 · 10:42</b></span>
+          <span class="source-chip"><i></i>高德地图 <b>实时 · 10:40</b></span>
+          <span class="source-chip"><i class="cached"></i>飞猪 <b>缓存 · 10:31</b></span>
+          <span class="source-chip"><i class="est"></i>Tavily <b>估算 · 10:28</b></span>
+        </div>
+      </section>
+    </div>
+
+    <!-- 右侧审批卡片 -->
+    <aside class="approval-card" aria-labelledby="approval-title">
+      <div class="approval-head">
+        <span class="pill pill-coral"><i data-icon="shield"></i>等待你的审批</span>
+        <h2 id="approval-title">保存这份行程交付包</h2>
+        <p>批准后将写入本机输出目录，可随时下载与打印。</p>
+      </div>
+      <div class="approval-body">
+        <dl class="params">
+          <div><dt>动作</dt><dd>save-itinerary</dd></div>
+          <div><dt>行程版本</dt><dd>revision 1</dd></div>
+          <div><dt>所需权限</dt><dd>itinerary:write</dd></div>
+          <div>
+            <dt>输出格式</dt>
+            <dd class="chips"><span>html</span><span>md</span><span>ics</span><span>json</span></dd>
+          </div>
+          <div><dt>输出文件</dt><dd>8 个文件</dd></div>
+          <div><dt>内容哈希</dt><dd class="hash">9f3a…c41e</dd></div>
+        </dl>
+
+        <div class="approval-actions">
+          <a class="btn btn-primary btn-lg btn-block" id="approve-btn" href="package.html"><i data-icon="check"></i>批准并生成行程包</a>
+          <button class="btn btn-danger-ghost btn-block" type="button" id="reject-toggle" aria-expanded="false" aria-controls="reject-box"><i data-icon="edit"></i>驳回并修改行程</button>
+          <div class="reject-box" id="reject-box">
+            <label for="reject-feedback">请说明需要调整的地方（必填）</label>
+            <textarea id="reject-feedback" placeholder="例如：酒店预算占比偏高，请换成更经济的酒店，并减少一个付费景点。"></textarea>
+            <button class="btn btn-danger-ghost btn-block" type="button" id="reject-submit">提交驳回意见</button>
+          </div>
+          <button class="btn btn-quiet" type="button" data-toast="已取消本次规划（预览示意）">取消本次规划</button>
+        </div>
+      </div>
+      <div class="approval-foot">审批会记录到本机审计日志 · 支持幂等保存与重放</div>
+    </aside>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

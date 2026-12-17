@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行迹 · 我的行程</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark"><i data-icon="compass"></i></span>
+    行迹 <small>可复核旅行规划</small>
+  </a>
+  <nav class="topnav" aria-label="主导航">
+    <a href="index.html"><i data-icon="compass"></i>首页</a>
+    <a href="trips.html" aria-current="page"><i data-icon="history"></i>我的行程</a>
+    <a href="package.html"><i data-icon="package"></i>行程包</a>
+  </nav>
+  <div class="topbar-right">
+    <span class="online">MCP 工具在线 12 / 15</span>
+    <a class="btn btn-primary btn-sm" href="index.html#new-trip"><i data-icon="plus"></i>新建行程</a>
+    <span class="avatar" title="演示用户">林</span>
+  </div>
+</header>
+
+<main class="shell">
+  <div class="page-head">
+    <div>
+      <span class="pill pill-orange" style="margin-bottom:10px"><i data-icon="history"></i>历史任务</span>
+      <h1><i data-icon="history"></i>我的行程</h1>
+      <p>共 6 段行程：1 段等待审批，1 段正在规划，4 段已生成交付包。</p>
+    </div>
+    <a class="btn btn-primary" href="index.html#new-trip"><i data-icon="plus"></i>添加旅行任务</a>
+  </div>
+
+  <div class="filter-bar">
+    <div class="filter-tabs" role="tablist" aria-label="按状态筛选">
+      <button class="is-active" type="button" data-filter="all">全部 <span>6</span></button>
+      <button type="button" data-filter="planning">规划中 <span>1</span></button>
+      <button type="button" data-filter="reviewing">待审批 <span>1</span></button>
+      <button type="button" data-filter="completed">已完成 <span>4</span></button>
+    </div>
+    <label class="search-box">
+      <i data-icon="search"></i>
+      <input type="search" placeholder="搜索目的地或行程名称">
+    </label>
+  </div>
+
+  <div class="trip-grid">
+    <!-- 待审批 -->
+    <article class="trip-card" data-trip-status="reviewing">
+      <div class="trip-cover cover-beijing">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>上海 → 北京</span>
+          <span class="cover-badge">待审批</span>
+        </div>
+        <h3 class="cover-title">三日京华 · 历史文化行</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2026年12月26日 – 12月28日 · 3天</li>
+          <li><i data-icon="users"></i>2 人同行 · 预算 ¥6,000</li>
+          <li><i data-icon="clock"></i>10 分钟前更新 · 第 1 版</li>
+        </ul>
+        <div class="trip-footer">
+          <a class="btn btn-ghost btn-sm" href="trip.html"><i data-icon="eye"></i>查看行程</a>
+          <a class="btn btn-primary btn-sm" href="approval.html"><i data-icon="shield"></i>去审批</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 规划中 -->
+    <article class="trip-card" data-trip-status="planning">
+      <div class="trip-cover cover-hangzhou">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>上海 → 杭州</span>
+          <span class="cover-badge">规划中</span>
+        </div>
+        <h3 class="cover-title">周末西湖 · 茶园慢游</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2027年1月1日 – 1月2日 · 2天</li>
+          <li><i data-icon="users"></i>2 人同行 · 预算 ¥2,500</li>
+        </ul>
+        <div class="trip-progress">
+          <div class="progress-label"><span>正在并行查证交通与天气</span><span>45%</span></div>
+          <div class="progress-track"><i style="width:45%"></i></div>
+        </div>
+        <div class="trip-footer">
+          <a class="btn btn-dark btn-sm" href="trip.html"><i data-icon="clock"></i>继续规划</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 已完成 1 -->
+    <article class="trip-card" data-trip-status="completed">
+      <div class="trip-cover cover-chengdu">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>上海 → 成都</span>
+          <span class="cover-badge">已完成</span>
+        </div>
+        <h3 class="cover-title">成都美食 · 五日慢行</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2026年11月14日 – 11月18日 · 5天</li>
+          <li><i data-icon="wallet"></i>已知费用 ¥5,280 · 预算 ¥6,500</li>
+          <li><i data-icon="package"></i>交付包 · 第 2 版 · 8 个文件</li>
+        </ul>
+        <div class="trip-footer">
+          <a class="btn btn-ghost btn-sm" href="trip.html"><i data-icon="eye"></i>看行程</a>
+          <a class="btn btn-soft btn-sm" href="package.html"><i data-icon="package"></i>行程包</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 已完成 2 -->
+    <article class="trip-card" data-trip-status="completed">
+      <div class="trip-cover cover-xiamen">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>杭州 → 厦门</span>
+          <span class="cover-badge">已完成</span>
+        </div>
+        <h3 class="cover-title">鹭岛海边 · 亲子四日</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2026年10月2日 – 10月5日 · 4天</li>
+          <li><i data-icon="wallet"></i>已知费用 ¥6,120 · 预算 ¥8,000</li>
+          <li><i data-icon="package"></i>交付包 · 第 1 版 · 8 个文件</li>
+        </ul>
+        <div class="trip-footer">
+          <a class="btn btn-ghost btn-sm" href="trip.html"><i data-icon="eye"></i>看行程</a>
+          <a class="btn btn-soft btn-sm" href="package.html"><i data-icon="package"></i>行程包</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 已完成 3 -->
+    <article class="trip-card" data-trip-status="completed">
+      <div class="trip-cover cover-yunnan">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>上海 → 大理</span>
+          <span class="cover-badge">已完成</span>
+        </div>
+        <h3 class="cover-title">苍山洱海 · 六日自驾</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2026年8月20日 – 8月25日 · 6天</li>
+          <li><i data-icon="wallet"></i>已知费用 ¥8,460 · 预算 ¥10,000</li>
+          <li><i data-icon="package"></i>交付包 · 第 3 版 · 8 个文件</li>
+        </ul>
+        <div class="trip-footer">
+          <a class="btn btn-ghost btn-sm" href="trip.html"><i data-icon="eye"></i>看行程</a>
+          <a class="btn btn-soft btn-sm" href="package.html"><i data-icon="package"></i>行程包</a>
+        </div>
+      </div>
+    </article>
+
+    <!-- 已完成 4 -->
+    <article class="trip-card" data-trip-status="completed">
+      <div class="trip-cover cover-xian">
+        <div class="trip-cover-top">
+          <span class="cover-route"><i data-icon="map-pin"></i>上海 → 西安</span>
+          <span class="cover-badge">已完成</span>
+        </div>
+        <h3 class="cover-title">长安旧梦 · 博物馆之旅</h3>
+      </div>
+      <div class="trip-body">
+        <ul class="trip-meta">
+          <li><i data-icon="calendar"></i>2026年6月12日 – 6月15日 · 4天</li>
+          <li><i data-icon="wallet"></i>已知费用 ¥4,980 · 预算 ¥7,000</li>
+          <li><i data-icon="package"></i>交付包 · 第 1 版 · 8 个文件</li>
+        </ul>
+        <div class="trip-footer">
+          <a class="btn btn-ghost btn-sm" href="trip.html"><i data-icon="eye"></i>看行程</a>
+          <a class="btn btn-soft btn-sm" href="package.html"><i data-icon="package"></i>行程包</a>
+        </div>
+      </div>
+    </article>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

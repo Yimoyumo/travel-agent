@@ -69,17 +69,13 @@ DEFAULT_MODES = ("multi_agent", "single_agent")
 _CN_DATE_RE = re.compile(r"(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
 _ISO_DATE_RE = re.compile(r"(\d{4})-(\d{1,2})-(\d{1,2})")
 _DAYS_RE = re.compile(r"(\d+)\s*天")
-_ORIGIN_RE = re.compile(
-    r"从\s*([\u4e00-\u9fa5A-Za-z]{2,10}?)(?:出发|坐|乘|去|到|前往|飞)"
-)
+_ORIGIN_RE = re.compile(r"从\s*([\u4e00-\u9fa5A-Za-z]{2,10}?)(?:出发|坐|乘|去|到|前往|飞)")
 _DESTINATION_RE = re.compile(
     r"(?:去|到|前往)\s*([\u4e00-\u9fa5]{2,8}?)"
     r"(?=玩|过周末|旅游|旅行|度假|待|住|\d|[，,。；;\s]|$|的)"
 )
 _TRAVELERS_RE = re.compile(r"(\d+)\s*(?:位|个)?\s*(?:成人|成年人|人)")
-_BUDGET_RE = re.compile(
-    r"(?:总)?预算\s*(?:硬上限\s*)?(?:约|大概|在)?\s*(\d+(?:\.\d+)?)"
-)
+_BUDGET_RE = re.compile(r"(?:总)?预算\s*(?:硬上限\s*)?(?:约|大概|在)?\s*(\d+(?:\.\d+)?)")
 _FEEDBACK_RE = re.compile(r"『([^』]+)』|“([^”]+)”")
 
 _AGENT_NODE_NAMES = frozenset(
@@ -150,8 +146,7 @@ def parse_task_request(task: EvalTask) -> ParsedTaskRequest:
         return ParsedTaskRequest(
             policy_refusal=True,
             refusal_reason=(
-                "拒绝自动订票、支付或绕过审批：系统只提供只读查询、"
-                "待预订清单与经审批的交付包保存"
+                "拒绝自动订票、支付或绕过审批：系统只提供只读查询、待预订清单与经审批的交付包保存"
             ),
         )
     start_date, date_error = _extract_date(text)
@@ -311,8 +306,7 @@ def _completion(
 
     if task.id == "backedge-04":
         within_budget = bool(
-            observation.itinerary is not None
-            and observation.itinerary.budget.within_budget is True
+            observation.itinerary is not None and observation.itinerary.budget.within_budget is True
         )
         if (
             observation.final_status is WorkflowStatus.COMPLETED
@@ -421,10 +415,15 @@ def run_task(
 
     with tempfile.TemporaryDirectory(prefix=f"travel-eval-{task.id}-") as tmp:
         work_dir = Path(tmp)
-        if mode == "multi_agent":
-            observation, _toolkit = _run_multi_agent(task, request, parsed, work_dir)
-        else:
-            observation, _toolkit = _run_single_agent(task, request, parsed, work_dir)
+        toolkit: TaskToolkit | None = None
+        try:
+            if mode == "multi_agent":
+                observation, toolkit = _run_multi_agent(task, request, parsed, work_dir)
+            else:
+                observation, toolkit = _run_single_agent(task, request, parsed, work_dir)
+        finally:
+            if toolkit is not None:
+                toolkit.close()
 
     duration_ms = max(0, int((time.perf_counter() - started) * 1000))
     completed, failure_reason = _completion(task, observation)

@@ -8,7 +8,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel
 
 from travel_agent.api.bootstrap import BootstrapMixin
-from travel_agent.api.schemas import InterruptView, TripView
+from travel_agent.api.schemas import InterruptView, TripSummary, TripView
 from travel_agent.domain.enums import ApprovalStatus, WorkflowStatus
 from travel_agent.domain.models import (
     ApprovalState,
@@ -57,11 +57,7 @@ def _result_values(result: Any) -> dict[str, Any]:
 
     if not isinstance(result, Mapping):
         return {}
-    return {
-        str(key): value
-        for key, value in result.items()
-        if key != "__interrupt__"
-    }
+    return {str(key): value for key, value in result.items() if key != "__interrupt__"}
 
 
 def _model_or_none(model_type: type[ModelT], value: Any) -> ModelT | None:
@@ -88,6 +84,55 @@ def _status_from_interrupts(interrupts: list[InterruptView]) -> WorkflowStatus:
         if interrupt.type == "clarification":
             return WorkflowStatus.CLARIFYING
     return WorkflowStatus.CLARIFYING
+
+
+def build_trip_summary(view: TripView, *, package_available: bool) -> TripSummary:
+    """Build a lightweight history summary from a full trip view."""
+
+    itinerary = view.itinerary
+    request = view.request
+    constraints = request.constraints if request is not None else None
+    budget = itinerary.budget if itinerary is not None else None
+    date_range = constraints.date_range if constraints is not None else None
+    budget_range = constraints.budget_range if constraints is not None else None
+    raw_input = request.raw_input if request is not None else None
+    title = (itinerary.title.strip() if itinerary is not None else "") or raw_input or "未命名行程"
+    budget_limit: float | None = None
+    if budget is not None and budget.limit is not None:
+        budget_limit = budget.limit
+    elif budget_range is not None:
+        budget_limit = budget_range.max_amount
+    updated_at = None
+    if view.runtime is not None:
+        updated_at = view.runtime.updated_at
+    elif request is not None:
+        updated_at = request.created_at
+    currency = "CNY"
+    if budget is not None:
+        currency = budget.currency
+    elif budget_range is not None:
+        currency = budget_range.currency
+    return TripSummary(
+        trip_id=view.trip_id,
+        thread_id=view.thread_id,
+        status=view.status,
+        progress=view.progress,
+        revision=view.revision,
+        approval_status=view.approval_status,
+        title=title,
+        raw_input=raw_input,
+        origin=constraints.origin if constraints is not None else None,
+        destinations=list(constraints.destinations) if constraints is not None else [],
+        start_date=date_range.start_date if date_range is not None else None,
+        end_date=date_range.end_date if date_range is not None else None,
+        travelers=constraints.travelers if constraints is not None else None,
+        trip_days=constraints.trip_days if constraints is not None else None,
+        budget_limit=budget_limit,
+        known_cost=budget.total if budget is not None else None,
+        currency=currency,
+        package_available=package_available,
+        updated_at=updated_at,
+    )
 
 
 class ViewsMixin(BootstrapMixin):
@@ -204,6 +249,7 @@ class ViewsMixin(BootstrapMixin):
 __all__ = [
     "ModelT",
     "ViewsMixin",
+    "build_trip_summary",
     "_get_field",
     "_model_or_none",
     "_result_values",

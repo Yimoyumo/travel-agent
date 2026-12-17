@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000" fill="none">
+  <defs>
+    <linearGradient id="routeFade" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0" stop-color="#103f4c" stop-opacity="0"/>
+      <stop offset=".35" stop-color="#103f4c" stop-opacity=".16"/>
+      <stop offset="1" stop-color="#103f4c" stop-opacity=".06"/>
+    </linearGradient>
+    <linearGradient id="wave" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2a8c82" stop-opacity=".07"/>
+      <stop offset="1" stop-color="#103f4c" stop-opacity=".02"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#f0c36a" stop-opacity=".22"/>
+      <stop offset="1" stop-color="#dd7549" stop-opacity=".08"/>
+    </linearGradient>
+  </defs>
+
+  <!-- 经纬网格 -->
+  <g stroke="#103f4c" stroke-opacity=".045" stroke-width="1">
+    <path d="M0 160H1600M0 320H1600M0 480H1600M0 640H1600M0 800H1600"/>
+    <path d="M200 0V1000M400 0V1000M600 0V1000M800 0V1000M1000 0V1000M1200 0V1000M1400 0V1000"/>
+  </g>
+
+  <!-- 等高线：左上 -->
+  <g stroke="#103f4c" stroke-opacity=".085" stroke-width="1.4" stroke-linecap="round">
+    <path d="M-60 120 C 120 30 300 70 420 170 S 640 300 820 220 S 1130 80 1320 140"/>
+    <path d="M-60 170 C 110 90 280 125 395 220 S 630 350 835 270 S 1140 130 1360 195"/>
+    <path d="M-60 225 C 100 155 260 185 370 272 S 620 400 850 320 S 1160 190 1420 255"/>
+    <path d="M-60 285 C 90 225 240 250 345 325 S 610 450 865 370 S 1180 250 1490 320"/>
+    <path d="M-60 350 C 80 295 220 315 320 380 S 600 500 880 425 S 1200 315 1560 390"/>
+  </g>
+
+  <!-- 等高线：右下 -->
+  <g stroke="#103f4c" stroke-opacity=".07" stroke-width="1.4" stroke-linecap="round">
+    <path d="M980 920 C 1090 820 1250 820 1360 890 S 1550 980 1680 900"/>
+    <path d="M940 960 C 1060 855 1240 850 1380 925 S 1580 1010 1700 940"/>
+    <path d="M1020 880 C 1120 790 1260 790 1340 850 S 1520 940 1640 870"/>
+    <path d="M1080 845 C 1160 770 1260 770 1320 815 S 1480 900 1580 840"/>
+  </g>
+
+  <!-- 航线：左下到右上 -->
+  <path d="M110 830 C 360 700 520 830 760 640 S 1180 400 1430 180"
+        stroke="url(#routeFade)" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="2 12"/>
+  <circle cx="110" cy="830" r="6" fill="#103f4c" fill-opacity=".14"/>
+  <circle cx="110" cy="830" r="14" stroke="#103f4c" stroke-opacity=".12" stroke-width="1.5"/>
+  <circle cx="760" cy="640" r="4.5" fill="#2a8c82" fill-opacity=".22"/>
+  <circle cx="1178" cy="398" r="4.5" fill="#2a8c82" fill-opacity=".18"/>
+
+  <!-- 纸飞机 -->
+  <g transform="translate(1418 172) rotate(-12)" fill="#103f4c" fill-opacity=".14">
+    <path d="M0 16 L52 0 L30 26 L24 16 Z"/>
+    <path d="M24 16 L52 0 L26 30 Z" fill-opacity=".1"/>
+  </g>
+
+  <!-- 指南针 -->
+  <g transform="translate(1400 760)" stroke="#103f4c" stroke-opacity=".11" stroke-width="1.5">
+    <circle r="76"/>
+    <circle r="60" stroke-dasharray="2 6"/>
+    <circle r="7" fill="#103f4c" fill-opacity=".1"/>
+    <path d="M0 -66 L10 -12 L66 0 L10 12 L0 66 L-10 12 L-66 0 L-10 -12 Z" fill="#103f4c" fill-opacity=".035"/>
+    <path d="M0 -66 L10 -12 L0 0 Z" fill="#2a8c82" fill-opacity=".18"/>
+    <path d="M0 66 L-10 12 L0 0 Z" fill="#103f4c" fill-opacity=".06"/>
+    <path d="M-66 0 L-10 -12 L0 0 Z" fill="#103f4c" fill-opacity=".06"/>
+    <path d="M66 0 L10 12 L0 0 Z" fill="#103f4c" fill-opacity=".06"/>
+    <path d="M0 -84V-78M0 84V78M-84 0H-78M84 0H78" stroke-linecap="round"/>
+  </g>
+
+  <!-- 地图定位点 -->
+  <g stroke="#103f4c" stroke-opacity=".13" stroke-width="1.8" fill="none" stroke-linejoin="round">
+    <g transform="translate(250 340) scale(.9)">
+      <path d="M0 28 C -14 14 -24 2 -24 -8 A 24 24 0 1 1 24 -8 C 24 2 14 14 0 28 Z"/>
+      <circle cy="-8" r="8"/>
+    </g>
+    <g transform="translate(1030 250) scale(.72)">
+      <path d="M0 28 C -14 14 -24 2 -24 -8 A 24 24 0 1 1 24 -8 C 24 2 14 14 0 28 Z"/>
+      <circle cy="-8" r="8"/>
+    </g>
+    <g transform="translate(470 760) scale(.62)">
+      <path d="M0 28 C -14 14 -24 2 -24 -8 A 24 24 0 1 1 24 -8 C 24 2 14 14 0 28 Z"/>
+      <circle cy="-8" r="8"/>
+    </g>
+  </g>
+
+  <!-- 地平线太阳与远山 -->
+  <circle cx="1430" cy="115" r="66" fill="url(#sun)"/>
+  <circle cx="1430" cy="115" r="96" stroke="#dd7549" stroke-opacity=".07" stroke-width="1.4" stroke-dasharray="3 8"/>
+  <path d="M0 868 C 130 820 220 850 320 880 S 500 930 640 900 S 860 840 1000 890 S 1260 940 1430 880 S 1600 850 1600 850 V1000 H0 Z" fill="url(#wave)"/>
+  <path d="M0 910 C 170 870 280 905 430 920 S 720 955 900 920 S 1240 875 1420 925 S 1560 930 1600 905 V1000 H0 Z" fill="#103f4c" fill-opacity=".03"/>
+
+  <!-- 邮戳圆环 -->
+  <g transform="translate(128 150)" stroke="#103f4c" stroke-opacity=".08" stroke-width="1.5">
+    <circle r="46"/>
+    <circle r="36" stroke-dasharray="2 5"/>
+    <path d="M-58 0H-46M46 0H58M0 -58V-46M0 46V58" stroke-linecap="round"/>
+  </g>
+</svg>

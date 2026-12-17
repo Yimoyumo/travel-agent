@@ -476,3 +476,46 @@ def test_default_app_without_external_keys_starts_and_reports_unavailable(
     created = client.post("/trips", json={"raw_input": "我想去杭州玩"})
     assert created.status_code == 200, created.text
     assert created.json()["interrupts"][0]["type"] == "clarification"
+
+
+def test_list_trips_and_package_file_delivery(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT}).json()
+    trip_id = created["trip_id"]
+
+    listed = client.get("/trips")
+    assert listed.status_code == 200, listed.text
+    items = listed.json()
+    assert len(items) == 1
+    summary = items[0]
+    assert summary["trip_id"] == trip_id
+    assert summary["status"] == "awaiting_approval"
+    assert summary["package_available"] is False
+    assert summary["title"]
+    assert summary["destinations"]
+
+    approved = client.post(
+        f"/trips/{trip_id}/resume",
+        json={"decision": "approve"},
+    )
+    assert approved.status_code == 200, approved.text
+
+    completed_items = client.get("/trips").json()
+    assert completed_items[0]["status"] == "completed"
+    assert completed_items[0]["package_available"] is True
+
+    html = client.get(f"/trips/{trip_id}/package/files/itinerary.html")
+    assert html.status_code == 200, html.text
+    assert "text/html" in html.headers["content-type"]
+    assert "attachment" not in html.headers.get("content-disposition", "")
+
+    manifest = client.get(
+        f"/trips/{trip_id}/package/files/manifest.json",
+        params={"download": 1},
+    )
+    assert manifest.status_code == 200
+    assert "attachment" in manifest.headers.get("content-disposition", "")
+    assert manifest.json()["trip_id"] == trip_id
+
+    missing = client.get(f"/trips/{trip_id}/package/files/missing.txt")
+    assert missing.status_code == 404

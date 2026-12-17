@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>行迹 · 行程交付包</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <a class="brand" href="index.html">
+    <span class="brand-mark"><i data-icon="compass"></i></span>
+    行迹 <small>可复核旅行规划</small>
+  </a>
+  <nav class="topnav" aria-label="主导航">
+    <a href="index.html"><i data-icon="compass"></i>首页</a>
+    <a href="trips.html"><i data-icon="history"></i>我的行程</a>
+    <a href="package.html" aria-current="page"><i data-icon="package"></i>行程包</a>
+  </nav>
+  <div class="topbar-right">
+    <span class="online">MCP 工具在线 12 / 15</span>
+    <a class="btn btn-primary btn-sm" href="index.html#new-trip"><i data-icon="plus"></i>新建行程</a>
+    <span class="avatar" title="演示用户">林</span>
+  </div>
+</header>
+
+<main class="shell">
+  <nav class="breadcrumb" aria-label="面包屑">
+    <a href="trips.html">我的行程</a>
+    <i data-icon="chevron"></i>
+    <span>成都美食 · 五日慢行</span>
+    <i data-icon="chevron"></i>
+    <span>行程交付包</span>
+  </nav>
+
+  <div class="page-head">
+    <div>
+      <span class="pill pill-green" style="margin-bottom:10px"><i data-icon="check-circle"></i>已批准 · 交付包已生成</span>
+      <h1><i data-icon="package"></i>行程交付包</h1>
+      <p>成都美食 · 五日慢行 · 第 2 版 · 生成于 2026年11月10日 21:36</p>
+    </div>
+    <div style="display:flex;gap:10px;flex-wrap:wrap">
+      <a class="btn btn-ghost" href="trip.html"><i data-icon="arrow-left"></i>返回行程</a>
+      <button class="btn btn-ghost" type="button" data-toast="正在新窗口打开 itinerary.html（预览示意）"><i data-icon="eye"></i>在线预览</button>
+      <button class="btn btn-primary" type="button" data-toast="已开始打包下载 8 个文件（预览示意）"><i data-icon="download"></i>下载全部文件</button>
+    </div>
+  </div>
+
+  <nav class="subnav" style="margin-top:0;margin-bottom:22px" aria-label="行程子页面">
+    <a href="trip.html"><i data-icon="map"></i>行程详情</a>
+    <a href="agents.html"><i data-icon="bot"></i>执行状态</a>
+    <a href="approval.html"><i data-icon="shield"></i>校验与审批</a>
+    <a href="package.html" aria-current="page"><i data-icon="package"></i>行程交付包</a>
+  </nav>
+
+  <div class="pkg-layout" style="margin-top:0">
+    <!-- 左侧预览 -->
+    <section class="preview-frame" aria-labelledby="preview-title">
+      <div class="frame-bar">
+        <div class="frame-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+        <div class="frame-address"><i data-icon="file-text"></i>output/trip-chengdu-01/itinerary.html</div>
+        <span class="pill pill-neutral">离线可用</span>
+      </div>
+      <div class="preview-canvas">
+        <div class="preview-head">
+          <div>
+            <p class="eyebrow">可复核旅行规划 · 行程指南</p>
+            <h2 id="preview-title">成都美食 · 五日慢行</h2>
+            <p>2026年11月14日 – 11月18日 · 上海出发 · 2 人同行</p>
+          </div>
+          <span class="pill pill-green"><i data-icon="check"></i>预算内</span>
+        </div>
+
+        <div class="preview-stats">
+          <div class="preview-stat"><span>已知费用</span><b>¥5,280</b></div>
+          <div class="preview-stat"><span>人均费用</span><b>¥2,640</b></div>
+          <div class="preview-stat"><span>待确认项</span><b>1 项</b></div>
+        </div>
+
+        <div class="preview-days">
+          <article class="preview-day">
+            <h3><span class="pill pill-blue">第 1 天</span>抵达成都 · 宽窄巷子</h3>
+            <ul>
+              <li><i data-icon="train"></i><b>08:15</b> 上海虹桥 → 成都东 · G1974</li>
+              <li><i data-icon="bed"></i><b>14:30</b> 春熙路附近酒店入住</li>
+              <li><i data-icon="utensils"></i><b>18:00</b> 宽窄巷子 · 川菜晚餐</li>
+            </ul>
+          </article>
+          <article class="preview-day">
+            <h3><span class="pill pill-teal">第 2 天</span>熊猫基地 · 文殊院</h3>
+            <ul>
+              <li><i data-icon="sun"></i><b>07:30</b> 成都大熊猫繁育研究基地</li>
+              <li><i data-icon="utensils"></i><b>12:30</b> 建设巷小吃街午餐</li>
+              <li><i data-icon="map"></i><b>15:00</b> 文殊院 · 老茶馆慢坐</li>
+            </ul>
+          </article>
+          <article class="preview-day">
+            <h3><span class="pill pill-orange">第 3 天</span>都江堰一日 · 返回市区</h3>
+            <ul>
+              <li><i data-icon="train"></i><b>08:40</b> 成都犀浦 → 离堆公园</li>
+              <li><i data-icon="map"></i><b>09:30</b> 都江堰景区 · 鱼嘴与飞沙堰</li>
+              <li><i data-icon="utensils"></i><b>19:30</b> 回市区 · 火锅晚餐</li>
+            </ul>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右侧信息与文件列表 -->
+    <aside class="pkg-side" aria-label="交付包信息与文件">
+      <section class="panel-card">
+        <div class="panel-title">
+          <h3><i data-icon="package"></i>交付包信息</h3>
+          <span class="pill pill-green">已校验</span>
+        </div>
+        <div class="pkg-info">
+          <div class="fact"><span><i data-icon="calendar2"></i>版本</span><b>第 2 版</b></div>
+          <div class="fact"><span><i data-icon="file-text"></i>文件</span><b>8 个</b></div>
+          <div class="fact"><span><i data-icon="shield"></i>大小</span><b>214 KB</b></div>
+        </div>
+        <div class="facts-grid" style="margin-top:12px;grid-template-columns:1fr">
+          <div class="fact"><span><i data-icon="code"></i>内容哈希</span><b style="font-family:ui-monospace,Consolas,monospace;font-size:12.5px;font-weight:500">9f3a7c2e8b41…c41e</b></div>
+        </div>
+      </section>
+
+      <section class="panel-card">
+        <div class="panel-title">
+          <h3><i data-icon="download"></i>包含的文件</h3>
+          <span class="panel-sub">点击预览或下载</span>
+        </div>
+        <ul class="file-list">
+          <li class="file-row">
+            <span class="tile tile-coral"><i data-icon="image"></i></span>
+            <div class="file-info"><strong>itinerary.html</strong><span>交互式行程指南 · 主视图 · 86 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 itinerary.html 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 itinerary.html（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-blue"><i data-icon="file-text"></i></span>
+            <div class="file-info"><strong>itinerary.md</strong><span>Markdown 行程卡 · 6 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 itinerary.md 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 itinerary.md（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-iris"><i data-icon="calendar2"></i></span>
+            <div class="file-info"><strong>itinerary.ics</strong><span>可导入日历 · 3 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 itinerary.ics（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-teal"><i data-icon="code"></i></span>
+            <div class="file-info"><strong>trip.json</strong><span>完整行程结构化数据 · 42 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 trip.json 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 trip.json（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-green"><i data-icon="shield"></i></span>
+            <div class="file-info"><strong>evidence.json</strong><span>完整证据与溯源数据 · 48 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 evidence.json 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 evidence.json（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-orange"><i data-icon="wallet"></i></span>
+            <div class="file-info"><strong>budget.md</strong><span>已知费用 / 待确认项预算汇总 · 4 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 budget.md 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 budget.md（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-yellow"><i data-icon="ticket"></i></span>
+            <div class="file-info"><strong>booking-checklist.md</strong><span>待预订清单 · 5 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 booking-checklist.md 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 booking-checklist.md（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+          <li class="file-row">
+            <span class="tile tile-rose"><i data-icon="code"></i></span>
+            <div class="file-info"><strong>manifest.json</strong><span>文件哈希、大小与版本清单 · 2 KB</span></div>
+            <div class="file-actions">
+              <button class="icon-btn" type="button" title="预览" data-toast="打开 manifest.json 预览（预览示意）"><i data-icon="eye"></i></button>
+              <button class="icon-btn" type="button" title="下载" data-toast="下载 manifest.json（预览示意）"><i data-icon="download"></i></button>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </aside>
+  </div>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="assets/icons.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>

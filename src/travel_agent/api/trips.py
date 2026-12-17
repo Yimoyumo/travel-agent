@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, cast
 
 from langgraph.types import Command
@@ -13,6 +14,7 @@ from travel_agent.api.errors import (
     InvalidResumeError,
     PackageNotFoundError,
     ReplanNotAllowedError,
+    TravelServiceError,
     TripNotFoundError,
 )
 from travel_agent.api.schemas import (
@@ -21,12 +23,14 @@ from travel_agent.api.schemas import (
     PackageView,
     ReplanRequest,
     ResumeRequest,
+    TripSummary,
     TripView,
 )
 from travel_agent.api.views import (
     ViewsMixin,
     _model_or_none,
     _snapshot_values,
+    build_trip_summary,
 )
 from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
 from travel_agent.domain.models import (
@@ -202,6 +206,43 @@ class TripsMixin(ViewsMixin):
                 return self._build_view(trip_id, thread_id, result=result)
             raise ReplanNotAllowedError("当前图不支持从终态重新规划")
 
+    def list_trips(self) -> list[TripSummary]:
+        """List persisted trips registered in the approval store, newest first."""
+
+        summaries: list[TripSummary] = []
+        with self._lock:
+            for trip_id, _thread_id in self.approval_store.list_trip_threads():
+                try:
+                    view = self.get_trip(trip_id)
+                except TravelServiceError:
+                    continue
+                package_available = False
+                try:
+                    self.get_package(view.trip_id)
+                    package_available = True
+                except TravelServiceError:
+                    package_available = False
+                summaries.append(build_trip_summary(view, package_available=package_available))
+        summaries.sort(
+            key=lambda item: item.updated_at.timestamp() if item.updated_at else 0.0,
+            reverse=True,
+        )
+        return summaries
+
+    def resolve_package_file(self, trip_id: str, filename: str) -> Path:
+        """Resolve one approved package file, rejecting path traversal attempts."""
+
+        if not filename or Path(filename).name != filename or "/" in filename or "\\" in filename:
+            raise PackageNotFoundError(f"非法的交付包文件名: {filename}")
+        package = self.get_package(trip_id)
+        if filename not in package.files:
+            raise PackageNotFoundError(f"交付包文件不存在: {filename}")
+        target = Path(package.output_dir).resolve()
+        candidate = (target / filename).resolve()
+        if candidate.parent != target or not candidate.is_file():
+            raise PackageNotFoundError(f"交付包文件不存在: {filename}")
+        return candidate
+
     def get_package(self, trip_id: str) -> PackageView:
         """Return the approved delivery package metadata from disk."""
 
@@ -235,9 +276,7 @@ class TripsMixin(ViewsMixin):
                 if isinstance(raw_entries, list)
                 else []
             )
-            files = sorted(
-                path.name for path in target.iterdir() if path.is_file()
-            )
+            files = sorted(path.name for path in target.iterdir() if path.is_file())
             revision_raw = manifest.get("revision", params.revision)
             revision = (
                 revision_raw
@@ -331,9 +370,7 @@ class TripsMixin(ViewsMixin):
         if record is None:
             raise InvalidResumeError(f"审批记录不存在: {approval_id}")
         if record.status is not ApprovalStatus.PENDING:
-            raise InvalidResumeError(
-                f"审批已处理，当前状态为 {record.status.value}: {approval_id}"
-            )
+            raise InvalidResumeError(f"审批已处理，当前状态为 {record.status.value}: {approval_id}")
 
         if decision is ApprovalDecision.APPROVE:
             granted_scopes = list(request.granted_scopes) or ["itinerary:write"]

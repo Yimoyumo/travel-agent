@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -64,11 +65,7 @@ class CreateTripRequest(BaseModel):
     def resolved_constraints(self) -> Constraints:
         """Merge explicit constraints with optional flat convenience fields."""
 
-        base = (
-            self.constraints.model_dump(mode="python")
-            if self.constraints is not None
-            else {}
-        )
+        base = self.constraints.model_dump(mode="python") if self.constraints is not None else {}
         overrides: dict[str, Any] = {}
         for key in (
             "origin",
@@ -144,9 +141,8 @@ class ResumeRequest(BaseModel):
             raise ValueError(
                 "resume request requires decision, answers, clarification_answers or payload"
             )
-        if (
-            self.decision is ApprovalDecision.REJECT
-            and not (self.feedback and self.feedback.strip())
+        if self.decision is ApprovalDecision.REJECT and not (
+            self.feedback and self.feedback.strip()
         ):
             raise ValueError("feedback is required when rejecting an approval request")
         return self
@@ -246,6 +242,30 @@ class TripView(BaseModel):
     candidate_count: int = 0
 
 
+class TripSummary(BaseModel):
+    """Lightweight persisted trip summary for history lists."""
+
+    trip_id: str
+    thread_id: str
+    status: WorkflowStatus = WorkflowStatus.CLARIFYING
+    progress: float = 0.0
+    revision: int = 1
+    approval_status: ApprovalStatus | None = None
+    title: str = "未命名行程"
+    raw_input: str | None = None
+    origin: str | None = None
+    destinations: list[str] = Field(default_factory=list)
+    start_date: date | None = None
+    end_date: date | None = None
+    travelers: int | None = None
+    trip_days: int | None = None
+    budget_limit: float | None = None
+    known_cost: float | None = None
+    currency: str = "CNY"
+    package_available: bool = False
+    updated_at: datetime | None = None
+
+
 class PackageView(BaseModel):
     """Delivery package metadata produced by an approved save-itinerary write."""
 
@@ -284,5 +304,6 @@ __all__ = [
     "PackageView",
     "ReplanRequest",
     "ResumeRequest",
+    "TripSummary",
     "TripView",
 ]

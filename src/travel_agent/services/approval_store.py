@@ -256,6 +256,15 @@ class ApprovalStore:
             return None
         return str(row[0])
 
+    def list_trip_threads(self) -> list[tuple[str, str]]:
+        """Return all registered ``(trip_id, thread_id)`` pairs, newest first."""
+
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT trip_id, thread_id FROM trip_threads ORDER BY rowid DESC"
+            ).fetchall()
+        return [(str(row[0]), str(row[1])) for row in rows]
+
     def list_for_trip(self, trip_id: str) -> list[ApprovalRecord]:
         """Return all approvals for one trip in creation order."""
 

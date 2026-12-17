@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     approval_db_path: str = "./data/approvals.sqlite"
     idempotency_db_path: str = "./data/idempotency.sqlite"
     audit_log_path: str = "./data/audit.jsonl"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     llm_api_key: str = ""
     llm_base_url: str = "https://api.deepseek.com/v1"

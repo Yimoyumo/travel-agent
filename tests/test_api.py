@@ -16,6 +16,7 @@ from travel_agent.api.schemas import ResumeRequest
 from travel_agent.api.service import TravelService
 from travel_agent.config import Settings
 from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
+from travel_agent.graph import make_thread_config
 from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.tools import ToolContext, ToolRegistry
 from travel_agent.tools.write_itinerary import register_write_tool
@@ -556,3 +557,24 @@ def test_list_trips_and_package_file_delivery(tmp_path: Path) -> None:
 
     missing = client.get(f"/trips/{trip_id}/package/files/missing.txt")
     assert missing.status_code == 404
+
+
+def test_replan_resets_repair_budget_after_blocked_state(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT}).json()
+    trip_id = created["trip_id"]
+    thread_id = created["thread_id"]
+    config = make_thread_config(thread_id)
+    snapshot = service.graph.get_state(config)
+    runtime = snapshot.values["runtime"].model_copy(update={"repair_count": 1})
+    service.graph.update_state(config, {"runtime": runtime})
+
+    replanned = client.post(
+        f"/trips/{trip_id}/replan",
+        json={"feedback": "继续修复"},
+    )
+
+    assert replanned.status_code == 200, replanned.text
+    body = replanned.json()
+    assert body["status"] == "awaiting_approval"
+    assert body["runtime"]["repair_count"] == 1

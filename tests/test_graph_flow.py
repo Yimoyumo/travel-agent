@@ -260,8 +260,14 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
 class _ScriptedValidator:
     """Validator test double returning scripted ValidationReports."""
 
-    def __init__(self, statuses: list[ValidationStatus]) -> None:
+    def __init__(
+        self,
+        statuses: list[ValidationStatus],
+        *,
+        issue_layer: ErrorLayer = ErrorLayer.SEMANTIC,
+    ) -> None:
         self.statuses = list(statuses)
+        self.issue_layer = issue_layer
         self.calls = 0
 
     def review(
@@ -289,7 +295,7 @@ class _ScriptedValidator:
         issue = ValidationIssue(
             code="scripted_issue",
             message="注入的确定性校验失败",
-            layer=ErrorLayer.SEMANTIC,
+            layer=self.issue_layer,
             suggested_fix="调整行程顺序",
         )
         report = ValidationReport(
@@ -349,7 +355,7 @@ def test_validation_failure_repairs_once_then_passes(tmp_path: Path) -> None:
     assert tools["save-itinerary"].call_count == 1
 
 
-def test_validation_failure_stops_after_repair_limit(tmp_path: Path) -> None:
+def test_validation_failure_at_repair_limit_releases_to_approval(tmp_path: Path) -> None:
     tools = make_fake_tools()
     registry = register_tools(tools)
     gateway = make_gateway(
@@ -366,6 +372,47 @@ def test_validation_failure_stops_after_repair_limit(tmp_path: Path) -> None:
     ) as builder:
         graph = builder.compile()
         config = make_thread_config("thread-repair-limit")
+        paused = graph.invoke(create_initial_state(make_complete_request()), config)
+        values = graph.get_state(config).values
+
+    interrupt_value = extract_interrupt(paused)
+    assert interrupt_value["type"] == "approval"
+    assert validator.calls == 2
+    assert values["runtime"].repair_count == 1
+    assert values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
+    assert values["runtime"].next_node == "approval"
+    assert values["validation"].status is ValidationStatus.NEEDS_REPAIR
+    assert values["approval"] is not None
+    assert any(
+        "已达到自动修复上限" in risk for risk in values["itinerary"].risks
+    )
+    assert any(
+        "已达到自动修复上限" in item
+        for item in values["itinerary"].pending_confirmations
+    )
+    assert tools["save-itinerary"].call_count == 0
+
+
+def test_result_layer_hard_error_still_blocks_after_repair_limit(tmp_path: Path) -> None:
+    tools = make_fake_tools()
+    registry = register_tools(tools)
+    gateway = make_gateway(
+        registry,
+        idempotency_path=tmp_path / "idem.sqlite",
+        approval_verifier=approval_verifier_for({}),
+    )
+    validator = _ScriptedValidator(
+        [ValidationStatus.NEEDS_REPAIR],
+        issue_layer=ErrorLayer.RESULT,
+    )
+    with make_builder(
+        gateway,
+        checkpoint_path=tmp_path / "checkpoints.sqlite",
+        output_dir=tmp_path / "output",
+        validator=validator,
+    ) as builder:
+        graph = builder.compile()
+        config = make_thread_config("thread-result-blocked")
         final = graph.invoke(create_initial_state(make_complete_request()), config)
 
     assert validator.calls == 2

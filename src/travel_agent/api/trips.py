@@ -32,12 +32,13 @@ from travel_agent.api.views import (
     ViewsMixin,
     _model_or_none,
     _snapshot_values,
+    apply_fresh_repair_budget,
+    build_replan_approval,
 )
 from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
 from travel_agent.domain.models import (
     ApprovalResponse,
     ApprovalState,
-    Itinerary,
     TravelRequest,
     new_id,
 )
@@ -186,30 +187,13 @@ class TripsMixin(ViewsMixin):
                 raise InvalidResumeError("当前处于澄清中断，请先通过 resume 回答澄清问题")
 
             values = _snapshot_values(snapshot)
-            approval = _model_or_none(ApprovalState, values.get("approval"))
-            itinerary = _model_or_none(Itinerary, values.get("itinerary"))
-            if approval is None or approval.request is None or itinerary is None:
+            rejected = build_replan_approval(values, feedback)
+            if rejected is None:
                 raise ReplanNotAllowedError("当前行程没有可重新规划的审批或行程版本")
-            if approval.round >= approval.max_rounds:
-                raise ReplanNotAllowedError("已达到审批轮次上限，无法继续重新规划")
-
-            response = ApprovalResponse(
-                approval_id=approval.request.approval_id,
-                decision=ApprovalDecision.REJECT,
-                feedback=feedback,
-            )
-            rejected = ApprovalState(
-                status=ApprovalStatus.REJECTED,
-                request=approval.request,
-                response=response,
-                feedback=feedback,
-                round=max(1, approval.round),
-                max_rounds=approval.max_rounds,
-                granted_scopes=[],
-            )
             if hasattr(self.graph, "update_state"):
                 self.ensure_mcp_discovery()
                 extra_updates: dict[str, Any] = {"approval": rejected}
+                apply_fresh_repair_budget(values, extra_updates)
                 if request.constraints is not None or request.raw_input is not None:
                     current_request = _model_or_none(TravelRequest, values.get("request"))
                     if current_request is not None:

@@ -9,13 +9,19 @@ from pydantic import BaseModel
 
 from travel_agent.api.bootstrap import BootstrapMixin
 from travel_agent.api.schemas import InterruptView, TripSummary, TripView
-from travel_agent.domain.enums import ApprovalStatus, WorkflowStatus
+from travel_agent.domain.enums import (
+    ApprovalDecision,
+    ApprovalStatus,
+    WorkflowStatus,
+)
 from travel_agent.domain.models import (
+    ApprovalResponse,
     ApprovalState,
     Itinerary,
     RuntimeState,
     TravelRequest,
     ValidationReport,
+    new_id,
 )
 from travel_agent.graph.builder import make_thread_config
 
@@ -73,6 +79,60 @@ def _model_or_none(model_type: type[ModelT], value: Any) -> ModelT | None:
         except Exception:
             return None
     return None
+
+
+def build_replan_approval(
+    values: Mapping[str, Any],
+    feedback: str,
+) -> ApprovalState | None:
+    """Build the rejected approval state that resumes a trip for another repair.
+
+    Blocked trips may have no approval state at all, so a synthetic rejected
+    round is created; trips already at the round limit cannot be replanned.
+    """
+
+    if _model_or_none(Itinerary, values.get("itinerary")) is None:
+        return None
+    approval = _model_or_none(ApprovalState, values.get("approval"))
+    if approval is None:
+        approval = ApprovalState(
+            status=ApprovalStatus.REJECTED,
+            round=1,
+            max_rounds=2,
+        )
+    if approval.round >= approval.max_rounds:
+        return None
+    request = approval.request
+    response = ApprovalResponse(
+        approval_id=request.approval_id if request is not None else new_id("approval"),
+        decision=ApprovalDecision.REJECT,
+        feedback=feedback,
+    )
+    return ApprovalState(
+        status=ApprovalStatus.REJECTED,
+        request=request,
+        response=response,
+        feedback=feedback,
+        round=max(1, approval.round),
+        max_rounds=approval.max_rounds,
+        granted_scopes=[],
+    )
+
+
+def apply_fresh_repair_budget(
+    values: Mapping[str, Any],
+    updates: dict[str, Any],
+) -> None:
+    """Give an explicit user replan a fresh automatic-repair budget.
+
+    Without this reset a trip that already used its repair round would be
+    blocked immediately after the next validation failure, making the user's
+    retry ineffective.
+    """
+
+    runtime = _model_or_none(RuntimeState, values.get("runtime"))
+    if runtime is not None:
+        updates["runtime"] = runtime.model_copy(update={"repair_count": 0})
 
 
 def _status_from_interrupts(interrupts: list[InterruptView]) -> WorkflowStatus:

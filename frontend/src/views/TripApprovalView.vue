@@ -21,6 +21,11 @@ import type { TripView } from '@/api/types';
 import TripSubnav from '@/components/TripSubnav.vue';
 import { useTripsStore } from '@/stores/trips';
 import {
+  canRequestReplan,
+  canRetryRepair,
+  defaultReplanFeedback,
+} from '@/utils/approval';
+import {
   approvalStatusLabel,
   formatDateRange,
   formatMoney,
@@ -101,7 +106,7 @@ const validationDescription = computed(() => {
     case 'needs_repair':
       return '校验发现问题，Planner 会自动修复后重新校验。';
     case 'blocked':
-      return '存在硬约束问题且无法自动修复，请根据提示调整需求后重新规划。';
+      return '存在硬约束问题且已达到自动修复上限；系统会放行到人工审批，请逐项确认后再决定批准或重新规划。';
     default:
       return '行程生成后会由 Validator Agent 与确定性服务共同校验。';
   }
@@ -138,10 +143,16 @@ const replanning = ref(false);
 const canReplan = computed(() => {
   const state = trip.value;
   if (!state) return false;
-  return (
-    ['completed', 'awaiting_approval', 'cancelled', 'blocked', 'failed'].includes(state.status) &&
-    (state.approval?.round ?? 0) < (state.approval?.max_rounds ?? 2)
+  return canRequestReplan(
+    state.status,
+    state.approval?.round,
+    state.approval?.max_rounds,
   );
+});
+const canRetry = computed(() => {
+  const state = trip.value;
+  if (!state) return false;
+  return canRetryRepair(state.status, state.approval?.round, state.approval?.max_rounds);
 });
 
 async function loadTrip(): Promise<void> {
@@ -236,13 +247,16 @@ async function cancelTrip(): Promise<void> {
   }
 }
 
+async function retryRepair(): Promise<void> {
+  if (!trip.value) return;
+  replanFeedback.value = defaultReplanFeedback(trip.value.status);
+  await replan();
+}
+
 async function replan(): Promise<void> {
   if (!trip.value || replanning.value) return;
-  const feedback = replanFeedback.value.trim();
-  if (!feedback) {
-    message.warning('请填写需要调整的地方');
-    return;
-  }
+  const feedback =
+    replanFeedback.value.trim() || defaultReplanFeedback(trip.value.status);
   replanning.value = true;
   const id = trip.value.trip_id;
   try {
@@ -515,8 +529,21 @@ function tripTitle(state: TripView): string {
             </template>
 
             <template v-else>
+              <p v-if="canRetry" class="panel-sub" style="margin-bottom: 12px">
+                校验未通过且已达到自动修复上限。可以再修复一次：系统会重新规划并最多再自动修复一轮。
+              </p>
               <div class="approval-actions">
-                <router-link class="btn btn-primary btn-lg btn-block" :to="`/trips/${trip.trip_id}/agents`">
+                <button
+                  v-if="canRetry"
+                  class="btn btn-primary btn-lg btn-block"
+                  type="button"
+                  :disabled="replanning"
+                  @click="retryRepair"
+                >
+                  <loader-circle v-if="replanning" class="spin" :size="16" />
+                  <rotate-ccw v-else :size="16" />再修复一次
+                </button>
+                <router-link class="btn btn-soft btn-block" :to="`/trips/${trip.trip_id}/agents`">
                   <clock :size="16" />查看 Agent 执行状态
                 </router-link>
                 <router-link class="btn btn-soft btn-block" :to="`/trips/${trip.trip_id}`">

@@ -171,7 +171,8 @@ flowchart TB
 - `agents/planner/extraction.py`：模型约束抽取与缺失字段补全逻辑。
 - `agents/planner/research_plan.py`：`plan_research`、查询能力/新鲜度要求与修复计划。
 - `agents/planner/itinerary.py`：行程生成、候选选择、预算行和每日交通衔接组装。
-- `agents/planner/weather_backups.py`：真实天气证据覆盖判断与雨天室内备选选择。
+- `agents/planner/weather_backups.py`：真实天气证据覆盖判断与雨天室内备选选择（备选与主行程互斥）。
+- `agents/planner/scoring.py`：兴趣同义词匹配、酒店按景点核心区选址与区位说明、兴趣覆盖提示。
 - `agents/planner/reminders.py`：费用、天气、酒店、景点、交通等待确认/风险提醒聚合。
 - `agents/planner/parsing.py`、`common.py`、`constants.py`：解析、共享状态/哈希/文案常量。
 - `agents/planner/repair_agent.py`、`repair_models.py`、`repair_ops.py`：校验失败/用户驳回时的有界 ReAct 补查、结构化 `RepairProposal` 与确定性应用（候选/证据引用校验、预算重算）。
@@ -191,6 +192,8 @@ flowchart TB
 - 接收结构化 `ResearchTask`。
 - 并行执行互不依赖的工具调用。
 - 对结果做基础规范化、去重和状态标记；按兴趣分别查询 POI，并保留查询关键词用于景点/餐饮分类。
+- 景点与酒店联合检索：先查 POI 候选，再规划酒店查询；酒店工具 Schema 支持时自动传入首个匹配景点名（`poi_name`）并使用距离排序（`sort=distance_asc`），优先获取景点附近酒店，而不是只按城市最低价查询。
+- Tavily/WEB 是默认研究能力：既生成通用攻略摘要，也用于为缺少介绍的景点补查“目的地 + 景点名 + 介绍/攻略”，保留来源链接；攻略网页只作参考，不能作为天气备选。
 - 多日行程查询去程与返程铁路；返程优先选择 14:00 后发车车次，避免与当天活动冲突。
 - 返回 `ResearchResult`，包含候选、证据、警告和失败项。
 
@@ -211,7 +214,8 @@ flowchart TB
 - 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
 - 为有坐标的行程项生成高德导航链接（`create-nav-link`）与打车唤端链接，并按天生成专属地图（`create-personal-map`）；这些原始 `amapuri://` 深链保存在结构化数据中，交付包渲染时转换为浏览器可用的 `https://uri.amap.com/...` 地图/路线链接，无法网页化的专属地图链接不渲染；
 - 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
-- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选等缺口，Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
+- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选、景点介绍缺失等缺口（Tavily 可用时查询网页资料），Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
+- 提示词统一位于 `prompts.py`（当前 `travel-agent-prompts-v5`）：搜索缺口与事实补查提示词要求先补硬缺口、每轮单工具、严格遵循工具 Schema、失败最多重试一次；修复提案提示词给出规划注意事项（硬约束、景点/酒店联动、节奏缓冲、兴趣与雨天取舍、价格口径、最小改动）和按问题类型的操作规则；语义审查提示词接收精简证据摘要并校准 hard/warning 级别。
 
 模块划分（Research 已拆分为包，旧 `agents/research.py` 导入路径由包 `__init__.py` 保持）：
 
@@ -584,9 +588,9 @@ travel-agent/
 | `search-route` | `origin: object`、`destination: object`、`mode: bus/walk/bike/driving` | 只读 | 5s | 10 条路径 |
 | `search-weather` | `city: string`、`start_date: string`、`days: integer` | 只读 | 5s | 7 天 |
 | `search-pois` | `city: string`、`keyword: string`、`radius?: integer` | 只读 | 5s | 20 个 POI |
-| `search-hotels` | `city: string`、`check_in: string`、`check_out: string`、`guests: integer` | 只读 | 8s | 20 家酒店 |
+| `search-hotels` | `city: string`、`check_in: string`、`check_out: string`、`guests?: integer`、`key_words?: string`、`poi_name?: string`（附近景点）、`hotel_types?: string`、`hotel_bed_types?: string`、`hotel_stars?: string`、`sort?: string`、`max_price?: integer` | 只读 | 8s | 20 家酒店 |
 | `search-tickets` | `poi_id: string`、`date: string`、`quantity: integer` | 只读 | 8s | 20 个票种 |
-| `search-web` | `query: string`、`max_results: integer` | 只读 | 10s | 5 条结果 |
+| `search-web` | `query: string`、`max_results?: integer` | 只读 | 10s | 5 条结果 |
 | `save-itinerary` | `trip_id: string`、`revision: integer`、`output_dir: string`、`formats: string[]`、`content_hash: string`、`overwrite_policy: string` | 写入 | 10s | 8 个默认文件（md/json/html/ics） |
 
 `save-itinerary` 参数 Schema 示例：

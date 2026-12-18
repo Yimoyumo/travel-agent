@@ -213,6 +213,17 @@ class AgentStatus(StrEnum):
     BLOCKED = "blocked"
 
 
+class RepairOperationType(StrEnum):
+    """Supported deterministic operations in a ReAct repair proposal."""
+
+    SHIFT_TIME = "shift_time"
+    REPLACE_ITEM = "replace_item"
+    ADD_ITEM = "add_item"
+    REMOVE_ITEM = "remove_item"
+    ADD_WEATHER_BACKUP = "add_weather_backup"
+    ADD_NOTE = "add_note"
+
+
 class RunKind(StrEnum):
     """Kinds of background trip execution runs."""
 

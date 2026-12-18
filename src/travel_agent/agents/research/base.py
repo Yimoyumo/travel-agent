@@ -8,8 +8,8 @@ from typing import Any
 
 from travel_agent.agents.research.models import _EnrichCallOutcome, _EnrichStop, _PlannedCall
 from travel_agent.domain.enums import Capability
-from travel_agent.domain.models import Candidate, Evidence, Itinerary
-from travel_agent.domain.protocols import ResearchTask
+from travel_agent.domain.models import Candidate, Evidence, Itinerary, TravelRequest
+from travel_agent.domain.protocols import ResearchResult, ResearchTask
 from travel_agent.tools.gateway import ToolGateway
 from travel_agent.tools.registry import RegisteredTool
 
@@ -127,3 +127,25 @@ class ResearchAgentBase(ABC):
         warnings: list[str],
     ) -> None:
         """Search nearby Amap POIs around the chosen anchor."""
+
+    @abstractmethod
+    async def _fill_research_gaps(
+        self,
+        task: ResearchTask,
+        result: ResearchResult,
+        context: Any,
+    ) -> ResearchResult:
+        """Run bounded ReAct gap filling after deterministic research."""
+
+    @abstractmethod
+    async def _fill_enrichment_gaps(
+        self,
+        itinerary: Itinerary,
+        task: ResearchTask | None,
+        request: TravelRequest | None,
+        evidence: Sequence[Evidence],
+        candidates: Sequence[Candidate],
+        context: Any,
+        evidence_by_id: dict[str, Evidence],
+    ) -> tuple[Itinerary, list[str]]:
+        """Resolve rainy-day backup gaps with a bounded ReAct loop."""

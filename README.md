@@ -19,6 +19,7 @@
 - 12306、高德、飞猪、Trip.com、Tavily MCP 接入；
 - 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
 - 确定性预算、排程、证据与校验服务；未知费用显示「待确认」、已知免费标注「免费」并保留；
+- 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；
 - 澄清、校验修复、用户审批、驳回重做；
 - SQLite 跨进程检查点、持久幂等与审批存储；
 - `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；
@@ -27,7 +28,7 @@
 - 持久化后台任务：`trip_runs` / `trip_run_events` SQLite 任务与事件表、进程内后台执行器、SSE 实时事件流（节点开始/结束、工具调用、审批/澄清中断、完成/失败）与断点恢复（进程重启后自动恢复可重入任务，写工具依赖持久化幂等与审批记录避免重复写入）；
 - Vue 3 + TypeScript + Vite + Naive UI 前端（`frontend/`）：新建行程、历史任务筛选搜索、每日行程与预算、澄清问答、Agent 执行状态、校验与审批（批准/驳回/取消/重新规划）、交付包在线预览与文件下载、工具状态；
 - 前端采用 Pinia 状态管理、Vue Router、Lucide 图标与统一深青主题，包含旅行主题背景、卡片层次、入场动画、鼠标高亮、涟漪与进度动效；
-- 代码结构分层：`core/` 公共工具、`agents/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
+- 代码结构分层：`core/` 公共工具、`agents/{react,planner,research}/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
 - 后端 pytest / Ruff / mypy / Pylint 与前端 ESLint / vue-tsc / Vitest 检查入口。
 
 ## MCP 数据源

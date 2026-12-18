@@ -11,8 +11,11 @@ from travel_agent.prompts import (
     CLARIFICATION_PROMPTS,
     EVALUATION_PROMPT_VERSION,
     PLANNER_EXTRACT_CONSTRAINTS,
+    PLANNER_REPAIR_PROPOSAL,
     PROMPT_VERSION,
     PROMPTS,
+    REPAIR_FACT_REACT,
+    RESEARCH_GAP_REACT,
     VALIDATOR_SEMANTIC_REVIEW,
     PromptTemplate,
     get_prompt,
@@ -24,6 +27,9 @@ def test_prompt_registry_exposes_versioned_templates() -> None:
     assert EVALUATION_PROMPT_VERSION == "evaluation-prompts-v1"
     assert set(PROMPTS) == {
         "planner.extract_constraints",
+        "planner.repair_proposal",
+        "planner.repair_react",
+        "research.gap_react",
         "validator.semantic_review",
     }
     for name, template in PROMPTS.items():
@@ -34,6 +40,9 @@ def test_prompt_registry_exposes_versioned_templates() -> None:
         assert template.role is not AgentRole.SYSTEM
         assert get_prompt(name) is template
     assert PLANNER_EXTRACT_CONSTRAINTS.role is AgentRole.PLANNER
+    assert PLANNER_REPAIR_PROPOSAL.role is AgentRole.PLANNER
+    assert REPAIR_FACT_REACT.role is AgentRole.PLANNER
+    assert RESEARCH_GAP_REACT.role is AgentRole.RESEARCH
     assert VALIDATOR_SEMANTIC_REVIEW.role is AgentRole.VALIDATOR
 
 
@@ -52,6 +61,46 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "由确定性校验器最终判定" in review
     assert '行程: {"trip_id":"trip-1"}' in review
     assert "用户请求: 无" in review
+
+    research_prompt = RESEARCH_GAP_REACT.render(
+        goal="补齐天气",
+        request="{}",
+        task="杭州",
+        gaps="[]",
+        candidates="无",
+        evidence="无",
+        observations="无",
+        tools="[]",
+        remaining_steps=2,
+        remaining_tool_calls=3,
+    )
+    assert "受控 ReAct" in research_prompt
+    assert "只读工具" in research_prompt
+
+    repair_prompt = PLANNER_REPAIR_PROPOSAL.render(
+        request="{}",
+        itinerary="{}",
+        validation="{}",
+        feedback="无",
+        candidates="amap:P1 | attraction | 博物馆",
+        evidence="ev-1 | poi | 博物馆",
+    )
+    assert "Repair Agent" in repair_prompt
+    assert "candidate_ref" in repair_prompt
+
+    fact_prompt = REPAIR_FACT_REACT.render(
+        goal="补齐事实",
+        itinerary="{}",
+        gaps="[]",
+        candidates="无",
+        evidence="无",
+        observations="无",
+        tools="[]",
+        remaining_steps=2,
+        remaining_tool_calls=3,
+    )
+    assert "Repair Agent" in fact_prompt
+    assert "只读补查" in fact_prompt
 
     with pytest.raises(ValueError, match="planner.extract_constraints"):
         PLANNER_EXTRACT_CONSTRAINTS.render()

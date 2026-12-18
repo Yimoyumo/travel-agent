@@ -1,0 +1,583 @@
+"""Deterministic application of bounded ReAct repair proposals."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta
+
+from travel_agent.agents.planner.repair_models import (
+    RepairOperation,
+    RepairProposal,
+)
+from travel_agent.core.geo import coordinates_from_mapping
+from travel_agent.core.text import clean_text
+from travel_agent.core.time import utc_now
+from travel_agent.domain.enums import (
+    BudgetCategory,
+    CandidateType,
+    ItineraryItemType,
+    RepairOperationType,
+)
+from travel_agent.domain.models import (
+    Budget,
+    BudgetLine,
+    Candidate,
+    Evidence,
+    Itinerary,
+    ItineraryDay,
+    ItineraryItem,
+    TravelRequest,
+    WeatherBackup,
+)
+from travel_agent.domain.protocols import ResearchTask
+from travel_agent.services.budget import calculate_budget
+from travel_agent.services.scheduler import CHINA_TZ, normalize_datetime
+
+_TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
+_ADDRESS_KEYS: tuple[str, ...] = (
+    "address",
+    "formatted_address",
+    "addr",
+    "address_text",
+)
+
+_CATEGORY_FOR_KIND = {
+    ItineraryItemType.TRANSPORT: BudgetCategory.TRANSPORTATION,
+    ItineraryItemType.HOTEL: BudgetCategory.ACCOMMODATION,
+    ItineraryItemType.TICKET: BudgetCategory.TICKETS,
+    ItineraryItemType.ATTRACTION: BudgetCategory.TICKETS,
+    ItineraryItemType.MEAL: BudgetCategory.FOOD,
+}
+
+
+@dataclass(slots=True)
+class RepairApplication:
+    """Result of applying one repair proposal deterministically."""
+
+    itinerary: Itinerary
+    warnings: list[str]
+    applied_operations: int
+
+
+def _parse_hm(value: str) -> time | None:
+    """Parse a flexible HH:MM clock string into a time object."""
+
+    match = _TIME_RE.match(value.strip())
+    if match is None:
+        return None
+    return time(int(match.group(1)), int(match.group(2)))
+
+
+def _candidate_ref(candidate: Candidate) -> str:
+    """Return the stable prompt reference for a candidate."""
+
+    return f"{candidate.provider}:{candidate.external_id}"
+
+
+def _candidate_index(candidates: Sequence[Candidate]) -> dict[str, Candidate]:
+    """Index candidates by stable provider:external_id reference."""
+
+    return {_candidate_ref(candidate): candidate for candidate in candidates}
+
+
+def _candidate_address(
+    candidate: Candidate,
+    evidence_by_id: Mapping[str, Evidence],
+) -> str | None:
+    """Extract the best available address for a candidate."""
+
+    address = clean_text(candidate.data.get("address"))
+    if address is not None:
+        return address
+    for evidence_id in candidate.evidence_ids:
+        evidence = evidence_by_id.get(evidence_id)
+        if evidence is None:
+            continue
+        for key in _ADDRESS_KEYS:
+            address = clean_text(evidence.data.get(key))
+            if address is not None:
+                return address
+    return None
+
+
+def _kind_for_candidate(candidate: Candidate) -> ItineraryItemType:
+    """Infer a sensible itinerary item kind from a candidate category."""
+
+    match candidate.category:
+        case CandidateType.HOTEL:
+            return ItineraryItemType.HOTEL
+        case CandidateType.ATTRACTION:
+            return ItineraryItemType.ATTRACTION
+        case CandidateType.INTERCITY_TRANSPORT | CandidateType.LOCAL_TRANSPORT:
+            return ItineraryItemType.TRANSPORT
+        case CandidateType.TICKET:
+            return ItineraryItemType.TICKET
+        case _:
+            return ItineraryItemType.OTHER
+
+
+def _item_from_candidate(
+    candidate: Candidate,
+    *,
+    item_id: str,
+    kind: ItineraryItemType,
+    title: str,
+    start_at: datetime,
+    end_at: datetime | None,
+    city: str | None,
+) -> ItineraryItem:
+    """Create or replace an itinerary item from a normalized candidate."""
+
+    coords = coordinates_from_mapping(candidate.data)
+    if candidate.price is None:
+        cost = 0.0
+        cost_known = False
+    else:
+        cost = candidate.price
+        cost_known = True
+    return ItineraryItem(
+        item_id=item_id,
+        kind=kind,
+        title=title or candidate.name,
+        start_at=start_at,
+        end_at=end_at,
+        city=city or candidate.city,
+        location=candidate.summary or None,
+        provider=candidate.provider,
+        external_id=candidate.external_id,
+        evidence_ids=list(candidate.evidence_ids),
+        information_status=candidate.information_status,
+        booking_status=candidate.booking_status,
+        cost=cost,
+        cost_known=cost_known,
+        currency=candidate.currency,
+        source_url=candidate.source_url,
+        action_url=candidate.action_url,
+        link_type=candidate.link_type,
+        latitude=coords[1] if coords is not None else None,
+        longitude=coords[0] if coords is not None else None,
+    )
+
+
+def _find_day(days: Sequence[ItineraryDay], day_number: int | None) -> int | None:
+    """Return the index of a day by its 1-based day number."""
+
+    if day_number is None:
+        return None
+    for index, day in enumerate(days):
+        if day.day == day_number:
+            return index
+    return None
+
+
+def _find_item(days: Sequence[ItineraryDay], item_id: str) -> tuple[int, int] | None:
+    """Locate an item by id across all days."""
+
+    for day_index, day in enumerate(days):
+        for item_index, item in enumerate(day.items):
+            if item.item_id == item_id:
+                return day_index, item_index
+    return None
+
+
+def _day_items_with(
+    day: ItineraryDay,
+    *,
+    index: int | None = None,
+    item: ItineraryItem | None = None,
+) -> list[ItineraryItem]:
+    """Return a copy of day items with one item replaced or appended."""
+
+    items = list(day.items)
+    if index is None:
+        if item is not None:
+            items.append(item)
+        return items
+    if item is None:
+        if 0 <= index < len(items):
+            items.pop(index)
+        return items
+    if 0 <= index < len(items):
+        items[index] = item
+    return items
+
+
+def _rebuild_budget(
+    itinerary: Itinerary,
+    request: TravelRequest,
+    task: ResearchTask,
+) -> Budget:
+    """Recompute the budget deterministically after itinerary edits."""
+
+    constraints = request.constraints
+    date_range = itinerary.date_range or constraints.date_range or task.date_range
+    nights = date_range.nights if date_range is not None else 0
+    travelers = constraints.travelers or task.travelers or 1
+    lines: list[BudgetLine] = []
+    for day in itinerary.days:
+        for item in day.items:
+            category = _CATEGORY_FOR_KIND.get(item.kind)
+            if category is None:
+                continue
+            quantity = (
+                max(1, nights)
+                if item.kind is ItineraryItemType.HOTEL
+                else travelers
+                if item.kind
+                in {
+                    ItineraryItemType.TRANSPORT,
+                    ItineraryItemType.ATTRACTION,
+                    ItineraryItemType.TICKET,
+                    ItineraryItemType.MEAL,
+                }
+                else 1
+            )
+            lines.append(
+                BudgetLine(
+                    category=category,
+                    label=item.title,
+                    amount=item.cost if item.cost_known else 0.0,
+                    quantity=quantity,
+                    source_item_id=item.item_id,
+                    information_status=item.information_status,
+                    cost_known=item.cost_known,
+                )
+            )
+    if constraints.budget_range is not None:
+        limit: float | None = constraints.budget_range.max_amount
+        currency = constraints.budget_range.currency
+    elif task.budget_range is not None:
+        limit = task.budget_range.max_amount
+        currency = task.budget_range.currency
+    else:
+        limit = itinerary.budget.limit
+        currency = itinerary.budget.currency
+    return calculate_budget(
+        lines,
+        travelers=travelers,
+        limit=limit,
+        currency=currency or "CNY",
+        notes=itinerary.budget.notes,
+    )
+
+
+def _resolve_candidate(
+    op: RepairOperation,
+    candidate_by_ref: Mapping[str, Candidate],
+    evidence_by_id: Mapping[str, Evidence],
+    warnings: list[str],
+    *,
+    index: int,
+) -> Candidate | None:
+    """Resolve one operation's candidate reference or record a warning."""
+
+    ref = (op.candidate_ref or "").strip()
+    candidate = candidate_by_ref.get(ref)
+    if candidate is None:
+        warnings.append(f"修复操作 {index} 引用了不存在的候选: {ref or '<empty>'}")
+        return None
+    if not any(evidence_id in evidence_by_id for evidence_id in candidate.evidence_ids):
+        warnings.append(f"修复操作 {index} 的候选缺少可用证据: {ref}")
+        return None
+    return candidate
+
+
+def _apply_operation(
+    op: RepairOperation,
+    *,
+    index: int,
+    days: list[ItineraryDay],
+    candidate_by_ref: Mapping[str, Candidate],
+    evidence_by_id: Mapping[str, Evidence],
+    pending_notes: list[str],
+    warnings: list[str],
+) -> bool:
+    """Apply one repair operation to ``days`` in place and report success."""
+
+    if op.action is RepairOperationType.SHIFT_TIME:
+        item_id = op.item_id or ""
+        found = _find_item(days, item_id)
+        if found is None:
+            warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
+            return False
+        day_index, item_index = found
+        day = days[day_index]
+        item = day.items[item_index]
+        start_time = _parse_hm(op.start_time or "")
+        if start_time is None:
+            warnings.append(f"修复操作 {index} 的 start_time 无效: {op.start_time}")
+            return False
+        old_start = normalize_datetime(item.start_at, CHINA_TZ)
+        old_end = normalize_datetime(item.end_at, CHINA_TZ) if item.end_at is not None else None
+        start_at = datetime.combine(day.date, start_time, tzinfo=CHINA_TZ)
+        end_at: datetime | None
+        if op.end_time:
+            end_clock = _parse_hm(op.end_time)
+            if end_clock is None:
+                warnings.append(f"修复操作 {index} 的 end_time 无效: {op.end_time}")
+                return False
+            end_at = datetime.combine(day.date, end_clock, tzinfo=CHINA_TZ)
+            if end_at < start_at:
+                warnings.append(f"修复操作 {index} 的结束时间早于开始时间")
+                return False
+        elif old_end is not None:
+            end_at = start_at + (old_end - old_start)
+        else:
+            end_at = None
+        updated = item.model_copy(update={"start_at": start_at, "end_at": end_at})
+        days[day_index] = day.model_copy(
+            update={"items": _day_items_with(day, index=item_index, item=updated)}
+        )
+        return True
+
+    if op.action is RepairOperationType.REPLACE_ITEM:
+        candidate = _resolve_candidate(
+            op,
+            candidate_by_ref,
+            evidence_by_id,
+            warnings,
+            index=index,
+        )
+        if candidate is None:
+            return False
+        item_id = op.item_id or ""
+        found = _find_item(days, item_id)
+        if found is None:
+            warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
+            return False
+        day_index, item_index = found
+        day = days[day_index]
+        item = day.items[item_index]
+        updated = _item_from_candidate(
+            candidate,
+            item_id=item.item_id,
+            kind=item.kind,
+            title=candidate.name,
+            start_at=item.start_at,
+            end_at=item.end_at,
+            city=candidate.city or item.city,
+        ).model_copy(update={"notes": list(item.notes)})
+        days[day_index] = day.model_copy(
+            update={"items": _day_items_with(day, index=item_index, item=updated)}
+        )
+        return True
+
+    if op.action is RepairOperationType.ADD_ITEM:
+        target_day_index = _find_day(days, op.day)
+        if target_day_index is None:
+            warnings.append(f"修复操作 {index} 找不到第 {op.day} 天")
+            return False
+        candidate = _resolve_candidate(
+            op,
+            candidate_by_ref,
+            evidence_by_id,
+            warnings,
+            index=index,
+        )
+        if candidate is None:
+            return False
+        start_time = _parse_hm(op.start_time or "")
+        if start_time is None:
+            warnings.append(f"修复操作 {index} 的 start_time 无效: {op.start_time}")
+            return False
+        day = days[target_day_index]
+        start_at = datetime.combine(day.date, start_time, tzinfo=CHINA_TZ)
+        if op.end_time:
+            end_clock = _parse_hm(op.end_time)
+            if end_clock is None:
+                warnings.append(f"修复操作 {index} 的 end_time 无效: {op.end_time}")
+                return False
+            end_at = datetime.combine(day.date, end_clock, tzinfo=CHINA_TZ)
+        else:
+            end_at = start_at + timedelta(hours=1)
+        if end_at < start_at:
+            warnings.append(f"修复操作 {index} 的结束时间早于开始时间")
+            return False
+        kind = op.kind or _kind_for_candidate(candidate)
+        base_id = f"repair-{candidate.external_id}-{kind.value}"
+        existing_ids = {item.item_id for day_item in days for item in day_item.items}
+        item_id = base_id
+        suffix = 2
+        while item_id in existing_ids:
+            item_id = f"{base_id}-{suffix}"
+            suffix += 1
+        added = _item_from_candidate(
+            candidate,
+            item_id=item_id,
+            kind=kind,
+            title=candidate.name,
+            start_at=start_at,
+            end_at=end_at,
+            city=candidate.city or day.title or None,
+        )
+        days[target_day_index] = day.model_copy(
+            update={"items": _day_items_with(day, item=added)}
+        )
+        return True
+
+    if op.action is RepairOperationType.REMOVE_ITEM:
+        item_id = op.item_id or ""
+        found = _find_item(days, item_id)
+        if found is None:
+            warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
+            return False
+        day_index, item_index = found
+        day = days[day_index]
+        days[day_index] = day.model_copy(
+            update={
+                "items": _day_items_with(day, index=item_index, item=None),
+                "transit_legs": [
+                    leg
+                    for leg in day.transit_legs
+                    if leg.from_item_id != item_id and leg.to_item_id != item_id
+                ],
+            }
+        )
+        return True
+
+    if op.action is RepairOperationType.ADD_WEATHER_BACKUP:
+        backup_day_index = _find_day(days, op.day)
+        if backup_day_index is None:
+            warnings.append(f"修复操作 {index} 找不到第 {op.day} 天")
+            return False
+        candidate = _resolve_candidate(
+            op,
+            candidate_by_ref,
+            evidence_by_id,
+            warnings,
+            index=index,
+        )
+        if candidate is None:
+            return False
+        evidence_ids = [
+            evidence_id
+            for evidence_id in candidate.evidence_ids
+            if evidence_id in evidence_by_id
+        ]
+        day = days[backup_day_index]
+        existing_weather = next(
+            (backup.weather for backup in day.weather_backups if backup.weather),
+            "雨天",
+        )
+        backup = WeatherBackup(
+            day=day.day,
+            date=day.date,
+            weather=existing_weather,
+            backup_name=candidate.name,
+            address=_candidate_address(candidate, evidence_by_id),
+            reason=op.reason or f"雨天可优先安排室内备选 {candidate.name}，请确认开放时间与预约。",
+            evidence_ids=evidence_ids,
+            source_url=candidate.source_url,
+            is_fallback_missing=False,
+        )
+        backups = [
+            existing
+            for existing in day.weather_backups
+            if not existing.is_fallback_missing and existing.backup_name != candidate.name
+        ]
+        backups.append(backup)
+        days[backup_day_index] = day.model_copy(update={"weather_backups": backups})
+        return True
+
+    if op.action is RepairOperationType.ADD_NOTE:
+        note = (op.note or "").strip()
+        if not note:
+            return False
+        if op.item_id:
+            found = _find_item(days, op.item_id)
+            if found is None:
+                warnings.append(f"修复操作 {index} 找不到行程项: {op.item_id}")
+                return False
+            day_index, item_index = found
+            day = days[day_index]
+            item = day.items[item_index]
+            if note not in item.notes:
+                updated = item.model_copy(update={"notes": [*item.notes, note]})
+                days[day_index] = day.model_copy(
+                    update={"items": _day_items_with(day, index=item_index, item=updated)}
+                )
+            return True
+        if op.day is not None:
+            note_day_index = _find_day(days, op.day)
+            if note_day_index is None:
+                warnings.append(f"修复操作 {index} 找不到第 {op.day} 天")
+                return False
+            day = days[note_day_index]
+            if note not in day.notes:
+                days[note_day_index] = day.model_copy(
+                    update={"notes": [*day.notes, note]}
+                )
+            return True
+        if note not in pending_notes:
+            pending_notes.append(note)
+        return True
+    warnings.append(f"修复操作 {index} 使用了不支持的操作类型: {op.action}")
+    return False
+
+
+def apply_repair_proposal(
+    proposal: RepairProposal,
+    *,
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence],
+    candidates: Sequence[Candidate],
+    request: TravelRequest,
+    task: ResearchTask,
+    next_revision: int,
+    change_reason: str | None = None,
+) -> RepairApplication:
+    """Apply a repair proposal with strict reference checks and budget recompute."""
+
+    days = [day.model_copy(deep=True) for day in itinerary.days]
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    candidate_by_ref = _candidate_index(candidates)
+    pending_notes: list[str] = []
+    warnings: list[str] = []
+    applied = 0
+    for index, operation in enumerate(proposal.operations, start=1):
+        try:
+            if _apply_operation(
+                operation,
+                index=index,
+                days=days,
+                candidate_by_ref=candidate_by_ref,
+                evidence_by_id=evidence_by_id,
+                pending_notes=pending_notes,
+                warnings=warnings,
+            ):
+                applied += 1
+        except Exception as exc:  # noqa: BLE001 - invalid proposal must not crash graph
+            warnings.append(f"修复操作 {index} 应用异常: {exc}")
+    if applied == 0:
+        return RepairApplication(
+            itinerary=itinerary,
+            warnings=warnings,
+            applied_operations=0,
+        )
+    draft = itinerary.model_copy(update={"days": days})
+    budget = _rebuild_budget(draft, request, task)
+    pending = list(draft.pending_confirmations)
+    for note in pending_notes:
+        if note not in pending:
+            pending.append(note)
+    updated = itinerary.model_copy(
+        update={
+            "revision": next_revision,
+            "days": days,
+            "budget": budget,
+            "pending_confirmations": pending,
+            "change_reason": change_reason or proposal.summary or "ReAct 定向修复",
+            "generated_at": utc_now(),
+        }
+    )
+    validated = Itinerary.model_validate(updated.model_dump(mode="python"))
+    return RepairApplication(
+        itinerary=validated,
+        warnings=warnings,
+        applied_operations=applied,
+    )
+
+
+__all__ = ["RepairApplication", "apply_repair_proposal"]

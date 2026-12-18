@@ -72,6 +72,7 @@ def test_model_factory_uses_settings_and_init_chat_model(monkeypatch: Any) -> No
         "api_key": "sk-test",
         "base_url": "https://api.deepseek.com/v1",
         "temperature": 0.15,
+        "timeout": 60.0,
     }
 
 

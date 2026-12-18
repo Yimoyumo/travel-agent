@@ -502,6 +502,24 @@ def test_planner_builds_real_rain_backup_from_indoor_candidate() -> None:
                 "type": "博物馆",
             },
         ),
+        _evidence(
+            "ev-rain-indoor-2",
+            Capability.POI,
+            {
+                "name": "杭州博物馆",
+                "address": "杭州市上城区粮道山18号",
+                "type": "博物馆",
+            },
+        ),
+        _evidence(
+            "ev-rain-indoor-3",
+            Capability.POI,
+            {
+                "name": "中国丝绸博物馆",
+                "address": "杭州市西湖区玉皇山路73-1号",
+                "type": "博物馆",
+            },
+        ),
     ]
     candidates = [
         _candidate(
@@ -526,6 +544,34 @@ def test_planner_builds_real_rain_backup_from_indoor_candidate() -> None:
             },
             source_url="https://example.com/poi/zhejiang-museum",
         ),
+        _candidate(
+            "ev-rain-indoor-2",
+            external_id="rain-indoor-2",
+            category=CandidateType.ATTRACTION,
+            name="杭州博物馆",
+            price=40.0,
+            provider="amap",
+            data={
+                "address": "杭州市上城区粮道山18号",
+                "type": "博物馆",
+                "keyword": "博物馆",
+            },
+            source_url="https://example.com/poi/hangzhou-museum",
+        ),
+        _candidate(
+            "ev-rain-indoor-3",
+            external_id="rain-indoor-3",
+            category=CandidateType.ATTRACTION,
+            name="中国丝绸博物馆",
+            price=50.0,
+            provider="amap",
+            data={
+                "address": "杭州市西湖区玉皇山路73-1号",
+                "type": "博物馆",
+                "keyword": "博物馆",
+            },
+            source_url="https://example.com/poi/silk-museum",
+        ),
     ]
 
     result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
@@ -537,10 +583,10 @@ def test_planner_builds_real_rain_backup_from_indoor_candidate() -> None:
     assert backup.day == 1
     assert backup.date == date(2026, 12, 20)
     assert backup.weather == "小雨/中雨"
-    assert backup.backup_name == "浙江省博物馆"
-    assert backup.address == "杭州市上城区孤山路25号"
-    assert backup.evidence_ids == ["ev-rain-indoor"]
-    assert backup.source_url == "https://example.com/poi/zhejiang-museum"
+    assert backup.backup_name == "中国丝绸博物馆"
+    assert backup.address == "杭州市西湖区玉皇山路73-1号"
+    assert backup.evidence_ids == ["ev-rain-indoor-3"]
+    assert backup.source_url == "https://example.com/poi/silk-museum"
     assert backup.is_fallback_missing is False
     assert "请确认开放时间与预约" in backup.reason
     assert any(
@@ -619,7 +665,7 @@ def test_planner_does_not_create_weather_backup_when_forecast_out_of_range() -> 
     assert not any("有雨" in risk for risk in itinerary.risks)
 
 
-def test_planner_reuses_selected_indoor_item_as_rain_backup() -> None:
+def test_planner_does_not_reuse_selected_indoor_item_as_rain_backup() -> None:
     evidence = [
         _evidence(
             "ev-weather-rain",
@@ -652,10 +698,178 @@ def test_planner_reuses_selected_indoor_item_as_rain_backup() -> None:
     itinerary = result.itinerary
     assert itinerary is not None
     backup = itinerary.days[0].weather_backups[0]
-    assert backup.is_fallback_missing is False
-    assert backup.backup_name == "中国丝绸博物馆"
-    assert backup.evidence_ids == ["ev-museum"]
-    assert "当天以室内场馆为主，可优先安排 中国丝绸博物馆" in backup.reason
+    assert backup.is_fallback_missing is True
+    assert backup.backup_name == ""
+    assert backup.evidence_ids == []
+    assert backup.address is None
+    assert "暂无合适室内备选" in backup.reason
+
+
+def test_planner_prefers_hotel_near_attraction_core_over_cheapest_far_hotel() -> None:
+    evidence = [
+        _evidence(
+            "ev-attraction-core",
+            Capability.POI,
+            {"name": "西湖", "location": "120.150,30.250"},
+        ),
+        _evidence(
+            "ev-hotel-near",
+            Capability.HOTEL,
+            {"price": 180, "location": "120.151,30.251"},
+        ),
+        _evidence(
+            "ev-hotel-far",
+            Capability.HOTEL,
+            {"price": 48, "location": "120.270,30.310"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-attraction-core",
+            external_id="attr-core",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+            data={"location": "120.150,30.250"},
+        ),
+        _candidate(
+            "ev-hotel-far",
+            external_id="hotel-far",
+            category=CandidateType.HOTEL,
+            name="远郊便宜酒店",
+            price=48.0,
+            provider="fliggy",
+            data={"location": "120.270,30.310"},
+        ),
+        _candidate(
+            "ev-hotel-near",
+            external_id="hotel-near",
+            category=CandidateType.HOTEL,
+            name="湖滨酒店",
+            price=180.0,
+            provider="fliggy",
+            data={"location": "120.151,30.251"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    hotel_items = [
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.HOTEL
+    ]
+    assert len(hotel_items) == 1
+    hotel = hotel_items[0]
+    assert hotel.title == "湖滨酒店"
+    assert any("住宿区位说明" in note for note in hotel.notes)
+    assert not any("酒店选址提示" in risk for risk in itinerary.risks)
+
+
+def test_planner_warns_when_only_far_hotel_is_available() -> None:
+    evidence = [
+        _evidence(
+            "ev-attraction-core",
+            Capability.POI,
+            {"name": "西湖", "location": "120.150,30.250"},
+        ),
+        _evidence(
+            "ev-hotel-far",
+            Capability.HOTEL,
+            {"price": 48, "location": "120.270,30.310"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-attraction-core",
+            external_id="attr-core",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+            data={"location": "120.150,30.250"},
+        ),
+        _candidate(
+            "ev-hotel-far",
+            external_id="hotel-far",
+            category=CandidateType.HOTEL,
+            name="远郊便宜酒店",
+            price=48.0,
+            provider="fliggy",
+            data={"location": "120.270,30.310"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    assert any("酒店选址提示" in risk for risk in itinerary.risks)
+    assert any("酒店选址提示" in item for item in itinerary.pending_confirmations)
+    hotel = next(
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.HOTEL
+    )
+    assert "住宿区位说明" in " ".join(hotel.notes)
+
+
+def test_planner_prioritizes_interest_matches_beyond_search_keyword() -> None:
+    request = _request().model_copy(
+        update={
+            "constraints": _request().constraints.model_copy(
+                update={"interests": ["自然风光"]}
+            )
+        }
+    )
+    task = _task().model_copy(update={"interests": ["自然风光"]})
+    evidence = [
+        _evidence(
+            "ev-museum",
+            Capability.POI,
+            {"name": "城市博物馆", "type": "科教文化服务;博物馆;博物馆"},
+        ),
+        _evidence(
+            "ev-lake",
+            Capability.POI,
+            {"name": "西湖", "type": "风景名胜;湖泊;湖泊"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-museum",
+            external_id="museum",
+            category=CandidateType.ATTRACTION,
+            name="城市博物馆",
+            price=0.0,
+            provider="amap",
+            data={"keyword": "景点", "type": "科教文化服务;博物馆;博物馆"},
+        ),
+        _candidate(
+            "ev-lake",
+            external_id="lake",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=50.0,
+            provider="amap",
+            data={"keyword": "景点", "type": "风景名胜;湖泊;湖泊"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(request, task, evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    attractions = [
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.ATTRACTION
+    ]
+    assert attractions
+    assert attractions[0].title == "西湖"
 
 
 def test_planner_marks_lowest_room_type_hotel_price_as_unconfirmed() -> None:
@@ -746,3 +960,181 @@ def test_planner_rejects_guide_articles_and_non_venue_candidates_as_rain_backup(
     assert backup.is_fallback_missing is True
     assert backup.backup_name == ""
     assert "暂无合适室内备选" in backup.reason
+
+
+def test_planner_sets_return_transport_item_city_to_destination() -> None:
+    evidence = [
+        _evidence("ev-train-out", Capability.TRAIN, {"direction": "outbound"}),
+        _evidence("ev-train-back", Capability.TRAIN, {"direction": "return"}),
+        _evidence("ev-attr", Capability.POI, {"name": "西湖"}),
+    ]
+    candidates = [
+        _candidate(
+            "ev-train-out",
+            external_id="C1-上海-杭州",
+            category=CandidateType.INTERCITY_TRANSPORT,
+            name="C1",
+            price=50.0,
+            provider="12306",
+            data={"direction": "outbound", "departure_time": "07:00", "arrival_time": "08:30"},
+        ),
+        _candidate(
+            "ev-train-back",
+            external_id="return:C2-杭州-上海",
+            category=CandidateType.INTERCITY_TRANSPORT,
+            name="C2",
+            price=50.0,
+            provider="12306",
+            data={
+                "direction": "return",
+                "departure_time": "15:00",
+                "arrival_time": "16:30",
+                "city": "上海",
+            },
+        ),
+        _candidate(
+            "ev-attr",
+            external_id="attr",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+        ),
+    ]
+    for candidate in candidates:
+        if candidate.external_id == "return:C2-杭州-上海":
+            candidate.city = "上海"
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    return_items = [
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.TRANSPORT and item.title.startswith("返程")
+    ]
+    assert return_items
+    assert return_items[0].city == "杭州"
+
+
+def test_planner_hotel_siting_uses_matching_poi_detail_evidence_coordinates() -> None:
+    evidence = [
+        _evidence("ev-attr", Capability.POI, {"name": "西湖"}),
+        _evidence(
+            "ev-attr-detail",
+            Capability.POI_DETAIL,
+            {"external_id": "B0WESTLAKE", "name": "西湖", "location": "120.150,30.250"},
+        ),
+        _evidence(
+            "ev-hotel-near",
+            Capability.HOTEL,
+            {"price": 180, "location": "120.151,30.251"},
+        ),
+        _evidence(
+            "ev-hotel-far",
+            Capability.HOTEL,
+            {"price": 48, "location": "120.270,30.310"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-attr",
+            external_id="B0WESTLAKE",
+            category=CandidateType.ATTRACTION,
+            name="西湖",
+            price=0.0,
+            provider="amap",
+        ),
+        _candidate(
+            "ev-hotel-far",
+            external_id="hotel-far",
+            category=CandidateType.HOTEL,
+            name="远郊便宜酒店",
+            price=48.0,
+            provider="fliggy",
+            data={"location": "120.270,30.310"},
+        ),
+        _candidate(
+            "ev-hotel-near",
+            external_id="hotel-near",
+            category=CandidateType.HOTEL,
+            name="湖滨酒店",
+            price=180.0,
+            provider="fliggy",
+            data={"location": "120.151,30.251"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    hotel = next(
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.HOTEL
+    )
+    assert hotel.title == "湖滨酒店"
+
+
+def test_planner_hotel_siting_uses_city_geocode_fallback_without_attraction_coords() -> None:
+    evidence = [
+        _evidence("ev-attr", Capability.POI, {"name": "将台山"}),
+        _evidence(
+            "ev-city-geocode",
+            Capability.GEOCODE,
+            {"city": "杭州市", "level": "市", "location": "120.210,30.246"},
+        ),
+        _evidence(
+            "ev-hotel-near",
+            Capability.HOTEL,
+            {"price": 80, "location": "120.200,30.288"},
+        ),
+        _evidence(
+            "ev-hotel-far",
+            Capability.HOTEL,
+            {"price": 32, "location": "120.096,30.328"},
+        ),
+    ]
+    evidence[1].query = "杭州 杭州"
+    candidates = [
+        _candidate(
+            "ev-attr",
+            external_id="attr",
+            category=CandidateType.ATTRACTION,
+            name="将台山",
+            price=0.0,
+            provider="amap",
+        ),
+        _candidate(
+            "ev-hotel-far",
+            external_id="hotel-far",
+            category=CandidateType.HOTEL,
+            name="远郊便宜酒店",
+            price=32.0,
+            provider="fliggy",
+            data={"location": "120.096,30.328"},
+        ),
+        _candidate(
+            "ev-hotel-near",
+            external_id="hotel-near",
+            category=CandidateType.HOTEL,
+            name="城区酒店",
+            price=80.0,
+            provider="fliggy",
+            data={"location": "120.200,30.288"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    hotel = next(
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.HOTEL
+    )
+    assert hotel.title == "城区酒店"
+    assert "住宿区位说明" in " ".join(hotel.notes)

@@ -218,7 +218,7 @@ _GENERIC_BACKUP_REMINDER_RE = re.compile(
     r"^第\s+(\d+)\s+天有雨，已提供室内备选，请确认开放时间与预约。$"
 )
 _INTERNAL_REFERENCE_RE = re.compile(
-    r"(?:amap|fliggy|trip\.com|tavily):[A-Za-z0-9][A-Za-z0-9_\-:.]*"
+    r"(?:amap|fliggy|trip\.com|tavily|12306):[^\s，,。；;、（）()]+"
 )
 
 
@@ -237,13 +237,19 @@ def humanize_text(value: object) -> str:
     return cleaned.strip()
 
 
-def unique_clean(values: Iterable[str]) -> list[str]:
+def unique_clean(
+    values: Iterable[str],
+    *,
+    limit: int | None = None,
+) -> list[str]:
     """Clean, humanize and dedupe display strings preserving first-seen order."""
 
     seen: set[str] = set()
     result: list[str] = []
     for value in values:
         cleaned = humanize_text(value)
+        if limit is not None:
+            cleaned = _clip_text(cleaned, limit)
         if not cleaned or cleaned in seen:
             continue
         seen.add(cleaned)
@@ -423,12 +429,13 @@ def _clip_text(text: str, limit: int) -> str:
 def build_guide_entries(
     evidence: Sequence[Evidence],
     *,
-    limit: int = 3,
+    limit: int | None = 3,
 ) -> list[GuideEntry]:
     """Extract concise, linked guide excerpts from WEB evidence."""
 
     entries: list[GuideEntry] = []
     seen_urls: set[str] = set()
+    seen_titles: set[str] = set()
     for item in evidence:
         if item.capability is not Capability.WEB:
             continue
@@ -447,6 +454,8 @@ def build_guide_entries(
         if len(cleaned) < 25:
             continue
         title = clean(item.title) or clean(data.get("title")) or "旅行攻略"
+        if title in seen_titles:
+            continue
         if cleaned.startswith(title):
             cleaned = cleaned[len(title) :].lstrip(" ：:|-")
         url = sanitize_public_url(
@@ -457,6 +466,7 @@ def build_guide_entries(
         if url in seen_urls:
             continue
         seen_urls.add(url)
+        seen_titles.add(title)
         entries.append(
             GuideEntry(
                 title=title,
@@ -465,32 +475,139 @@ def build_guide_entries(
                 content=cleaned,
             )
         )
-        if len(entries) >= limit:
+        if limit is not None and len(entries) >= limit:
             break
     return entries
+
+
+_ITEM_TITLE_SUFFIXES: tuple[str, ...] = (
+    "遗址博物馆",
+    "风景名胜区",
+    "湿地公园",
+    "历史街区",
+    "博物馆",
+    "纪念馆",
+    "博物院",
+    "风景区",
+    "植物园",
+    "步行街",
+    "景区",
+    "公园",
+    "古镇",
+    "广场",
+    "寺庙",
+    "老街",
+    "乐园",
+)
+
+
+_GENERIC_TITLE_ALIASES: frozenset[str] = frozenset(
+    {
+        "博物馆",
+        "纪念馆",
+        "博物院",
+        "公园",
+        "景区",
+        "风景区",
+        "风景名胜区",
+        "广场",
+        "古镇",
+        "寺庙",
+        "乐园",
+        "步行街",
+        "老街",
+        "历史街区",
+        "植物园",
+        "湿地公园",
+    }
+)
+
+
+def _item_title_aliases(title: str, *, city: str | None = None) -> list[str]:
+    """Generate conservative aliases for matching attraction names in guides."""
+
+    cleaned = clean(title)
+    if not cleaned:
+        return []
+    aliases: list[str] = [cleaned]
+    for separator in ("-", "—", "·"):
+        if separator in cleaned:
+            aliases.extend(
+                part.strip()
+                for part in cleaned.split(separator)
+                if len(part.strip()) >= 2
+            )
+    for base in list(aliases):
+        for suffix in _ITEM_TITLE_SUFFIXES:
+            if base.endswith(suffix) and len(base) > len(suffix) + 1:
+                stem = base[: -len(suffix)].strip()
+                if len(stem) >= 2:
+                    aliases.append(stem)
+    city_text = clean(city)
+    if len(city_text) >= 2:
+        for base in list(aliases):
+            if base.startswith(city_text) and len(base) > len(city_text):
+                stripped = base[len(city_text) :].strip(" -·")
+                if stripped:
+                    aliases.append(stripped)
+    return [
+        alias
+        for alias in dict.fromkeys(aliases)
+        if len(alias) >= 2 and alias not in _GENERIC_TITLE_ALIASES
+    ]
+
+
+def _guide_sentence(
+    content: str,
+    index: int,
+    needle_length: int,
+    *,
+    max_chars: int = 170,
+) -> str:
+    """Extract the sentence around a title mention with a reliable fallback."""
+
+    spans = [
+        (match.start(), match.end())
+        for match in re.finditer(r"[^。！？!?；;\n]+[。！？!?；;\n]*", content)
+        if match.group().strip()
+    ]
+    text = ""
+    for position, (start, end) in enumerate(spans):
+        if start <= index < end:
+            text = content[start:end].strip()
+            if len(text) < 24 and position + 1 < len(spans):
+                next_start, next_end = spans[position + 1]
+                text = (text + content[next_start:next_end]).strip()
+            break
+    if not text:
+        start = max(0, index - 36)
+        end = min(len(content), index + needle_length + 96)
+        text = content[start:end].strip()
+        if start > 0:
+            text = "…" + text
+        if end < len(content):
+            text += "…"
+    return _clip_text(text, max_chars)
 
 
 def _guide_mention(
     title: str,
     guides: Sequence[GuideEntry],
+    *,
+    city: str | None = None,
 ) -> tuple[str, GuideEntry] | None:
     """Find a short guide excerpt mentioning an itinerary item title."""
 
-    needle = clean(title)
-    if len(needle) < 2:
+    aliases = _item_title_aliases(title, city=city)
+    if not aliases:
         return None
-    for entry in guides:
-        index = entry.content.find(needle)
-        if index < 0:
-            continue
-        start = max(0, index - 36)
-        end = min(len(entry.content), index + len(needle) + 84)
-        snippet = entry.content[start:end].strip()
-        if start > 0:
-            snippet = "…" + snippet
-        if end < len(entry.content):
-            snippet += "…"
-        return snippet, entry
+    for alias in aliases:
+        for entry in guides:
+            index = entry.content.find(alias)
+            if index < 0:
+                continue
+            snippet = _guide_sentence(entry.content, index, len(alias))
+            return snippet, entry
     return None
 
 
@@ -703,7 +820,7 @@ def build_item_insight(
     guide_excerpt = ""
     guide_title = ""
     guide_url = ""
-    mention = _guide_mention(item.title, guides)
+    mention = _guide_mention(item.title, guides, city=item.city)
     if mention is not None and item.kind in {
         ItineraryItemType.ATTRACTION,
         ItineraryItemType.TICKET,

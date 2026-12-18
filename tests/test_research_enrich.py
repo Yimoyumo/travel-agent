@@ -8,6 +8,7 @@ from typing import Any
 from graph_support import make_fake_tools, register_tools
 
 from travel_agent.agents.research import ResearchAgent
+from travel_agent.agents.research.helpers import _find_geocode_evidence
 from travel_agent.domain import (
     Budget,
     Candidate,
@@ -528,6 +529,7 @@ async def test_enrich_missing_tools_records_warnings_without_crashing() -> None:
     assert first_item.latitude is None
     assert first_item.map_url is None
     assert result.warnings
+    assert any("缺少可验证的市内交通段" in warning for warning in result.warnings)
     for warning in result.warnings:
         assert warning in enriched.risks
         assert warning in enriched.pending_confirmations
@@ -574,3 +576,158 @@ async def test_enrich_tool_failures_record_warnings_and_continue() -> None:
     assert enriched_item.map_url is not None
     assert enriched_item.map_url.startswith("amapuri://navi")
     assert enriched.personal_map_url is not None
+
+
+def test_find_geocode_evidence_prefers_poi_level_query_match_over_coarse_city() -> None:
+    wrong = Evidence(
+        evidence_id="ev-geo-wrong",
+        provider="amap",
+        capability=Capability.GEOCODE,
+        query='maps_geo {"address": "杭州西站", "city": "杭州"}',
+        status=EvidenceStatus.LIVE,
+        data={
+            "city": "杭州市",
+            "level": "公交地铁站点",
+            "location": "120.093170,30.262826",
+        },
+    )
+    coarse = Evidence(
+        evidence_id="ev-geo-coarse",
+        provider="amap",
+        capability=Capability.GEOCODE,
+        query='maps_geo {"address": "杭州西", "city": "杭州"}',
+        status=EvidenceStatus.LIVE,
+        data={
+            "city": "杭州市",
+            "level": "市",
+            "location": "120.209903,30.246566",
+        },
+    )
+    correct = Evidence(
+        evidence_id="ev-geo-correct",
+        provider="amap",
+        capability=Capability.GEOCODE,
+        query='maps_geo {"address": "杭州西站", "city": "杭州"}',
+        status=EvidenceStatus.LIVE,
+        data={
+            "city": "杭州市",
+            "level": "兴趣点",
+            "location": "119.986781,30.297932",
+        },
+    )
+
+    found = _find_geocode_evidence([wrong, coarse, correct], "杭州西", "杭州")
+
+    assert found is not None
+    assert found.evidence_id == "ev-geo-correct"
+
+
+async def test_enrich_retries_coarse_station_geocode_with_suffix_and_builds_return_leg() -> None:
+    tools = make_fake_tools(poi_responses=_poi_responses())
+
+    def geocode_response(params: dict[str, Any], context: Any) -> Any:
+        del context
+        address = str(params.get("address") or "")
+        if address == "杭州西":
+            return [
+                {
+                    "name": "杭州市",
+                    "location": "120.209903,30.246566",
+                    "city": "杭州",
+                    "level": "市",
+                }
+            ]
+        if address == "杭州西站":
+            return [
+                {
+                    "name": "杭州西站",
+                    "location": "119.986781,30.297932",
+                    "city": "杭州",
+                    "level": "兴趣点",
+                }
+            ]
+        return [
+            {
+                "name": address,
+                "address": address,
+                "location": "120.15,30.28",
+                "city": "杭州",
+            }
+        ]
+
+    tools["geocode-address"].default_response = geocode_response
+    itinerary = _itinerary()
+    return_item = itinerary.days[1].items[-1].model_copy(
+        update={
+            "location": "杭州西 14:39 → 上海南 15:50",
+            "longitude": None,
+            "latitude": None,
+        }
+    )
+    itinerary.days[1].items[-1] = return_item
+
+    result = await ResearchAgent(_gateway_with_tools(tools)).enrich_itinerary(
+        itinerary,
+        _task(),
+    )
+
+    enriched_return = result.itinerary.days[1].items[-1]
+    assert enriched_return.longitude == 119.986781
+    assert enriched_return.latitude == 30.297932
+    geocode_addresses = [
+        params["address"] for params, _context in tools["geocode-address"].calls
+    ]
+    assert "杭州西" in geocode_addresses
+    assert "杭州西站" in geocode_addresses
+    assert any(
+        leg.to_item_id == enriched_return.item_id
+        for leg in result.itinerary.days[1].transit_legs
+    )
+    assert not any("坐标解析失败" in warning for warning in result.warnings)
+    assert not any("缺少可验证的市内交通段" in warning for warning in result.warnings)
+
+
+async def test_enrich_uses_destination_city_for_return_station_geocode_reuse() -> None:
+    tools = make_fake_tools(poi_responses=_poi_responses())
+    itinerary = _itinerary()
+    return_item = itinerary.days[1].items[-1].model_copy(
+        update={
+            "location": "杭州西 14:39 → 上海南 15:50",
+            "city": "上海",
+            "longitude": None,
+            "latitude": None,
+        }
+    )
+    itinerary.days[1].items[-1] = return_item
+    west_station = Evidence(
+        evidence_id="ev-geo-west-station",
+        provider="amap",
+        capability=Capability.GEOCODE,
+        query='maps_geo {"address": "杭州西站", "city": "杭州"}',
+        fetched_at=datetime.now(UTC),
+        ttl=3600,
+        status=EvidenceStatus.LIVE,
+        data={
+            "city": "杭州市",
+            "level": "兴趣点",
+            "location": "119.986781,30.297932",
+        },
+    )
+
+    result = await ResearchAgent(_gateway_with_tools(tools)).enrich_itinerary(
+        itinerary,
+        _task(),
+        evidence=[west_station],
+    )
+
+    enriched_return = result.itinerary.days[1].items[-1]
+    assert enriched_return.longitude == 119.986781
+    assert enriched_return.latitude == 30.297932
+    assert any(
+        leg.to_item_id == enriched_return.item_id
+        for leg in result.itinerary.days[1].transit_legs
+    )
+    assert not any("坐标解析失败" in warning for warning in result.warnings)
+    assert not any("缺少可验证的市内交通段" in warning for warning in result.warnings)
+    geocode_calls = [params for params, _context in tools["geocode-address"].calls]
+    assert not any(params.get("address") == "杭州西" for params in geocode_calls)

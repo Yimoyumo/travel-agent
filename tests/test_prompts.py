@@ -55,14 +55,17 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     review = VALIDATOR_SEMANTIC_REVIEW.render(
         itinerary='{"trip_id":"trip-1"}',
         request="无",
+        evidence="天气预报: 2026-12-20 晴",
     )
     assert "Validator Agent" in review
     assert "不修改行程、预算或证据" in review
     assert "由确定性校验器最终判定" in review
     assert "第三方攻略网页/文章" in review
     assert "最低价房型起价" in review
+    assert "非雨天" in review
     assert '行程: {"trip_id":"trip-1"}' in review
     assert "用户请求: 无" in review
+    assert "证据摘要: 天气预报: 2026-12-20 晴" in review
 
     research_prompt = RESEARCH_GAP_REACT.render(
         goal="补齐天气",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -19,7 +20,6 @@ from travel_agent.agents.research.helpers import (
     _evidence_coordinates,
     _find_detail_evidence,
     _find_geocode_evidence,
-    _first_evidence_coordinates,
     _geocode_params,
     _is_amap_poi_item,
     _is_return_transport_item,
@@ -41,6 +41,23 @@ from travel_agent.services.scheduler import normalize_datetime
 from travel_agent.services.transport import analyze_return_buffer
 from travel_agent.tools.base import ToolContext
 from travel_agent.tools.registry import RegisteredTool
+
+
+def _strip_coordinate_failure_notes(item: ItineraryItem) -> None:
+    """Drop contradictory coordinate-failure sentences once item has coords."""
+
+    if not item.notes or _item_coordinates(item) is None:
+        return
+    kept: list[str] = []
+    for note in item.notes:
+        if "坐标解析失败" not in note:
+            kept.append(note)
+            continue
+        parts = re.split(r"(?<=[。；;])", note)
+        cleaned = "".join(part for part in parts if "坐标解析失败" not in part).strip()
+        if cleaned:
+            kept.append(cleaned)
+    item.notes = kept
 
 
 class EnrichmentMixin(ResearchAgentBase):
@@ -89,6 +106,8 @@ class EnrichmentMixin(ResearchAgentBase):
             tool_context,
             warnings,
         )
+        for item in all_items:
+            _strip_coordinate_failure_notes(item)
         await self._fill_navigation_links(
             all_items,
             evidence_by_id,
@@ -276,6 +295,7 @@ class EnrichmentMixin(ResearchAgentBase):
         anchors: dict[str, _EnrichStop] = {}
         geocode_tool = self._registered_tool(Capability.GEOCODE)
         missing_warned = False
+        destination_set = set(itinerary.destinations)
         for day in sorted(itinerary.days, key=lambda value: (value.day, value.date)):
             ordered = sorted(
                 day.items,
@@ -289,7 +309,11 @@ class EnrichmentMixin(ResearchAgentBase):
                 target = from_station if is_return else to_station
                 coords = _item_coordinates(item)
                 station_name = target or from_station or to_station
-                city = item.city or destination
+                city: str | None
+                if item.city and (not destination_set or item.city in destination_set):
+                    city = item.city
+                else:
+                    city = destination or item.city
                 if coords is None:
                     if not target:
                         _add_warning(
@@ -297,17 +321,25 @@ class EnrichmentMixin(ResearchAgentBase):
                             f"未能解析交通站点名称，跳过站点坐标查询：{item.title}",
                         )
                         continue
-                    reusable = _find_geocode_evidence(
-                        evidence_by_id.values(),
-                        target,
-                        city,
-                    )
-                    if reusable is not None:
-                        coords = _evidence_coordinates(reusable.data)
-                        if coords is not None:
-                            _apply_coordinates(item, coords)
-                            _append_evidence_id(item, reusable.evidence_id)
-                    else:
+                    variants = [target]
+                    if not target.endswith("站"):
+                        variants.append(f"{target}站")
+                    last_error: str | None = None
+                    resolved = False
+                    for variant in variants:
+                        reusable = _find_geocode_evidence(
+                            evidence_by_id.values(),
+                            variant,
+                            city,
+                        )
+                        if reusable is not None:
+                            reused = _evidence_coordinates(reusable.data)
+                            if reused is not None:
+                                coords = reused
+                                _apply_coordinates(item, coords)
+                                _append_evidence_id(item, reusable.evidence_id)
+                                resolved = True
+                                break
                         if geocode_tool is None:
                             if not missing_warned:
                                 _add_warning(
@@ -315,33 +347,41 @@ class EnrichmentMixin(ResearchAgentBase):
                                     "未注册 geocode-address 工具，跳过站点/酒店坐标解析。",
                                 )
                                 missing_warned = True
-                            continue
+                            break
                         outcome = await self._call_registered(
                             geocode_tool,
                             Capability.GEOCODE,
-                            _geocode_params(target, city),
+                            _geocode_params(variant, city),
                             context,
                         )
                         self._absorb_outcome(outcome, evidence_by_id, warnings)
                         if outcome.error is not None:
-                            _add_warning(
-                                warnings,
-                                f"交通站点坐标解析失败（{item.title} / {target}）："
-                                f"{outcome.error}",
-                            )
+                            last_error = outcome.error
                             continue
-                        coords = _first_evidence_coordinates(outcome.evidence)
+                        matched = _find_geocode_evidence(
+                            outcome.evidence,
+                            variant,
+                            city,
+                        )
+                        if matched is not None:
+                            coords = _evidence_coordinates(matched.data)
+                        else:
+                            coords = None
                         if coords is None:
-                            _add_warning(
-                                warnings,
-                                f"交通站点坐标解析失败（{item.title} / {target}）："
-                                "未返回坐标",
-                            )
+                            last_error = "未返回有效坐标"
                             continue
                         _apply_coordinates(item, coords)
                         for evidence_item in outcome.evidence:
                             _append_evidence_id(item, evidence_item.evidence_id)
-                    if coords is None:
+                        resolved = True
+                        break
+                    if not resolved or coords is None:
+                        if last_error is not None:
+                            _add_warning(
+                                warnings,
+                                f"交通站点坐标解析失败（{item.title} / {target}）："
+                                f"{last_error}",
+                            )
                         continue
                     if not item.location:
                         item.location = station_name
@@ -406,11 +446,12 @@ class EnrichmentMixin(ResearchAgentBase):
                     f"酒店坐标解析失败（{item.title}）：{outcome.error}",
                 )
                 continue
-            coords = _first_evidence_coordinates(outcome.evidence)
+            matched = _find_geocode_evidence(outcome.evidence, address, city)
+            coords = _evidence_coordinates(matched.data) if matched is not None else None
             if coords is None:
                 _add_warning(
                     warnings,
-                    f"酒店坐标解析失败（{item.title}）：未返回坐标",
+                    f"酒店坐标解析失败（{item.title}）：未返回有效坐标",
                 )
                 continue
             _apply_coordinates(item, coords)

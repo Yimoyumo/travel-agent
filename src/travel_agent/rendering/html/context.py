@@ -67,7 +67,8 @@ def build_itinerary_context(
     notice = weather_notice(itinerary, evidence)
     notice_text = clean(notice) if notice is not None else None
     evidence_by_id = {item.evidence_id: item for item in evidence}
-    guide_entries = build_guide_entries(evidence, limit=3)
+    all_guide_entries = build_guide_entries(evidence, limit=None)
+    guide_entries = all_guide_entries[:3]
     guide_cards = [
         {
             "title": clean(guide.title),
@@ -136,7 +137,7 @@ def build_itinerary_context(
             buffer_info,
             weather_details,
             evidence_by_id=evidence_by_id,
-            guides=guide_entries,
+            guides=all_guide_entries,
         ),
         "has_days": bool(itinerary.days),
         "guides": guide_cards,

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -26,6 +26,7 @@ from travel_agent.domain.models import (
     Evidence,
     EvidenceGap,
     Itinerary,
+    ItineraryDay,
     TravelRequest,
     ValidationIssue,
     ValidationReport,
@@ -36,6 +37,10 @@ from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.services.validator import (
     ValidationOptions,
     validate_itinerary,
+)
+from travel_agent.services.weather import (
+    extract_weather_forecasts,
+    is_rainy_weather,
 )
 
 
@@ -238,10 +243,14 @@ class ValidatorAgent:
         candidates: Sequence[Candidate],
         request: TravelRequest | None,
     ) -> tuple[list[ValidationIssue], list[ValidationIssue], list[str]]:
-        del evidence, candidates
         hard_errors: list[ValidationIssue] = []
         warnings: list[ValidationIssue] = []
         notes: list[str] = []
+        evidence_summary = _semantic_evidence_summary(
+            itinerary,
+            evidence,
+            candidates,
+        )
 
         if request is not None:
             constraints = request.constraints
@@ -293,10 +302,11 @@ class ValidatorAgent:
                     )
                 )
 
-        model_result = self._model_review(itinerary, request)
+        model_result = self._model_review(itinerary, request, evidence_summary)
         if model_result is not None:
             output, notes = model_result
             seen_semantic: set[tuple[str, str]] = set()
+            filtered_count = 0
             for finding in output.findings:
                 issue = ValidationIssue(
                     code=f"semantic_{finding.code}",
@@ -308,11 +318,16 @@ class ValidatorAgent:
                 dedupe_key = _semantic_dedupe_key(issue)
                 if dedupe_key in seen_semantic:
                     continue
+                if _semantic_issue_contradicts_evidence(issue, itinerary, evidence):
+                    filtered_count += 1
+                    continue
                 seen_semantic.add(dedupe_key)
                 if finding.severity.strip().lower() in {"hard", "error", "hard_error"}:
                     hard_errors.append(issue)
                 else:
                     warnings.append(issue)
+            if filtered_count:
+                notes.append(f"已过滤与证据矛盾的语义问题: {filtered_count}")
 
         return hard_errors, warnings, notes
 
@@ -320,12 +335,14 @@ class ValidatorAgent:
         self,
         itinerary: Itinerary,
         request: TravelRequest | None,
+        evidence_summary: str = "无",
     ) -> tuple[SemanticReviewOutput, list[str]] | None:
         if self.model is None:
             return None
         prompt = VALIDATOR_SEMANTIC_REVIEW.render(
             itinerary=itinerary.model_dump_json(),
             request=request.model_dump_json() if request is not None else "无",
+            evidence=evidence_summary,
         )
         output, error = invoke_structured_output(
             self.model,
@@ -397,6 +414,169 @@ _SEMANTIC_BUCKET_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
         ("stale", "evidence", "status", "证据", "状态", "过期"),
     ),
 )
+
+
+def _semantic_evidence_summary(
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence],
+    candidates: Sequence[Candidate],
+) -> str:
+    """Build a compact factual evidence summary for the semantic reviewer."""
+
+    lines: list[str] = []
+    forecasts = extract_weather_forecasts(evidence)
+    if forecasts:
+        forecast_text = "；".join(
+            f"{forecast_date.isoformat()} {description}"
+            for forecast_date, description in sorted(forecasts.items())
+        )
+        lines.append(f"天气预报: {forecast_text}")
+    else:
+        lines.append("天气预报: 无")
+    for day in itinerary.days:
+        forecast = forecasts.get(day.date)
+        backup_parts: list[str] = []
+        for backup in day.weather_backups:
+            if backup.is_fallback_missing or not backup.backup_name.strip():
+                backup_parts.append("缺失")
+                continue
+            label = backup.backup_name.strip()
+            if not backup.address or not backup.evidence_ids:
+                label += "(信息不完整)"
+            backup_parts.append(label)
+        backup_text = "、".join(backup_parts) or "无"
+        note = (
+            "（非雨天，无需强制天气备选）"
+            if forecast is not None and not is_rainy_weather(forecast)
+            else ""
+        )
+        lines.append(
+            f"第 {day.day} 天 {day.date.isoformat()}: "
+            f"预报={forecast or '未覆盖'}{note}; 天气备选={backup_text}"
+        )
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    fact_lines: list[str] = []
+    for day in itinerary.days:
+        for item in day.items:
+            facts: list[str] = []
+            for evidence_id in item.evidence_ids:
+                linked = evidence_by_id.get(evidence_id)
+                if linked is None:
+                    continue
+                data = linked.data
+                for key in (
+                    "opening_hours",
+                    "opentime2",
+                    "open_time",
+                    "opening_hours_text",
+                    "营业时间",
+                ):
+                    value = data.get(key)
+                    if isinstance(value, str) and value.strip():
+                        facts.append(f"开放时间={value.strip()[:80]}")
+                        break
+                price = data.get("price")
+                if price not in (None, ""):
+                    basis = data.get("price_basis")
+                    basis_text = (
+                        f"({basis})"
+                        if isinstance(basis, str) and basis.strip()
+                        else ""
+                    )
+                    facts.append(f"价格={price}{basis_text}")
+                seats = data.get("余票")
+                if isinstance(seats, Mapping) and seats:
+                    available = [
+                        f"{seat}={count}"
+                        for seat, count in list(seats.items())[:4]
+                        if count not in (None, "", "无", 0, "0")
+                    ]
+                    if available:
+                        facts.append("余票=" + ",".join(available))
+                duration = data.get("历时")
+                if isinstance(duration, str) and duration.strip():
+                    facts.append(f"历时={duration.strip()}")
+            if facts:
+                fact_lines.append(
+                    f"{item.item_id} {item.title}: "
+                    + "; ".join(dict.fromkeys(facts))
+                )
+    if fact_lines:
+        lines.append("行程项证据摘要:")
+        lines.extend(fact_lines[:40])
+        if len(fact_lines) > 40:
+            lines.append(f"... 其余 {len(fact_lines) - 40} 项省略")
+    if candidates:
+        counts: dict[str, int] = {}
+        for candidate in candidates:
+            key = candidate.category.value
+            counts[key] = counts.get(key, 0) + 1
+        lines.append(
+            "候选计数: "
+            + ", ".join(f"{key}={value}" for key, value in sorted(counts.items()))
+        )
+    return "\n".join(lines)
+
+
+def _referenced_days(
+    issue: ValidationIssue,
+    itinerary: Itinerary,
+) -> list[ItineraryDay]:
+    """Return itinerary days referenced by a semantic finding."""
+
+    numbers = {int(match) for match in _DAY_PATTERN.findall(issue.message)}
+    item_id = issue.item_id or ""
+    day_match = re.search(r"day[:\-_ ]*(\d+)", item_id, re.IGNORECASE)
+    if day_match is not None:
+        numbers.add(int(day_match.group(1)))
+    elif item_id:
+        for day in itinerary.days:
+            if any(item.item_id == item_id for item in day.items):
+                numbers.add(day.day)
+                break
+    if not numbers:
+        return []
+    return [day for day in itinerary.days if day.day in numbers]
+
+
+def _semantic_issue_contradicts_evidence(
+    issue: ValidationIssue,
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence],
+) -> bool:
+    """Filter semantic findings that contradict deterministic forecast facts."""
+
+    text = f"{issue.code} {issue.message}".casefold()
+    backup_related = any(
+        token in text
+        for token in (
+            "backup",
+            "备选",
+            "missing",
+            "缺",
+            "不足",
+            "not_actionable",
+            "不可执行",
+        )
+    ) or (
+        "室内" in text
+        and any(token in text for token in ("天气", "雨", "rain", "weather"))
+    )
+    if not backup_related:
+        return False
+    days = _referenced_days(issue, itinerary)
+    if not days:
+        return False
+    forecasts = extract_weather_forecasts(evidence)
+    if not forecasts:
+        return False
+    for day in days:
+        forecast = forecasts.get(day.date)
+        if forecast is None:
+            return False
+        if is_rainy_weather(forecast):
+            return False
+    return True
 
 
 def _semantic_bucket(issue: ValidationIssue) -> str:

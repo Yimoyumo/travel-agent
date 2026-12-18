@@ -210,6 +210,49 @@ class EnrichmentLegsMixin(ResearchAgentBase):
                     taxi_missing_warned = True
                 legs.append(leg)
             day.transit_legs = legs
+            activity_kinds = {
+                ItineraryItemType.ATTRACTION,
+                ItineraryItemType.TICKET,
+                ItineraryItemType.MEAL,
+                ItineraryItemType.FREE_TIME,
+                ItineraryItemType.OTHER,
+            }
+            activities = [
+                item for item in ordered_items if item.kind in activity_kinds
+            ]
+            if is_first and outbound_item is not None and activities:
+                first_activity = activities[0]
+                has_leg = any(
+                    leg.from_item_id == outbound_item.item_id
+                    and leg.to_item_id == first_activity.item_id
+                    for leg in legs
+                )
+                if not has_leg:
+                    _add_warning(
+                        warnings,
+                        f"第 {day.day} 天「{outbound_item.title}」→"
+                        f"「{first_activity.title}」缺少可验证的市内交通段，"
+                        "请出行前用地图核实路线与耗时。",
+                    )
+            if (
+                is_last
+                and return_item is not None
+                and return_item in ordered_items
+                and activities
+            ):
+                last_activity = activities[-1]
+                has_return_leg = any(
+                    leg.from_item_id == last_activity.item_id
+                    and leg.to_item_id == return_item.item_id
+                    for leg in legs
+                )
+                if not has_return_leg:
+                    _add_warning(
+                        warnings,
+                        f"第 {day.day} 天「{last_activity.title}」→"
+                        f"「{return_item.title}」缺少可验证的市内交通段，"
+                        "请出行前用地图核实路线与耗时。",
+                    )
 
     async def _create_personal_map(
         self,

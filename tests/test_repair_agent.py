@@ -17,6 +17,7 @@ from travel_agent.agents.react import ReactAction, ReactActionType, ReactPolicy
 from travel_agent.domain.enums import (
     CandidateType,
     Capability,
+    ErrorLayer,
     EvidenceStatus,
     InformationStatus,
     ItineraryItemType,
@@ -29,7 +30,6 @@ from travel_agent.domain.models import (
     Candidate,
     Constraints,
     DateRange,
-    ErrorLayer,
     Evidence,
     Itinerary,
     ItineraryDay,
@@ -299,8 +299,8 @@ def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
         change_reason="修复天气与住宿",
     )
 
-    assert application.applied_operations == 4
-    assert application.warnings == []
+    assert application.applied_operations == 3
+    assert any("天气备选不能与主行程重复" in warning for warning in application.warnings)
     itinerary = application.itinerary
     assert itinerary.revision == 2
     assert itinerary.change_reason == "修复天气与住宿"
@@ -321,14 +321,9 @@ def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
     assert hotel.title == "西湖酒店"
     assert hotel.cost == 500.0
     assert hotel.evidence_ids == ["ev-hotel"]
-    backup = itinerary.days[0].weather_backups[0]
-    assert backup.backup_name == "杭州博物馆"
-    assert backup.weather == ""
-    assert backup.is_fallback_missing is False
-    assert backup.evidence_ids == ["ev-museum"]
-    assert "天气尚未确认" in backup.reason
+    assert itinerary.days[0].weather_backups == []
     assert not any("第 1 天有雨" in risk for risk in itinerary.risks)
-    assert any("第 1 天天气尚未确认" in risk for risk in itinerary.risks)
+    assert not any("第 1 天天气尚未确认" in risk for risk in itinerary.risks)
     assert itinerary.budget.total == 500.0
     assert itinerary.budget.limit == 5000.0
     assert itinerary.budget.within_budget is True
@@ -573,6 +568,39 @@ def test_apply_repair_proposal_supports_add_note_and_remove_item() -> None:
     assert application.itinerary.days[1].items == []
 
 
+def test_apply_repair_proposal_sanitizes_internal_refs_and_clips_long_notes() -> None:
+    long_note = (
+        "返程建议：可考虑候选 12306:return:G688-杭州西-上海虹桥-14:12 "
+        "或 12306:return:C3228-杭州东-上海虹桥-14:34。"
+        + "请提前确认车站与到站缓冲，避免临时改签造成延误。" * 12
+    )
+    proposal = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.ADD_NOTE,
+                item_id="attraction-1",
+                note=long_note,
+            )
+        ]
+    )
+
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=_itinerary(),
+        evidence=_evidence(),
+        candidates=_candidates(),
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+
+    assert application.applied_operations == 1
+    stored = application.itinerary.days[0].items[0].notes[0]
+    assert stored.startswith("返程建议")
+    assert "12306:" not in stored
+    assert len(stored) <= 221
+
+
 async def test_repair_agent_finds_candidate_with_react_and_applies_proposal() -> None:
     poi_tool = make_fake_tool(
         name="search-pois",
@@ -641,10 +669,12 @@ async def test_repair_agent_finds_candidate_with_react_and_applies_proposal() ->
     )
 
     assert outcome is not None
-    assert outcome.applied_operations == 3
+    assert outcome.applied_operations == 2
     assert outcome.stop_reason == "finished"
     assert outcome.itinerary.days[0].items[0].title == "杭州博物馆"
     assert outcome.itinerary.days[0].items[0].evidence_ids
+    assert outcome.itinerary.days[0].weather_backups == []
+    assert any("天气备选不能与主行程重复" in warning for warning in outcome.warnings)
     assert outcome.itinerary.revision == 2
     assert any(item.evidence_id for item in outcome.evidence)
     assert any(candidate.external_id == "B0MUSEUM" for candidate in outcome.candidates)

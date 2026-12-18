@@ -23,7 +23,9 @@ from travel_agent.agents.validator import (
 from travel_agent.api.service import TravelService
 from travel_agent.config import Settings
 from travel_agent.domain.enums import (
+    Capability,
     ErrorLayer,
+    EvidenceStatus,
     InformationStatus,
     ItineraryItemType,
     Pace,
@@ -33,6 +35,7 @@ from travel_agent.domain.models import (
     BudgetRange,
     Constraints,
     DateRange,
+    Evidence,
     Itinerary,
     ItineraryDay,
     ItineraryItem,
@@ -374,6 +377,94 @@ def test_validator_model_review_records_metrics() -> None:
     assert record.output_tokens == 30
     assert record.estimated_cost > 0
     assert record.metadata["revision"] == 1
+
+
+def test_validator_semantic_review_uses_weather_evidence_and_filters_contradictions() -> None:
+    day_one = ItineraryDay(
+        day=1,
+        date=date(2026, 12, 20),
+        items=[
+            ItineraryItem(
+                item_id="item-free",
+                kind=ItineraryItemType.FREE_TIME,
+                title="自由活动",
+                start_at=datetime(2026, 12, 20, 9, 0, tzinfo=UTC),
+                end_at=datetime(2026, 12, 20, 11, 0, tzinfo=UTC),
+                city="杭州",
+                information_status=InformationStatus.USER_PROVIDED,
+            )
+        ],
+    )
+    day_two = ItineraryDay(
+        day=2,
+        date=date(2026, 12, 21),
+        items=[
+            ItineraryItem(
+                item_id="item-day-two",
+                kind=ItineraryItemType.FREE_TIME,
+                title="自由活动",
+                start_at=datetime(2026, 12, 21, 9, 0, tzinfo=UTC),
+                end_at=datetime(2026, 12, 21, 11, 0, tzinfo=UTC),
+                city="杭州",
+                information_status=InformationStatus.USER_PROVIDED,
+            )
+        ],
+    )
+    itinerary = _itinerary().model_copy(
+        update={
+            "date_range": DateRange(
+                start_date=date(2026, 12, 20),
+                end_date=date(2026, 12, 21),
+            ),
+            "days": [day_one, day_two],
+        }
+    )
+    sunny_evidence = Evidence(
+        evidence_id="ev-weather-day2",
+        provider="amap",
+        capability=Capability.WEATHER,
+        query="杭州",
+        fetched_at=datetime(2026, 12, 15, 10, 0, tzinfo=UTC),
+        ttl=3600,
+        status=EvidenceStatus.LIVE,
+        data={"date": "2026-12-21", "condition": "晴", "temperature": 12},
+    )
+    finding = SemanticFinding(
+        code="weather_backup_missing",
+        message="第 2 天预报晴但没有天气备选，缺少室内备选",
+        severity="hard",
+        item_id="day:2",
+        suggested_fix="补充室内备选",
+    )
+    model = FakeChatModel(responses=[SemanticReviewOutput(findings=[finding])])
+    validator = ValidatorAgent(model=model)
+
+    report = validator.validate(itinerary, evidence=[sunny_evidence])
+
+    assert not any(
+        issue.code == "semantic_weather_backup_missing"
+        for issue in report.hard_errors
+    )
+    assert model.calls
+    assert "预报=晴" in model.calls[0]
+    assert "非雨天" in model.calls[0]
+    assert "证据摘要:" in model.calls[0]
+
+    rainy_evidence = sunny_evidence.model_copy(
+        update={
+            "evidence_id": "ev-weather-day2-rain",
+            "data": {"date": "2026-12-21", "condition": "小雨", "temperature": 12},
+        }
+    )
+    rainy_model = FakeChatModel(responses=[SemanticReviewOutput(findings=[finding])])
+    rainy_report = ValidatorAgent(model=rainy_model).validate(
+        itinerary,
+        evidence=[rainy_evidence],
+    )
+    assert any(
+        issue.code == "semantic_weather_backup_missing"
+        for issue in rainy_report.hard_errors
+    )
 
 
 def test_validator_model_failure_falls_back_and_records_error() -> None:

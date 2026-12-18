@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
@@ -250,6 +251,94 @@ def _apply_detail_evidence(item: ItineraryItem, evidence: Evidence) -> None:
         )
 
 
+_QUERY_ADDRESS_RE = re.compile(r'"address"\s*:\s*"([^"]+)"')
+_COARSE_GEOCODE_LEVELS = frozenset({"国家", "省", "市", "区", "县", "乡镇", "街道"})
+
+
+def _normalize_city_name(value: str) -> str:
+    """Normalize administrative city suffixes for geocode comparisons."""
+
+    text = value.strip()
+    for suffix in ("特别行政区", "自治州", "地区", "盟", "市", "省"):
+        if text.endswith(suffix) and len(text) > len(suffix):
+            return text[: -len(suffix)].casefold()
+    return text.casefold()
+
+
+def _city_names_match(data_city: object, requested_city: str | None) -> bool:
+    """Return whether geocode evidence belongs to the requested city."""
+
+    if not requested_city or not requested_city.strip():
+        return True
+    if not isinstance(data_city, str) or not data_city.strip():
+        return True
+    return _normalize_city_name(data_city) == _normalize_city_name(requested_city)
+
+
+def _station_alias_match(value: str, target: str) -> bool:
+    """Match station names allowing an omitted trailing 站 suffix."""
+
+    left = value.strip()
+    right = target.strip()
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    if len(left) >= 2 and len(right) >= 2:
+        if left.endswith("站") and left[:-1] == right:
+            return True
+        if right.endswith("站") and right[:-1] == left:
+            return True
+    return False
+
+
+def _query_addresses(query: str) -> list[str]:
+    """Extract explicit address values from normalized geocode query text."""
+
+    return [
+        match.strip()
+        for match in _QUERY_ADDRESS_RE.findall(query)
+        if isinstance(match, str) and match.strip()
+    ]
+
+
+def _geocode_match_rank(
+    evidence: Evidence,
+    target: str,
+    city: str | None,
+) -> int | None:
+    """Return match quality rank for reusable geocode evidence."""
+
+    data = evidence.data
+    if _coordinates_from_mapping(data) is None:
+        return None
+    if not _city_names_match(data.get("city"), city):
+        return None
+    level_raw = data.get("level")
+    level = level_raw.strip() if isinstance(level_raw, str) else ""
+    names = [
+        name
+        for key in ("name", "address", "formatted_address")
+        if (name := _first_string(data, (key,))) is not None and name.strip()
+    ]
+    exact_name_match = any(_station_alias_match(name, target) for name in names)
+    if level in _COARSE_GEOCODE_LEVELS and not exact_name_match:
+        return None
+    if exact_name_match:
+        return 0
+    query_addresses = _query_addresses(evidence.query)
+    if any(_station_alias_match(address, target) for address in query_addresses):
+        return 1 if level == "兴趣点" else 2
+    tokens = [
+        token
+        for token in re.split(r"[\s,，;；]+", evidence.query.strip())
+        if token
+    ]
+    if any(_station_alias_match(token, target) for token in tokens):
+        return 3 if level == "兴趣点" else 4
+    return None
+
+
 def _find_geocode_evidence(
     evidence_items: Iterable[Evidence],
     address: str,
@@ -260,7 +349,8 @@ def _find_geocode_evidence(
     target = address.strip()
     if not target:
         return None
-    city_text = city.strip() if city else ""
+    best_rank: int | None = None
+    best_evidence: Evidence | None = None
     for evidence in evidence_items:
         if evidence.capability is not Capability.GEOCODE:
             continue
@@ -269,25 +359,13 @@ def _find_geocode_evidence(
             EvidenceStatus.CONFLICTING,
         }:
             continue
-        if _coordinates_from_mapping(evidence.data) is None:
+        rank = _geocode_match_rank(evidence, target, city)
+        if rank is None:
             continue
-        names = [
-            _first_string(evidence.data, ("name",)),
-            _first_string(evidence.data, ("address",)),
-            _first_string(evidence.data, ("formatted_address",)),
-        ]
-        if not any(name is not None and name == target for name in names):
-            continue
-        data_city = evidence.data.get("city")
-        if (
-            city_text
-            and isinstance(data_city, str)
-            and data_city.strip()
-            and data_city.strip() != city_text
-        ):
-            continue
-        return evidence
-    return None
+        if best_rank is None or rank < best_rank:
+            best_rank = rank
+            best_evidence = evidence
+    return best_evidence
 
 
 

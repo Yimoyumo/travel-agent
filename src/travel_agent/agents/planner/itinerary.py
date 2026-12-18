@@ -10,9 +10,19 @@ from travel_agent.agents.planner.common import (
     _FOOD_KEYWORDS,
     PlannerPrivateState,
     _candidate_clock,
+    sanitize_agent_note,
     trip_id_for_request,
 )
 from travel_agent.agents.planner.reminders import build_risks_and_pending
+from travel_agent.agents.planner.scoring import (
+    attraction_core_anchor,
+    candidate_interest_match_strength,
+    candidate_interest_score,
+    city_fallback_anchor,
+    hotel_siting_note,
+    hotel_sort_key,
+    interest_coverage_warning,
+)
 from travel_agent.agents.planner.weather_backups import attach_weather_backups
 from travel_agent.core.links import sanitize_public_url
 from travel_agent.core.time import utc_now
@@ -92,22 +102,35 @@ class PlannerItineraryMixin(ABC):
                 for item in poi_candidates
                 if str(item.data.get("keyword") or "") in _FOOD_KEYWORDS
             ),
-            key=_price_key,
+            key=lambda item: (
+                -candidate_interest_score(item, task.interests, evidence_by_id),
+                *_price_key(item),
+            ),
         )
-        preferred_keywords = {
-            keyword
-            for keyword in task.interests
-            if keyword not in _FOOD_KEYWORDS
-        }
+        attraction_interests = [
+            interest
+            for interest in task.interests
+            if interest.strip() and interest not in _FOOD_KEYWORDS
+        ]
 
         def _attraction_key(item: Candidate) -> tuple[object, ...]:
-            keyword = str(item.data.get("keyword") or "")
-            return (0 if keyword in preferred_keywords else 1, *_price_key(item))
+            return (
+                -candidate_interest_score(item, attraction_interests, evidence_by_id),
+                -candidate_interest_match_strength(
+                    item,
+                    attraction_interests,
+                    evidence_by_id,
+                ),
+                *_price_key(item),
+            )
 
         attractions = sorted(
             (item for item in poi_candidates if item not in foods),
             key=_attraction_key,
         )
+        attraction_anchor = attraction_core_anchor(attractions, evidence_by_id)
+        if attraction_anchor is None:
+            attraction_anchor = city_fallback_anchor(evidence_by_id, destinations)
         transports = sorted(
             (
                 item
@@ -131,7 +154,12 @@ class PlannerItineraryMixin(ABC):
         )
         hotels = sorted(
             (item for item in usable if item.category is CandidateType.HOTEL),
-            key=_price_key,
+            key=lambda item: hotel_sort_key(
+                item,
+                attraction_anchor,
+                evidence_by_id,
+                _price_key(item),
+            ),
         )
 
         transport = self._select_candidate(
@@ -152,6 +180,11 @@ class PlannerItineraryMixin(ABC):
             feedback=feedback,
             keywords=("酒店", "住宿", "住", "换"),
         )
+        hotel_note, hotel_warning = (
+            hotel_siting_note(hotel, attraction_anchor, evidence_by_id)
+            if hotel is not None
+            else ("", None)
+        )
 
         day_dates: list[date] = []
         cursor = date_range.start_date
@@ -160,6 +193,7 @@ class PlannerItineraryMixin(ABC):
             cursor += timedelta(days=1)
 
         days: list[ItineraryDay] = []
+        selected_attractions: list[Candidate] = []
         shift = 1 if feedback and ("换" in feedback or "调整" in feedback) else 0
         for index, day_date in enumerate(day_dates):
             day_number = index + 1
@@ -190,6 +224,8 @@ class PlannerItineraryMixin(ABC):
                     feedback=feedback,
                     keywords=("景点", "换"),
                 )
+                if attraction is not None:
+                    selected_attractions.append(attraction)
             if attraction is not None:
                 start_hour = 10
                 minute = 30 if (day_number == 1 and transport is not None) else 0
@@ -238,17 +274,18 @@ class PlannerItineraryMixin(ABC):
                 )
 
             if day_number == 1 and hotel is not None:
-                items.append(
-                    self._item_from_candidate(
-                        hotel,
-                        item_id=f"hotel-{revision}-{hotel.external_id}",
-                        kind=ItineraryItemType.HOTEL,
-                        title=hotel.name,
-                        start_at=datetime.combine(day_date, time(15, 0), tzinfo=CHINA_TZ),
-                        end_at=datetime.combine(day_date, time(15, 30), tzinfo=CHINA_TZ),
-                        city=hotel.city or city,
-                    )
+                hotel_item = self._item_from_candidate(
+                    hotel,
+                    item_id=f"hotel-{revision}-{hotel.external_id}",
+                    kind=ItineraryItemType.HOTEL,
+                    title=hotel.name,
+                    start_at=datetime.combine(day_date, time(15, 0), tzinfo=CHINA_TZ),
+                    end_at=datetime.combine(day_date, time(15, 30), tzinfo=CHINA_TZ),
+                    city=hotel.city or city,
                 )
+                if hotel_note:
+                    hotel_item.notes.append(hotel_note)
+                items.append(hotel_item)
 
             if day_number == len(day_dates) and return_transport is not None:
                 departure = _candidate_clock(return_transport, "departure_time") or time(16, 0)
@@ -261,7 +298,7 @@ class PlannerItineraryMixin(ABC):
                         title=f"返程 {return_transport.name}",
                         start_at=datetime.combine(day_date, departure, tzinfo=CHINA_TZ),
                         end_at=datetime.combine(day_date, arrival, tzinfo=CHINA_TZ),
-                        city=return_transport.city or city,
+                        city=city or return_transport.city,
                     )
                 )
 
@@ -350,10 +387,30 @@ class PlannerItineraryMixin(ABC):
             budget=budget,
             date_range=date_range,
         )
+        coverage_warning = interest_coverage_warning(
+            selected_attractions,
+            attractions,
+            task.interests,
+            food_keywords=_FOOD_KEYWORDS,
+            evidence_by_id=evidence_by_id,
+        )
+        for extra in (hotel_warning, coverage_warning):
+            if not extra:
+                continue
+            if extra not in risks:
+                risks.append(extra)
+            if extra not in pending and len(pending) < 10:
+                pending.append(extra)
 
-        notes = list(private.repair_notes)
+        notes = [
+            cleaned
+            for raw_note in private.repair_notes
+            if (cleaned := sanitize_agent_note(raw_note))
+        ]
         if feedback:
-            notes.append(f"根据用户反馈调整：{feedback}")
+            feedback_note = sanitize_agent_note(f"根据用户反馈调整：{feedback}")
+            if feedback_note:
+                notes.append(feedback_note)
         itinerary = Itinerary(
             trip_id=previous.trip_id if previous is not None else trip_id_for_request(request),
             revision=revision,

@@ -75,3 +75,25 @@ def format_coordinates(coords: tuple[float, float]) -> str:
     """Format (longitude, latitude) as the ``lng,lat`` query string form."""
 
     return f"{coords[0]},{coords[1]}"
+
+
+def haversine_distance_km(
+    origin_lng: float,
+    origin_lat: float,
+    target_lng: float,
+    target_lat: float,
+) -> float:
+    """Return great-circle distance between two coordinates in kilometers."""
+
+    radius_km = 6371.0088
+    lng1, lat1, lng2, lat2 = map(
+        math.radians,
+        (origin_lng, origin_lat, target_lng, target_lat),
+    )
+    delta_lng = lng2 - lng1
+    delta_lat = lat2 - lat1
+    a = (
+        math.sin(delta_lat / 2) ** 2
+        + math.cos(lat1) * math.cos(lat2) * math.sin(delta_lng / 2) ** 2
+    )
+    return 2 * radius_km * math.asin(min(1.0, math.sqrt(a)))

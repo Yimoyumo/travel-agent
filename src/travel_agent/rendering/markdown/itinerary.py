@@ -153,7 +153,7 @@ def render_itinerary_markdown(
     """
 
     evidence_by_id = {item.evidence_id: item for item in evidence}
-    guides = build_guide_entries(evidence, limit=3)
+    guides = build_guide_entries(evidence, limit=None)
     weather_details = weather_details_by_day(evidence)
     title = clean(itinerary.title) if itinerary.title else "旅行行程"
     lines: list[str] = [f"# {title}", ""]
@@ -243,7 +243,7 @@ def render_itinerary_markdown(
         if weather_line:
             lines.append(weather_line)
             lines.append("")
-        for note in unique_clean(day.notes):
+        for note in unique_clean(day.notes, limit=240):
             lines.append(f"> 当天提示：{note}")
         if day.notes:
             lines.append("")
@@ -295,7 +295,7 @@ def render_itinerary_markdown(
             links = _item_links_markdown(item)
             if links:
                 lines.append("- 链接：" + " · ".join(links))
-            notes = unique_clean(item.notes)
+            notes = unique_clean(item.notes, limit=240)
             if notes:
                 lines.append("- 提示：" + "；".join(notes))
             lines.append("")
@@ -313,7 +313,7 @@ def render_itinerary_markdown(
         )
         lines.extend(_day_backup_markdown(day))
 
-    lines.extend(_guide_section(guides))
+    lines.extend(_guide_section(guides[:3]))
     reminders = actionable_reminders(itinerary)
     if reminders:
         lines.extend(

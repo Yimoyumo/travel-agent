@@ -689,3 +689,65 @@ def test_html_weather_backups_escape_malicious_fields_and_block_unsafe_links() -
     assert "ev-secret-indoor" not in visible
     assert "已确认" not in output
     assert "已预订" not in output
+
+
+def test_web_guide_supplements_attraction_excerpt_with_alias_across_all_guides() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0]
+    poi = day_one.items[1].model_copy(
+        update={"title": "南宋德寿宫遗址博物馆", "evidence_ids": []}
+    )
+    day_one = day_one.model_copy(update={"items": [day_one.items[0], poi]})
+    itinerary = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
+    base_evidence = [
+        item for item in make_evidence() if item.capability is not Capability.WEB
+    ]
+    guides = [
+        Evidence(
+            evidence_id=f"ev-guide-{index}",
+            provider="tavily",
+            capability=Capability.WEB,
+            query="杭州 旅游攻略",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=86400,
+            status=EvidenceStatus.LIVE,
+            title=f"杭州攻略 {index}",
+            source_url=f"https://example.com/guide/{index}",
+            data={
+                "content": (
+                    f"杭州攻略 {index}：西湖适合散步，灵隐寺适合安排半天，"
+                    "西溪湿地适合骑行，宋城适合晚上看演出。"
+                )
+            },
+        )
+        for index in (1, 2, 3)
+    ]
+    attraction_guide = Evidence(
+        evidence_id="ev-guide-4",
+        provider="tavily",
+        capability=Capability.WEB,
+        query="杭州 旅游攻略",
+        fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+        ttl=86400,
+        status=EvidenceStatus.LIVE,
+        title="杭州深度攻略",
+        source_url="https://example.com/guide/4",
+        data={
+            "content": (
+                "上午参观南宋德寿宫，感受宋韵文化，了解南宋历史与建筑特色。"
+                "下午可以前往西湖散步并欣赏湖景。"
+            )
+        },
+    )
+    evidence = [*base_evidence, *guides, attraction_guide]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+
+    assert "攻略摘录：" in markdown
+    assert "感受宋韵文化" in markdown
+    assert "https://example.com/guide/4" in markdown
+    assert "攻略摘录" in visible
+    assert "感受宋韵文化" in visible
+    assert "https://example.com/guide/4" in html_output

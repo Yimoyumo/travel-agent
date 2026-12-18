@@ -376,49 +376,20 @@ def attach_weather_backups(
                 source_url=option.source_url,
             )
         else:
-            existing = _existing_indoor_item(day, evidence_by_id)
-            used_same_day = existing is not None
-            if existing is None:
-                for other_day in days:
-                    existing = _existing_indoor_item(other_day, evidence_by_id)
-                    if existing is not None:
-                        break
-            if existing is not None:
-                if used_same_day:
-                    reason = (
-                        f"当天以室内场馆为主，可优先安排 {existing.title}，"
-                        "请确认开放时间与预约。"
-                    )
-                else:
-                    reason = (
-                        f"行程中已安排室内场馆 {existing.title}，"
-                        "雨天可优先安排，请确认开放时间与预约。"
-                    )
-                backup = WeatherBackup(
-                    day=day.day,
-                    date=day.date,
-                    weather=weather,
-                    backup_name=existing.title,
-                    address=_item_address(existing, evidence_by_id),
-                    reason=reason,
-                    evidence_ids=list(existing.evidence_ids),
-                    source_url=existing.source_url,
-                )
-            else:
-                backup = WeatherBackup(
-                    day=day.day,
-                    date=day.date,
-                    weather=weather,
-                    backup_name="",
-                    address=None,
-                    reason=(
-                        f"第 {day.day} 天有雨，但当前证据中暂无合适室内备选，"
-                        "请出行前确认或调整行程。"
-                    ),
-                    evidence_ids=[],
-                    source_url=None,
-                    is_fallback_missing=True,
-                )
+            backup = WeatherBackup(
+                day=day.day,
+                date=day.date,
+                weather=weather,
+                backup_name="",
+                address=None,
+                reason=(
+                    f"第 {day.day} 天有雨，但当前证据中暂无合适室内备选，"
+                    "请出行前确认或调整行程。"
+                ),
+                evidence_ids=[],
+                source_url=None,
+                is_fallback_missing=True,
+            )
         days[day_index] = day.model_copy(
             update={"weather_backups": [backup]}
         )

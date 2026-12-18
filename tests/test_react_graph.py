@@ -170,6 +170,6 @@ def test_service_injects_model_and_policy_into_research_agent(
         assert service.research.metrics is service.metrics
         assert service.research.policy is not None
         assert service.graph_builder is not None
-        assert service.graph_builder.research.model is fake_model
+        assert getattr(service.graph_builder.research, "model", None) is fake_model
     finally:
         service.close()

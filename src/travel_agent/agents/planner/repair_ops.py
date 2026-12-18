@@ -7,7 +7,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
-from travel_agent.agents.planner.common import _candidate_clock
+from travel_agent.agents.planner.common import _candidate_clock, sanitize_agent_note
 from travel_agent.agents.planner.reminders import build_risks_and_pending
 from travel_agent.agents.planner.repair_models import (
     RepairOperation,
@@ -104,6 +104,25 @@ def _candidate_address(
             address = clean_text(evidence.data.get(key))
             if address is not None:
                 return address
+    return None
+
+
+def _candidate_in_itinerary(
+    days: Sequence[ItineraryDay],
+    candidate: Candidate,
+) -> str | None:
+    """Return the title of an itinerary item duplicating this candidate."""
+
+    target_name = clean_text(candidate.name) or ""
+    for day in days:
+        for item in day.items:
+            if (
+                item.provider == candidate.provider
+                and item.external_id == candidate.external_id
+            ):
+                return item.title
+            if target_name and (clean_text(item.title) or "") == target_name:
+                return item.title
     return None
 
 
@@ -470,7 +489,11 @@ def _apply_operation(
             title=candidate.name,
             start_at=start_at,
             end_at=end_at,
-            city=candidate.city or item.city,
+            city=(
+                item.city or candidate.city
+                if item.kind is ItineraryItemType.TRANSPORT
+                else candidate.city or item.city
+            ),
         )
         updated = replacement.model_copy(update={"notes": list(replacement.notes)})
         days[day_index] = day.model_copy(
@@ -567,6 +590,13 @@ def _apply_operation(
         )
         if candidate is None:
             return False
+        duplicate_title = _candidate_in_itinerary(days, candidate)
+        if duplicate_title is not None:
+            warnings.append(
+                f"修复操作 {index} 忽略天气备选：候选 {candidate.name} "
+                f"已在主行程中（{duplicate_title}），天气备选不能与主行程重复"
+            )
+            return False
         evidence_ids = [
             evidence_id
             for evidence_id in candidate.evidence_ids
@@ -617,7 +647,7 @@ def _apply_operation(
         return True
 
     if op.action is RepairOperationType.ADD_NOTE:
-        note = (op.note or "").strip()
+        note = sanitize_agent_note(op.note or "")
         if not note:
             return False
         if op.item_id:

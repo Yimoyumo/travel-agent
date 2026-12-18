@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import time
 
 from pydantic import Field
 
 from travel_agent.core.hashing import compute_value_hash
+from travel_agent.core.text import clean_text
 from travel_agent.domain.enums import Capability, OverwritePolicy
 from travel_agent.domain.models import (
     Candidate,
@@ -20,6 +22,36 @@ from travel_agent.domain.models import (
 from travel_agent.rendering import DEFAULT_PACKAGE_FORMATS
 
 _FOOD_KEYWORDS: tuple[str, ...] = ("美食", "小吃", "餐厅", "火锅", "餐饮", "菜")
+_INTERNAL_REFERENCE_RE = re.compile(
+    r"(?:amap|fliggy|trip\.com|tavily|12306):[^\s，,。；;、（）()]+"
+)
+_MAX_AGENT_NOTE_LENGTH = 220
+
+
+def sanitize_agent_note(note: str, *, limit: int = _MAX_AGENT_NOTE_LENGTH) -> str:
+    """Clean a model-written note: strip provider refs and clip long prose."""
+
+    text = clean_text(note) or ""
+    if not text:
+        return ""
+    text = _INTERNAL_REFERENCE_RE.sub("", text)
+    text = re.sub(r"（\s*[，,、]\s*", "（", text)
+    text = re.sub(r"\s*[，,、]\s*[）)]", "）", text)
+    text = re.sub(r"[（(]\s*[）)]", "", text)
+    text = re.sub(r"\s+([，。；：、])", r"\1", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    if limit > 0 and len(text) > limit:
+        head = text[:limit]
+        boundary = max(head.rfind(mark) for mark in "。！？；")
+        if boundary >= limit // 2:
+            text = head[: boundary + 1]
+        else:
+            comma = max(head.rfind(mark) for mark in "，、")
+            if comma >= limit // 2:
+                text = head[:comma].rstrip() + "…"
+            else:
+                text = head.rstrip() + "…"
+    return text
 
 _FEEDBACK_CAPABILITY_KEYWORDS: tuple[tuple[Capability, tuple[str, ...]], ...] = (
     (Capability.HOTEL, ("酒店", "住宿", "住", "房", "经济", "预算")),

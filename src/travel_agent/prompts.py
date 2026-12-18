@@ -8,7 +8,7 @@ from typing import Final
 
 from travel_agent.domain.enums import AgentRole
 
-PROMPT_VERSION: Final = "travel-agent-prompts-v3"
+PROMPT_VERSION: Final = "travel-agent-prompts-v4"
 # Kept separate because evaluation reports already publish this identifier.
 EVALUATION_PROMPT_VERSION: Final = "evaluation-prompts-v1"
 
@@ -88,7 +88,8 @@ VALIDATOR_SEMANTIC_REVIEW: Final = PromptTemplate(
         "季节或天气与活动不匹配、行程内容与证据描述矛盾。\n"
         "4. 天气备选可执行性：weather_backups 必须是具体可执行的室内场馆"
         "（有明确名称、地址与证据）；第三方攻略网页/文章只能作为参考，"
-        "不能算作有效天气备选。\n"
+        "不能算作有效天气备选。只有预报为降雨/雨雪或天气证据缺失、待确认时才需要"
+        "天气备选；若已有证据摘要明确显示某天为非雨天，不要报告该天缺少天气备选。\n"
         "5. 酒店价格口径：平台返回的酒店 price 可能是最低价房型起价"
         "（例如床位房/单床位），金额偏低不必然是数据异常；应检查行程与预算是否"
         "注明最低价房型起价并核实是否适合出行人数及是否含税，避免把起价当作"
@@ -96,6 +97,8 @@ VALIDATOR_SEMANTIC_REVIEW: Final = PromptTemplate(
         "【职责边界】\n"
         "- 预算加减、时间重叠、日期时区、营业时间计算、链接域名以及证据是否存在/过期"
         "由确定性校验器最终判定；不要代替确定性校验宣布最终通过。\n"
+        "- 证据摘要由确定性流程从已有证据提取，是事实依据；不要提出与证据摘要矛盾的"
+        "缺失、冲突或天气备选问题，也不要编造摘要中不存在的证据。\n"
         "- 不修改输入，不调用工具，不输出审查过程或最终通过结论，只返回结构化 findings。\n"
         "【输出要求】\n"
         "- code 使用简短 snake_case；message 用中文写明具体对象、日期或行程项及原因；"
@@ -105,7 +108,8 @@ VALIDATOR_SEMANTIC_REVIEW: Final = PromptTemplate(
         "- 问题可定位到具体行程项或某一天时填写对应 item_id，否则留空；"
         "不要重复相同问题，没有问题时返回空 findings。\n"
         "行程: {itinerary}\n"
-        "用户请求: {request}"
+        "用户请求: {request}\n"
+        "证据摘要: {evidence}"
     ),
 )
 

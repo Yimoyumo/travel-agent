@@ -83,7 +83,7 @@ def build_item_context(
         if item.kind is ItineraryItemType.HOTEL
         else ""
     )
-    notes = unique_clean(item.notes)
+    notes = unique_clean(item.notes, limit=240)
 
     action_links: list[Markup] = []
     duplicate_url = bool(

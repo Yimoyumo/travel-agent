@@ -721,6 +721,8 @@ ul, ol { padding: 0; list-style: none; }
 
 .trip-footer .btn { flex: 1; }
 .trip-footer .btn-ghost { background: rgba(255, 255, 255, .7); }
+.trip-footer .trip-delete { flex: 0 0 auto; color: var(--muted); }
+.trip-footer .trip-delete:hover { color: var(--coral); }
 
 .trip-progress {
   display: grid;

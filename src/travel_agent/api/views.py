@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import shutil
 from collections.abc import Mapping
+from pathlib import Path
 from typing import Any, TypeVar
 
 from pydantic import BaseModel
@@ -24,6 +26,7 @@ from travel_agent.domain.models import (
     new_id,
 )
 from travel_agent.graph.builder import make_thread_config
+from travel_agent.tools.write_itinerary import resolve_output_dir
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -79,6 +82,44 @@ def _model_or_none(model_type: type[ModelT], value: Any) -> ModelT | None:
         except Exception:
             return None
     return None
+
+
+def delete_trip_storage(
+    *,
+    approval_store: Any,
+    graph: Any,
+    output_root: str,
+    trip_id: str,
+    thread_id: str,
+    values: Mapping[str, Any],
+) -> None:
+    """Delete a trip's checkpoint, approval records and package directory."""
+
+    approval = _model_or_none(ApprovalState, values.get("approval"))
+    approved_dir = (
+        approval.request.params.output_dir
+        if approval is not None and approval.request is not None
+        else None
+    )
+    checkpointer = getattr(graph, "checkpointer", None)
+    delete_thread = getattr(checkpointer, "delete_thread", None)
+    if callable(delete_thread):
+        delete_thread(thread_id)
+    approval_store.delete_trip(trip_id)
+    root = Path(output_root).resolve()
+    targets = {root / trip_id}
+    if approved_dir:
+        targets.add(Path(approved_dir))
+    for target in targets:
+        if not target.exists():
+            continue
+        try:
+            resolved = resolve_output_dir(str(target), output_root)
+        except ValueError:
+            continue
+        if resolved == root or not resolved.is_dir():
+            continue
+        shutil.rmtree(resolved)
 
 
 def build_replan_approval(

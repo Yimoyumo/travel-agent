@@ -125,7 +125,12 @@ onMounted(async () => {
     </div>
 
     <div v-else class="trip-grid">
-      <trip-card v-for="trip in filteredTrips" :key="trip.trip_id" :trip="trip" />
+      <trip-card
+        v-for="trip in filteredTrips"
+        :key="trip.trip_id"
+        :trip="trip"
+        deletable
+      />
     </div>
   </div>
 </template>

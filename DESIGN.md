@@ -222,6 +222,8 @@ flowchart TB
 - `agents/react/loop.py`、`models.py`、`policies.py`：跨 Research/Repair 复用的有界 ReAct 循环、策略与只读工具白名单。
 - `agents/research/gap_loop.py`：Research/Enrich 的确定性 gap 检测、ReAct 补查与结果合并。
 
+删除行程时（`DELETE /trips/{trip_id}`）依次清理 LangGraph 检查点、审批与行程注册记录、`trip_runs`/`trip_run_events` 以及交付包目录；存在 queued/running 后台任务时返回 409，避免与正在执行的写入竞争。
+
 - `agents/research/pipeline.py`、`planning.py`：两阶段并行查数与查询计划。
 - `agents/research/enrichment.py`、`enrichment_legs.py`：最终行程高德增强、交通腿与唤端链接。
 - `agents/research/normalization.py`、`helpers.py`、`routes.py`、`base.py`、`models.py`、`constants.py`：归一化、站点/坐标/路线辅助和状态模型。

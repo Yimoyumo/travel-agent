@@ -93,6 +93,10 @@ export const api = {
     return request(`/trips/${encodeURIComponent(tripId)}`);
   },
 
+  deleteTrip(tripId: string): Promise<void> {
+    return request(`/trips/${encodeURIComponent(tripId)}`, { method: 'DELETE' });
+  },
+
   resumeTrip(tripId: string, payload: ResumePayload, background = true): Promise<TripView> {
     const query = background ? '?background=true' : '';
     return request(`/trips/${encodeURIComponent(tripId)}/resume${query}`, {

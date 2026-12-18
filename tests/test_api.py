@@ -578,3 +578,35 @@ def test_replan_resets_repair_budget_after_blocked_state(tmp_path: Path) -> None
     body = replanned.json()
     assert body["status"] == "awaiting_approval"
     assert body["runtime"]["repair_count"] == 1
+
+
+def test_delete_trip_removes_state_approvals_and_package(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT}).json()
+    trip_id = created["trip_id"]
+    approved = client.post(f"/trips/{trip_id}/resume", json={"decision": "approve"})
+    assert approved.status_code == 200, approved.text
+    package = client.get(f"/trips/{trip_id}/package").json()
+    package_dir = Path(package["output_dir"])
+    assert package_dir.is_dir()
+    assert service.approval_store.list_for_trip(trip_id)
+    assert service.approval_store.get_thread_id(trip_id) == created["thread_id"]
+
+    deleted = client.delete(f"/trips/{trip_id}")
+
+    assert deleted.status_code == 204, deleted.text
+    assert client.get(f"/trips/{trip_id}").status_code == 404
+    assert all(
+        trip["trip_id"] != trip_id for trip in client.get("/trips").json()
+    )
+    assert not package_dir.exists()
+    assert service.approval_store.list_for_trip(trip_id) == []
+    assert service.approval_store.get_thread_id(trip_id) is None
+
+
+def test_delete_unknown_trip_returns_404(tmp_path: Path) -> None:
+    client, _ = _make_client(tmp_path)
+
+    response = client.delete("/trips/trip-does-not-exist")
+
+    assert response.status_code == 404

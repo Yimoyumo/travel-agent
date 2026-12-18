@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -31,7 +31,7 @@ from travel_agent.api.service import (
 from travel_agent.api.trips import _request_id_for_trip
 from travel_agent.config import Settings
 from travel_agent.config import settings as default_settings
-from travel_agent.domain.enums import WorkflowStatus
+from travel_agent.domain.enums import RunStatus, WorkflowStatus
 from travel_agent.services.approval_store import ApprovalStore
 from travel_agent.services.run_coordinator import RunCoordinator
 from travel_agent.services.run_store import TripRun, TripRunStore
@@ -192,6 +192,19 @@ def create_app(
         if spa is not None:
             return spa
         return service.get_trip(trip_id)
+
+    @app.delete("/trips/{trip_id}", status_code=204)
+    def delete_trip(trip_id: str) -> Response:
+        coordinator = _get_coordinator()
+        latest = coordinator.latest_run(trip_id)
+        if latest is not None and latest.status in {RunStatus.QUEUED, RunStatus.RUNNING}:
+            raise HTTPException(
+                status_code=409,
+                detail="行程正在执行，请等待完成后再删除",
+            )
+        service.delete_trip(trip_id)
+        coordinator.store.delete_trip(trip_id)
+        return Response(status_code=204)
 
     @app.post("/trips/{trip_id}/resume", response_model=TripView)
     def resume_trip(

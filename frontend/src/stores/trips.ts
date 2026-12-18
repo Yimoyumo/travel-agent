@@ -373,6 +373,26 @@ export const useTripsStore = defineStore('trips', () => {
     }
   }
 
+  async function deleteTrip(tripId: string): Promise<void> {
+    actionLoading.value = true;
+    actionError.value = null;
+    try {
+      await api.deleteTrip(tripId);
+      trips.value = trips.value.filter((trip) => trip.trip_id !== tripId);
+      if (currentTrip.value?.trip_id === tripId) currentTrip.value = null;
+      closeTripEvents(tripId);
+      delete liveTrips.value[tripId];
+      delete packages.value[tripId];
+      delete packageLoading.value[tripId];
+      delete packageError.value[tripId];
+    } catch (error) {
+      actionError.value = errorMessage(error);
+      throw error;
+    } finally {
+      actionLoading.value = false;
+    }
+  }
+
   async function fetchPackage(tripId: string, force = false): Promise<PackageView | null> {
     if (!force && tripId in packages.value) {
       return packages.value[tripId] ?? null;
@@ -417,6 +437,7 @@ export const useTripsStore = defineStore('trips', () => {
     createTrip,
     resumeTrip,
     replanTrip,
+    deleteTrip,
     fetchPackage,
   };
 });

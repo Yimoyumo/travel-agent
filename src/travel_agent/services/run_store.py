@@ -195,6 +195,20 @@ class TripRunStore:
             ).fetchall()
         return [self._row_to_run(row) for row in rows]
 
+    def delete_trip(self, trip_id: str) -> int:
+        """Delete all runs and run events for a trip; return deleted run count."""
+
+        with self._lock, self._conn:
+            self._conn.execute(
+                "DELETE FROM trip_run_events WHERE trip_id = ?",
+                (trip_id,),
+            )
+            cursor = self._conn.execute(
+                "DELETE FROM trip_runs WHERE trip_id = ?",
+                (trip_id,),
+            )
+        return int(cursor.rowcount or 0)
+
     def list_recoverable_runs(self) -> list[TripRun]:
         """Return queued or interrupted recoverable runs, oldest first."""
 

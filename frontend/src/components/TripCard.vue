@@ -8,11 +8,15 @@ import {
   MapPin,
   Package,
   Shield,
+  Trash2,
   Users,
   Wallet,
 } from '@lucide/vue';
-import { computed } from 'vue';
+import { NPopconfirm, useMessage } from 'naive-ui';
+import { computed, ref } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import type { TripSummary } from '@/api/types';
+import { useTripsStore } from '@/stores/trips';
 import {
   formatDateRange,
   formatMoney,
@@ -24,7 +28,30 @@ import {
 
 const props = defineProps<{
   trip: TripSummary;
+  deletable?: boolean;
 }>();
+
+const tripsStore = props.deletable ? useTripsStore() : null;
+const route = props.deletable ? useRoute() : null;
+const router = props.deletable ? useRouter() : null;
+const message = props.deletable ? useMessage() : null;
+const deleting = ref(false);
+
+async function handleDelete(): Promise<void> {
+  if (!tripsStore || !message || !router || deleting.value) return;
+  deleting.value = true;
+  try {
+    await tripsStore.deleteTrip(props.trip.trip_id);
+    message.success('行程及其交付包已删除');
+    if (route && String(route.params.tripId ?? '') === props.trip.trip_id) {
+      await router.push('/trips');
+    }
+  } catch (error) {
+    message.error(error instanceof Error ? error.message : '删除行程失败');
+  } finally {
+    deleting.value = false;
+  }
+}
 
 const coverClass = computed(() => {
   const names = [
@@ -145,6 +172,19 @@ const statusBadge = computed(() => {
             <eye :size="15" />查看详情
           </router-link>
         </template>
+        <n-popconfirm v-if="deletable" @positive-click="handleDelete">
+          <template #trigger>
+            <button
+              class="btn btn-quiet btn-sm trip-delete"
+              type="button"
+              :disabled="deleting"
+              aria-label="删除行程"
+            >
+              <trash-2 :size="14" />
+            </button>
+          </template>
+          删除这段行程及其交付包？此操作不可撤销。
+        </n-popconfirm>
       </div>
     </div>
   </article>

@@ -202,3 +202,32 @@ def test_run_store_persists_events_after_reopen(tmp_path: Path) -> None:
         assert events[0].event_type == "run_started"
     finally:
         reopened.close()
+
+
+def test_run_store_deletes_trip_runs_and_events(tmp_path: Path) -> None:
+    store = TripRunStore(tmp_path / "runs.sqlite")
+    run = store.create_run(
+        trip_id="trip-delete",
+        thread_id="trip-delete",
+        kind=RunKind.CREATE,
+        payload={"request": {}},
+    )
+    store.append_event(
+        run_id=run.run_id,
+        trip_id=run.trip_id,
+        event_type="run_started",
+        payload={"status": "running"},
+    )
+    other = store.create_run(
+        trip_id="trip-keep",
+        thread_id="trip-keep",
+        kind=RunKind.CREATE,
+        payload={"request": {}},
+    )
+
+    deleted = store.delete_trip("trip-delete")
+
+    assert deleted == 1
+    assert store.get_latest_run("trip-delete") is None
+    assert store.list_events("trip-delete") == []
+    assert store.get_run(other.run_id) is not None

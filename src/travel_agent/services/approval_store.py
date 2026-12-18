@@ -265,6 +265,18 @@ class ApprovalStore:
             ).fetchall()
         return [(str(row[0]), str(row[1])) for row in rows]
 
+    def delete_trip(self, trip_id: str) -> str | None:
+        """Delete a trip registration and all its approvals; return its thread id."""
+
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT thread_id FROM trip_threads WHERE trip_id = ?",
+                (trip_id,),
+            ).fetchone()
+            self._conn.execute("DELETE FROM approvals WHERE trip_id = ?", (trip_id,))
+            self._conn.execute("DELETE FROM trip_threads WHERE trip_id = ?", (trip_id,))
+        return str(row[0]) if row is not None else None
+
     def list_for_trip(self, trip_id: str) -> list[ApprovalRecord]:
         """Return all approvals for one trip in creation order."""
 

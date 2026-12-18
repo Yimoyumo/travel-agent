@@ -34,6 +34,7 @@ from travel_agent.api.views import (
     _snapshot_values,
     apply_fresh_repair_budget,
     build_replan_approval,
+    delete_trip_storage,
 )
 from travel_agent.domain.enums import ApprovalDecision, ApprovalStatus
 from travel_agent.domain.models import (
@@ -222,6 +223,21 @@ class TripsMixin(ViewsMixin):
                 )
                 return self._build_view(trip_id, thread_id, result=result)
             raise ReplanNotAllowedError("当前图不支持从终态重新规划")
+
+    def delete_trip(self, trip_id: str) -> None:
+        """Delete a trip's checkpoint, approvals and generated delivery package."""
+
+        thread_id = self._thread_id(trip_id)
+        with self._lock:
+            snapshot = self._require_state(trip_id, thread_id)
+            delete_trip_storage(
+                approval_store=self.approval_store,
+                graph=self.graph,
+                output_root=self.output_dir,
+                trip_id=trip_id,
+                thread_id=thread_id,
+                values=_snapshot_values(snapshot),
+            )
 
     def list_trips(self) -> list[TripSummary]:
         """List persisted trips registered in the approval store, newest first."""

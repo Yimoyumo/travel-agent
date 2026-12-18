@@ -173,6 +173,17 @@ class PlannerAgent(
         """Return a structured clarification request when constraints are missing."""
 
         request = self.enrich_request(request)
+        if request.clarification_answers:
+            # Older runs could store answers while dropping the matching
+            # constraints. Re-apply them (last answer wins) so they are not
+            # asked again.
+            request = self.apply_clarification_answers(
+                request,
+                [
+                    answer.model_dump(mode="json")
+                    for answer in request.clarification_answers
+                ],
+            )
         constraints = request.constraints
         answered_fields = {
             answer.field for answer in request.clarification_answers
@@ -287,6 +298,17 @@ class PlannerAgent(
 
         constraints_updates: dict[str, Any] = {}
         answers: list[ClarificationAnswer] = list(request.clarification_answers)
+        answer_keys = {
+            (answer.question_id, answer.field, answer.answer) for answer in answers
+        }
+
+        def _record_answer(entry: ClarificationAnswer) -> None:
+            key = (entry.question_id, entry.field, entry.answer)
+            if key in answer_keys:
+                return
+            answer_keys.add(key)
+            answers.append(entry)
+
         default_assumptions: list[str] = list(request.default_assumptions)
         skipped_fields: set[str] = set()
         constraints = request.constraints
@@ -316,7 +338,7 @@ class PlannerAgent(
                     if isinstance(raw_value, str) and raw_value.strip()
                     else "跳过"
                 )
-                answers.append(
+                _record_answer(
                     ClarificationAnswer(
                         question_id=question_id,
                         field=resolved_field,
@@ -384,7 +406,7 @@ class PlannerAgent(
                 )
             else:
                 answer_text = str(normalized)
-            answers.append(
+            _record_answer(
                 ClarificationAnswer(
                     question_id=question_id,
                     field=resolved_field,
@@ -408,6 +430,24 @@ class PlannerAgent(
                 if days_assumption not in default_assumptions:
                     default_assumptions.append(days_assumption)
 
+        resolved_date_range = constraints_updates.get("date_range", constraints.date_range)
+        resolved_trip_days = constraints_updates.get("trip_days", constraints.trip_days)
+        if (
+            isinstance(resolved_date_range, DateRange)
+            and resolved_trip_days is not None
+            and resolved_trip_days != resolved_date_range.days
+        ):
+            constraints_updates["trip_days"] = resolved_date_range.days
+            mismatch_assumption = (
+                f"出行天数 {resolved_trip_days} 天与日期范围 "
+                f"{resolved_date_range.start_date.isoformat()} 至 "
+                f"{resolved_date_range.end_date.isoformat()} 的 "
+                f"{resolved_date_range.days} 天不一致，"
+                f"已按日期范围 {resolved_date_range.days} 天规划。"
+            )
+            if mismatch_assumption not in default_assumptions:
+                default_assumptions.append(mismatch_assumption)
+
         if (
             not constraints_updates
             and len(answers) == len(request.clarification_answers)
@@ -418,12 +458,17 @@ class PlannerAgent(
         try:
             new_constraints = Constraints.model_validate(merged_constraints)
         except Exception:
-            return request.model_copy(
-                update={
-                    "clarification_answers": answers,
-                    "default_assumptions": default_assumptions,
-                }
-            )
+            # Keep every answer that can be applied on its own instead of
+            # discarding all updates because one field conflicts.
+            new_constraints = constraints
+            for field_name, value in constraints_updates.items():
+                try:
+                    trial = Constraints.model_validate(
+                        {**new_constraints.model_dump(), field_name: value}
+                    )
+                except Exception:
+                    continue
+                new_constraints = trial
         return request.model_copy(
             update={
                 "constraints": new_constraints,

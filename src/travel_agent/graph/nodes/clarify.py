@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from langgraph.graph import END
 from langgraph.types import interrupt
 
@@ -10,11 +12,23 @@ from travel_agent.domain.state import ParentState
 from travel_agent.graph.runtime import GraphNodeContext
 
 
+def _with_stored_answers(planner: Any, request: Any) -> Any:
+    """Re-apply recorded clarification answers so constraints stay in sync."""
+
+    answers = getattr(request, "clarification_answers", None)
+    if not answers:
+        return request
+    return planner.apply_clarification_answers(
+        request,
+        [answer.model_dump(mode="json") for answer in answers],
+    )
+
+
 class ClarifyNodes(GraphNodeContext):
     """Clarification node implementations mixed into the graph builder."""
 
     def _clarify_node(self, state: ParentState) -> ParentState:
-        request = state["request"]
+        request = _with_stored_answers(self.planner, state["request"])
         enriched = self.planner.enrich_request(request)
         result = self.planner.clarify(enriched)
         if result.status is AgentStatus.NEEDS_INPUT:
@@ -58,7 +72,7 @@ class ClarifyNodes(GraphNodeContext):
         )
 
     def _ask_clarification_node(self, state: ParentState) -> ParentState:
-        request = state["request"]
+        request = _with_stored_answers(self.planner, state["request"])
         result = self.planner.clarify(request)
         if result.status is not AgentStatus.NEEDS_INPUT:
             runtime = self._runtime(

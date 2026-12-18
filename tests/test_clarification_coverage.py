@@ -24,6 +24,7 @@ from travel_agent.domain import (
     AgentStatus,
     BudgetRange,
     Capability,
+    ClarificationAnswer,
     Constraints,
     DateRange,
     IntercityTransportPreference,
@@ -472,3 +473,145 @@ def test_evaluation_parser_fills_new_defaults_and_skips_clarification() -> None:
         assert constraints.trip_days == constraints.date_range.days
         result = planner.clarify(request)
         assert result.status is AgentStatus.SUCCESS, task.id
+
+
+def test_apply_clarification_answers_reconciles_trip_days_with_date_range() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-days-range-conflict",
+        raw_input="寒假带孩子去厦门玩4天，3个人，预算8000元",
+        constraints=Constraints(
+            destinations=["厦门"],
+            travelers=3,
+            trip_days=4,
+            budget_range=BudgetRange(min_amount=8000, max_amount=8000),
+        ),
+    )
+    questions = planner.clarify(request).clarification_questions
+    assert {"origin", "date_range"} <= {question.field for question in questions}
+
+    updated = planner.apply_clarification_answers(
+        request,
+        {"origin": "上海", "date_range": "2026-12-20..2026-12-24"},
+        questions,
+    )
+
+    constraints = updated.constraints
+    assert constraints.origin == "上海"
+    assert constraints.date_range == DateRange(
+        start_date=date(2026, 12, 20),
+        end_date=date(2026, 12, 24),
+    )
+    assert constraints.trip_days == 5
+    assert any("已按日期范围 5 天规划" in item for item in updated.default_assumptions)
+    remaining = {
+        question.field for question in planner.clarify(updated).clarification_questions
+    }
+    assert "origin" not in remaining
+    assert "date_range" not in remaining
+
+
+def test_apply_clarification_answers_keeps_applicable_fields_on_conflict() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-partial-answers",
+        raw_input="去杭州玩4天",
+        constraints=Constraints(destinations=["杭州"], trip_days=4),
+    )
+    questions = planner.clarify(request).clarification_questions
+
+    updated = planner.apply_clarification_answers(
+        request,
+        {"origin": "上海", "date_range": "不是日期"},
+        questions,
+    )
+
+    assert updated.constraints.origin == "上海"
+    assert updated.constraints.date_range is None
+    assert {
+        question.field for question in planner.clarify(updated).clarification_questions
+    } >= {"date_range"}
+
+
+def test_apply_clarification_answers_is_idempotent() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-idempotent-answers",
+        raw_input="去杭州玩2天，2个人",
+        constraints=Constraints(destinations=["杭州"], travelers=2),
+    )
+    questions = planner.clarify(request).clarification_questions
+    payload = {"origin": "上海", "date_range": "2026-12-20..2026-12-21"}
+
+    first = planner.apply_clarification_answers(request, payload, questions)
+    second = planner.apply_clarification_answers(first, payload, questions)
+
+    assert second.constraints == first.constraints
+    assert len(second.clarification_answers) == len(first.clarification_answers)
+    assert second.default_assumptions == first.default_assumptions
+
+
+def test_clarify_does_not_repeat_stored_answers() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-stored-answers",
+        raw_input="去杭州玩2天，2个人",
+        constraints=Constraints(destinations=["杭州"], travelers=2),
+        clarification_answers=[
+            ClarificationAnswer(question_id="q-origin", field="origin", answer="上海"),
+            ClarificationAnswer(
+                question_id="q-date_range",
+                field="date_range",
+                answer="2026-12-20..2026-12-21",
+            ),
+        ],
+    )
+
+    result = planner.clarify(request)
+
+    fields = {question.field for question in result.clarification_questions}
+    assert "origin" not in fields
+    assert "date_range" not in fields
+
+
+def test_graph_persists_reapplied_stored_answers(tmp_path: Path) -> None:
+    tools = make_fake_tools()
+    gateway = make_gateway(
+        register_tools(tools),
+        idempotency_path=tmp_path / "idem.sqlite",
+        approval_verifier=approval_verifier_for({}),
+    )
+    request = TravelRequest(
+        request_id="req-graph-stored-answers",
+        raw_input="去杭州玩2天，2个人",
+        constraints=Constraints(destinations=["杭州"], travelers=2),
+        clarification_answers=[
+            ClarificationAnswer(question_id="q-origin", field="origin", answer="上海"),
+            ClarificationAnswer(
+                question_id="q-date_range",
+                field="date_range",
+                answer="2026-12-20..2026-12-21",
+            ),
+        ],
+    )
+    with make_builder(
+        gateway,
+        checkpoint_path=tmp_path / "checkpoints.sqlite",
+        output_dir=tmp_path / "output",
+    ) as builder:
+        graph = builder.compile()
+        config = make_thread_config("thread-stored-answers")
+        paused = graph.invoke(create_initial_state(request), config)
+        paused_state = graph.get_state(config)
+        values = paused_state.values["request"]
+
+        assert values.constraints.origin == "上海"
+        assert values.constraints.date_range == DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 21),
+        )
+        clarification = extract_interrupt(paused)
+        assert clarification["type"] == "clarification"
+        fields = {question["field"] for question in clarification["questions"]}
+        assert "origin" not in fields
+        assert "date_range" not in fields

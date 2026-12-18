@@ -46,7 +46,10 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
                 "origin": {"type": "string", "minLength": 1, "description": "出发站/城市。"},
                 "destination": {"type": "string", "minLength": 1, "description": "到达站/城市。"},
                 "date": dict(_DATE_SCHEMA),
-                "seat_type": {"type": "string", "description": "可选席别。"},
+                "seat_type": {
+                    "type": "string",
+                    "description": "可选席别；部分数据源支持，不支持时会显式提示已忽略。",
+                },
             },
             "required": ["origin", "destination", "date"],
             "additionalProperties": False,
@@ -106,16 +109,18 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
     ),
     Capability.WEATHER: ToolSpec(
         name="search-weather",
-        description="使用高德 MCP 查询城市天气与预报（只读）。",
+        description=(
+            "使用高德 MCP 查询城市天气与预报（只读）。"
+            "高德天气工具只接受城市名称，返回其当前可提供的预报日期；"
+            "具体行程日期覆盖情况由确定性天气服务按证据日期核对。"
+        ),
         capability=Capability.WEATHER,
         parameters_schema={
             "type": "object",
             "properties": {
                 "city": {"type": "string", "minLength": 1},
-                "start_date": dict(_DATE_SCHEMA),
-                "days": {"type": "integer", "minimum": 1, "maximum": 7},
             },
-            "required": ["city", "start_date", "days"],
+            "required": ["city"],
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
@@ -197,7 +202,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
                     "description": "每晚最高价格（人民币元）。",
                 },
             },
-            "required": ["city", "check_in", "check_out", "guests"],
+            "required": ["city", "check_in", "check_out"],
             "additionalProperties": False,
         },
         side_effect=SideEffectLevel.READ,
@@ -205,7 +210,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         max_results=20,
         result_items_key="candidates",
         cache_ttl_seconds=600,
-        max_retries=1,
+        max_retries=0,
     ),
     Capability.TICKET: ToolSpec(
         name="search-tickets",
@@ -226,7 +231,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         max_results=20,
         result_items_key="candidates",
         cache_ttl_seconds=600,
-        max_retries=1,
+        max_retries=0,
     ),
     Capability.WEB: ToolSpec(
         name="search-web",

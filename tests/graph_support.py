@@ -338,7 +338,7 @@ def make_fake_tools(
             "start_date": {"type": "string"},
             "days": {"type": "integer"},
         },
-        required=["city", "start_date", "days"],
+        required=["city"],
         default_response=weather_response
         or {"city": "杭州", "condition": "晴", "temperature": 18},
         max_retries=0,

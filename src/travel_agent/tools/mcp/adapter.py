@@ -41,7 +41,7 @@ from travel_agent.tools.mcp.params import (
     normalize_canonical_params,
     validate_canonical_params,
 )
-from travel_agent.tools.mcp.queries import build_query
+from travel_agent.tools.mcp.queries import annotate_dropped_params, build_query
 from travel_agent.tools.mcp.specs import (
     _CANONICAL_SPECS,
     CANONICAL_TOOL_BY_CAPABILITY,
@@ -101,12 +101,14 @@ class MCPToolAdapter:
         server_names: Sequence[str] | None = None,
         now: Any | None = None,
         native_registry: ToolRegistry | None = None,
+        discovery_timeout_seconds: float = 30.0,
     ) -> None:
         self.client = client
         self.settings = settings
         self._server_names = list(server_names) if server_names is not None else None
         self._now = now if callable(now) else utc_now
         self._native_registry = native_registry
+        self.discovery_timeout_seconds = max(0.1, float(discovery_timeout_seconds))
         self.discovery: MCPDiscoveryResult | None = None
         self._discovery_lock: asyncio.Lock | None = None
         self._discovery_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -161,7 +163,10 @@ class MCPToolAdapter:
         for raw_server in self._resolve_server_names():
             server_name = raw_server or "default"
             try:
-                tools = await self._get_tools_for_server(raw_server)
+                tools = await asyncio.wait_for(
+                    self._get_tools_for_server(raw_server),
+                    timeout=self.discovery_timeout_seconds,
+                )
             except Exception as exc:  # noqa: BLE001 - isolate broken servers at startup
                 error = classify_mcp_error(exc, server_name=server_name)
                 failed_servers[server_name] = f"{error.code}: {error.message}"
@@ -335,6 +340,9 @@ class MCPToolAdapter:
 
         spec = _CANONICAL_SPECS[capability]
         query = build_query(capability, resolved_params)
+        loop = asyncio.get_running_loop()
+        headroom = min(0.25, spec.timeout_seconds * 0.1)
+        deadline = loop.time() + max(0.1, spec.timeout_seconds - headroom)
         city_param = resolved_params.get("city")
         if not isinstance(city_param, str):
             city_param = resolved_params.get("destination")
@@ -345,16 +353,26 @@ class MCPToolAdapter:
         first_provider: str | None = None
         last_error: ToolError | None = None
 
-        for binding in bindings:
+        for index, binding in enumerate(bindings):
             if first_provider is None:
                 first_provider = binding.provider
+            remaining_bindings = max(1, len(bindings) - index)
+            remaining_budget = deadline - loop.time()
+            binding_timeout = max(0.05, remaining_budget / remaining_bindings)
+            dropped: list[str] = []
             try:
                 arguments = map_canonical_params(
                     capability,
                     resolved_params,
                     binding.input_schema,
+                    dropped=dropped,
                 )
-                raw = await _invoke_mcp_tool(binding.tool, arguments)
+                if capability is Capability.ROUTE:
+                    dropped = [key for key in dropped if key != "mode"]
+                raw = await asyncio.wait_for(
+                    _invoke_mcp_tool(binding.tool, arguments),
+                    timeout=binding_timeout,
+                )
                 is_error, error_message = _result_is_error(raw)
                 if is_error:
                     raise ToolFailure(
@@ -371,6 +389,11 @@ class MCPToolAdapter:
                         )
                     )
                 warnings = list(binding.schema_warnings)
+                if dropped:
+                    warnings.append(
+                        f"MCP 工具 {binding.server_name}/{binding.tool_name} 不支持参数 "
+                        f"{', '.join(dict.fromkeys(dropped))}，已忽略"
+                    )
                 fallback_from = first_provider if first_provider != binding.provider else None
                 if fallback_from is not None and attempts:
                     previous = attempts[-1]
@@ -382,7 +405,7 @@ class MCPToolAdapter:
                     raw,
                     provider=binding.provider,
                     capability=capability,
-                    query=query,
+                    query=annotate_dropped_params(query, dropped),
                     fetched_at=fetched_at,
                     ttl=ttl,
                     status=EvidenceStatus.LIVE,
@@ -399,17 +422,18 @@ class MCPToolAdapter:
                     tool_name=binding.tool_name,
                 )
                 last_error = error
-                attempts.append(
-                    {
-                        "provider": binding.provider,
-                        "server": binding.server_name,
-                        "tool": binding.tool_name,
-                        "layer": error.layer.value,
-                        "code": error.code,
-                        "message": error.message,
-                        "retryable": error.retryable,
-                    }
-                )
+                attempt: dict[str, Any] = {
+                    "provider": binding.provider,
+                    "server": binding.server_name,
+                    "tool": binding.tool_name,
+                    "layer": error.layer.value,
+                    "code": error.code,
+                    "message": error.message,
+                    "retryable": error.retryable,
+                }
+                if dropped:
+                    attempt["ignored_params"] = list(dict.fromkeys(dropped))
+                attempts.append(attempt)
                 continue
 
         if last_error is not None:

@@ -39,7 +39,14 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
             "departure_date",
             "出发日期",
         ),
-        "seat_type": ("seat_type", "seatType", "seat", "type", "座位类型"),
+        "seat_type": (
+            "seat_type",
+            "seatType",
+            "seat",
+            "type",
+            "seat_class_name",
+            "座位类型",
+        ),
     },
     Capability.ROUTE: {
         "origin": ("origin", "from", "start", "source", "origin_location"),

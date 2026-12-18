@@ -137,6 +137,13 @@ export function budgetCategoryLabel(category: string): string {
   return BUDGET_LABELS[category] ?? category;
 }
 
+export function budgetVerdict(
+  budget: { within_budget?: boolean | null } | null | undefined,
+): boolean | null {
+  if (!budget) return null;
+  return typeof budget.within_budget === 'boolean' ? budget.within_budget : null;
+}
+
 export function statusCategory(status: WorkflowStatus): 'planning' | 'reviewing' | 'completed' | 'closed' {
   if (status === 'awaiting_approval') return 'reviewing';
   if (status === 'completed') return 'completed';

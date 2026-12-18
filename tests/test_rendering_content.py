@@ -95,6 +95,20 @@ def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
     assert "已预订" not in html_output
 
 
+def test_budget_with_unknown_costs_renders_pending_verdict() -> None:
+    itinerary = make_cost_mixed_itinerary()
+    budget = itinerary.budget.model_copy(update={"within_budget": None})
+    itinerary = itinerary.model_copy(update={"budget": budget})
+
+    markdown = render_itinerary_markdown(itinerary)
+    html_output = render_itinerary_html(itinerary)
+
+    assert "预算是否足够待确认（仍有 1 项待确认）" in markdown
+    assert "预算是否足够待确认（仍有 1 项待确认）" in html_output
+    assert "预算待确认" in html_output
+    assert "在预算内" not in html_output
+
+
 def test_weather_out_of_range_shows_explicit_warning_in_markdown_and_html() -> None:
     itinerary = make_itinerary()
     evidence = make_weather_evidence(

@@ -67,15 +67,62 @@ def _summarize_candidates(
     return "\n".join(lines) or "无"
 
 
-def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str:
-    """Serialize evidence ids and titles for the proposal prompt."""
+def _weather_evidence_detail(item: Evidence) -> str:
+    """Format concise forecast dates and conditions for weather evidence."""
 
+    data = item.data
+    date_text = (
+        data.get("date")
+        or data.get("forecast_date")
+        or data.get("start_date")
+        or ""
+    )
+    day_weather = (
+        data.get("dayweather")
+        or data.get("day_weather")
+        or data.get("weather")
+        or data.get("condition")
+        or ""
+    )
+    night_weather = data.get("nightweather") or data.get("night_weather") or ""
+    day_text = str(day_weather).strip()
+    night_text = str(night_weather).strip()
+    if day_text and night_text and night_text != day_text:
+        description = f"{day_text}/{night_text}"
+    else:
+        description = day_text or night_text
+    return " ".join(part for part in (str(date_text).strip(), description) if part)
+
+
+def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str:
+    """Serialize evidence ids and titles, prioritizing weather forecasts."""
+
+    weather_items = [
+        item for item in evidence if item.capability is Capability.WEATHER
+    ][:12]
+    weather_ids = {item.evidence_id for item in weather_items}
+    other_items = [
+        item
+        for item in evidence
+        if not (
+            item.capability is Capability.WEATHER
+            and item.evidence_id in weather_ids
+        )
+    ]
+    selected = [*weather_items, *other_items[: max(0, limit - len(weather_items))]]
     lines: list[str] = []
-    for item in evidence[:limit]:
+    for item in selected:
         title = item.title or ""
-        lines.append(f"{item.evidence_id} | {item.capability.value} | {title}")
-    if len(evidence) > limit:
-        lines.append(f"... 其余 {len(evidence) - limit} 条证据省略")
+        if item.capability is Capability.WEATHER:
+            detail = _weather_evidence_detail(item)
+            lines.append(
+                f"{item.evidence_id} | {item.capability.value} | {title} | {detail}"
+            )
+        else:
+            lines.append(f"{item.evidence_id} | {item.capability.value} | {title}")
+    remaining = len(evidence) - len(selected)
+    if remaining > 0:
+        lines.append(f"... 其余 {remaining} 条证据省略")
     return "\n".join(lines) or "无"
 
 

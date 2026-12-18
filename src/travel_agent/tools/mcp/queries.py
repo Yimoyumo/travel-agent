@@ -3,10 +3,22 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from travel_agent.domain.enums import Capability
+
+
+def annotate_dropped_params(query: str, dropped: Sequence[str]) -> str:
+    """Append ignored parameter names to a query for audit provenance."""
+
+    unique = list(dict.fromkeys(name for name in dropped if name))
+    if not unique:
+        return query
+    suffix = f"未传给 MCP 工具: {', '.join(unique)}"
+    if not query:
+        return f"（{suffix}）"
+    return f"{query}（{suffix}）"
 
 
 def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
@@ -24,7 +36,14 @@ def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
             f"{json.dumps(params.get('destination'), ensure_ascii=False, sort_keys=True)}"
         )
     if capability is Capability.WEATHER:
-        return f"{params.get('city', '')} {params.get('start_date', '')} {params.get('days', '')}d"
+        parts = [str(params.get("city", "")).strip()]
+        start_date = params.get("start_date")
+        if start_date not in (None, ""):
+            parts.append(str(start_date))
+        days = params.get("days")
+        if days not in (None, ""):
+            parts.append(f"{days}d")
+        return " ".join(part for part in parts if part)
     if capability is Capability.POI:
         return f"{params.get('city', '')} {params.get('keyword', '')}".strip()
     if capability is Capability.HOTEL:

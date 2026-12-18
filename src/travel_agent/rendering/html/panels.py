@@ -57,7 +57,7 @@ def build_budget_context(itinerary: Itinerary) -> dict[str, Any]:
     within_text = budget_status_text(budget, unconfirmed_count)
     within_class = " is-over" if budget.within_budget is False else ""
     if budget.within_budget is None:
-        verdict_pill_text = "未设置上限"
+        verdict_pill_text = "未设置上限" if budget.limit is None else "预算待确认"
     elif budget.within_budget:
         verdict_pill_text = "在预算内"
     else:

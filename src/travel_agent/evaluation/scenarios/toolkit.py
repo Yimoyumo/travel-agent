@@ -78,7 +78,7 @@ def build_task_toolkit(task: EvalTask, request: TravelRequest, work_dir: Path) -
             "start_date": {"type": "string"},
             "days": {"type": "integer"},
         },
-        required=["city", "start_date", "days"],
+        required=["city"],
         default_response={"city": dest, "condition": "晴", "temperature": 12},
         max_retries=0,
     )

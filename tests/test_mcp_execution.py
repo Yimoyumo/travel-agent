@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import httpx
 import pytest
 from langchain_core.tools import ToolException
@@ -23,9 +26,11 @@ from travel_agent.tools import (
     ToolGateway,
     ToolRegistry,
 )
+from travel_agent.tools.mcp.specs import _CANONICAL_SPECS
 from travel_agent.tools.mcp_adapter import (
     MCPToolAdapter,
     classify_mcp_error,
+    validate_canonical_params,
 )
 
 
@@ -386,3 +391,209 @@ def test_settings_flag_used_for_server_resolution() -> None:
     # Settings is optional; connections on the client take precedence when present.
     adapter = MCPToolAdapter(client, settings=Settings(train_mcp_url="https://train.example/mcp"))
     assert adapter._resolve_server_names() == ["train"]
+
+
+async def test_weather_canonical_schema_accepts_only_real_city_param() -> None:
+    validate_canonical_params(Capability.WEATHER, {"city": "杭州"})
+    with pytest.raises(ToolFailure) as exc_info:
+        validate_canonical_params(
+            Capability.WEATHER,
+            {"city": "杭州", "start_date": "2026-12-20", "days": 2},
+        )
+    assert exc_info.value.error.layer is ErrorLayer.PARAMETER
+    assert exc_info.value.error.code == "invalid_parameters"
+
+    weather_tool = FakeMCPTool(
+        "maps_weather",
+        _object_schema({"city": {"type": "string"}}, ["city"]),
+        description="天气查询",
+        responses=[{"forecasts": [{"date": "2026-12-20", "text": "晴"}]}],
+    )
+    client = FakeMCPClient({"amap": [weather_tool]})
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["amap"])
+    discovery = await adapter.discover()
+    assert not any("maps_weather" in warning for warning in discovery.warnings)
+    result = await adapter.execute(Capability.WEATHER, {"city": "杭州"})
+    assert weather_tool.calls == [{"city": "杭州"}]
+    assert result["query"] == "杭州"
+    assert result["warnings"] == []
+
+
+async def test_ignored_train_seat_type_is_surfaced_in_warning_and_query() -> None:
+    train_tool = FakeMCPTool(
+        "train.query_train_tickets",
+        _object_schema(
+            {
+                "from_city": {"type": "string"},
+                "to_city": {"type": "string"},
+                "date": {"type": "string"},
+            },
+            ["from_city", "to_city", "date"],
+        ),
+        description="12306 火车票查询",
+        responses=[{"trains": [{"train_no": "G7301", "price": 73}]}],
+    )
+    client = FakeMCPClient({"train": [train_tool]})
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["train"])
+    result = await adapter.execute(
+        Capability.TRAIN,
+        {
+            "origin": "上海",
+            "destination": "杭州",
+            "date": "2026-12-20",
+            "seat_type": "二等座",
+        },
+    )
+    assert train_tool.calls == [
+        {"from_city": "上海", "to_city": "杭州", "date": "2026-12-20"}
+    ]
+    assert any("不支持参数 seat_type" in warning for warning in result["warnings"])
+    assert "未传给 MCP 工具: seat_type" in result["query"]
+
+
+async def test_trip_hotel_fallback_reports_dropped_fliggy_filters() -> None:
+    fliggy_hotel = FakeMCPTool(
+        "search_hotel",
+        _object_schema(
+            {
+                "dest_name": {"type": "string"},
+                "key_words": {"type": "string"},
+                "max_price": {"type": "integer"},
+                "check_in_date": {"type": "string"},
+                "check_out_date": {"type": "string"},
+            },
+            ["dest_name"],
+        ),
+        description="Fliggy hotel search",
+        responses=[ToolException("fliggy timeout")],
+    )
+    trip_hotel = FakeMCPTool(
+        "search_hotels",
+        _object_schema(
+            {
+                "city": {"type": "string"},
+                "check_in": {"type": "string"},
+                "check_out": {"type": "string"},
+                "guests": {"type": "integer"},
+            },
+            ["city"],
+        ),
+        description="Trip.com hotel search",
+        responses=[{"hotels": [{"hotel_id": "trip-1", "hotel_name": "Trip 酒店", "price": 400}]}],
+    )
+    client = FakeMCPClient({"fliggy": [fliggy_hotel], "trip": [trip_hotel]})
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["fliggy", "trip"])
+    result = await adapter.execute(
+        Capability.HOTEL,
+        {
+            "city": "杭州",
+            "check_in": "2026-12-20",
+            "check_out": "2026-12-22",
+            "guests": 2,
+            "key_words": "西湖",
+            "max_price": 500,
+        },
+    )
+    assert result["provider"] == "trip.com"
+    assert result["fallback_from"] == "fliggy"
+    assert trip_hotel.calls == [
+        {
+            "city": "杭州",
+            "check_in": "2026-12-20",
+            "check_out": "2026-12-22",
+            "guests": 2,
+        }
+    ]
+    warnings: list[str] = result["warnings"]
+    assert any(
+        "不支持参数 key_words, max_price" in warning for warning in warnings
+    )
+    assert "未传给 MCP 工具: key_words, max_price" in result["query"]
+
+
+async def test_slow_primary_binding_times_out_and_falls_back(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SlowMCPTool(FakeMCPTool):
+        async def ainvoke(self, arguments: dict[str, Any]) -> Any:
+            self.calls.append(dict(arguments))
+            await asyncio.sleep(0.3)
+            return {"hotels": []}
+
+    fliggy_hotel = SlowMCPTool(
+        "search_hotel",
+        _object_schema(
+            {
+                "dest_name": {"type": "string"},
+                "check_in_date": {"type": "string"},
+                "check_out_date": {"type": "string"},
+            },
+            ["dest_name"],
+        ),
+        description="Fliggy hotel search",
+    )
+    trip_hotel = FakeMCPTool(
+        "search_hotels",
+        _object_schema(
+            {
+                "city": {"type": "string"},
+                "check_in": {"type": "string"},
+                "check_out": {"type": "string"},
+                "guests": {"type": "integer"},
+            },
+            ["city"],
+        ),
+        description="Trip.com hotel search",
+        responses=[{"hotels": [{"hotel_id": "trip-1", "hotel_name": "Trip 酒店", "price": 400}]}],
+    )
+    monkeypatch.setitem(
+        _CANONICAL_SPECS,
+        Capability.HOTEL,
+        _CANONICAL_SPECS[Capability.HOTEL].model_copy(update={"timeout_seconds": 0.5}),
+    )
+    client = FakeMCPClient({"fliggy": [fliggy_hotel], "trip": [trip_hotel]})
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["fliggy", "trip"])
+    result = await adapter.execute(
+        Capability.HOTEL,
+        {
+            "city": "杭州",
+            "check_in": "2026-12-20",
+            "check_out": "2026-12-22",
+            "guests": 2,
+        },
+    )
+    assert result["provider"] == "trip.com"
+    assert result["fallback_from"] == "fliggy"
+    assert any("超时" in warning for warning in result["warnings"])
+    assert len(trip_hotel.calls) == 1
+
+
+async def test_discovery_timeout_isolates_hanging_server() -> None:
+    class HangingClient(FakeMCPClient):
+        async def get_tools(self, *, server_name: str | None = None) -> list[Any]:
+            if server_name == "trip":
+                await asyncio.sleep(0.3)
+            return await super().get_tools(server_name=server_name)
+
+    train_tool = FakeMCPTool(
+        "query_trains",
+        _object_schema(
+            {
+                "origin": {"type": "string"},
+                "destination": {"type": "string"},
+                "date": {"type": "string"},
+            },
+            ["origin", "destination", "date"],
+        ),
+        description="12306 train search",
+    )
+    client = HangingClient({"train": [train_tool], "trip": []})
+    adapter = MCPToolAdapter(
+        client,
+        server_names=["train", "trip"],
+        discovery_timeout_seconds=0.05,
+    )
+    discovery = await adapter.discover()
+    assert "trip" in discovery.failed_servers
+    assert "timeout" in discovery.failed_servers["trip"]
+    assert discovery.bindings[Capability.TRAIN][0].server_name == "train"

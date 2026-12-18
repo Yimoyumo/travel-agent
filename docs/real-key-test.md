@@ -1,6 +1,22 @@
 # 真实 Key 端到端测试报告
 
-> 说明：本文记录 2026-12-15 当时的真实 Key 回归结果，保留为历史记录。后续迭代已新增 `enrich` 高德增强节点、交互式 HTML（Jinja2 模板 + 内联 CSS/JS）、ICS 日历、费用未知/免费区分与雨天备选等能力；当前默认交付包为 8 个文件（新增 `itinerary.html`、`itinerary.ics`），最新结构与检查方式见 `README.md`、`DESIGN.md` 与 `AGENTS.md`。
+> 说明：本文记录 2026-12-15 与 2026-12-18 的真实 Key 回归结果。2026-12-18 为 P0 修复后的最新端到端回归；2026-12-15 条目保留为历史记录。当前默认交付包为 8 个文件（含 `itinerary.html`、`itinerary.ics`），最新结构与检查方式见 `README.md`、`DESIGN.md` 与 `AGENTS.md`。
+
+## 最新回归：2026-12-18
+
+- 请求：`2026年12月19日从上海去杭州玩2天，2人，预算3000元，高铁往返，市内公交，轻松节奏，喜欢自然风光`
+- 方式：FastAPI 后台任务 `POST /trips?background=true`，真实 DeepSeek + 真实 MCP（12306、高德、飞猪、Trip.com、Tavily）
+- 结果：约 181 秒到达 `awaiting_approval`（revision 2）；确定性校验与语义校验 `pass`，`hard_errors=0`、`warnings=7`；证据 892 条、候选 184 个
+- 预算语义：`total=0.0`、`within_budget=null`、`unconfirmed_count=5`，不再在全部费用未知时误判“预算内”
+- 修复链路：revision 1 校验失败后自动修复仅执行 1 次；revision 2 校验通过并生成新审批；修复后的 `item_id`、交通时刻、风险/待确认与预算保持一致
+- 天气口径：第 1 天大雨使用真实预报并附室内备选；第 2 天预报为多云/晴，修复提案中的 `add_weather_backup` 被确定性拒绝，未再写入“第 2 天有雨”伪事实
+- 工具隔离：审计记录确认 ReAct 使用原生只读 MCP 工具（如 `search_hotel`、`search_poi`、`search_train`、`maps_geo` 等）；`/tools/status` 基于 discovery binding 如实标记 `ticket` 不可用；审批前无 `save-itinerary` 调用
+- 审批与交付：批准后 `status=completed`、8 文件交付包生成；`file_entries` 中 7 个内容文件 SHA-256 与大小全部匹配，`content_hash` 与审批参数一致；重启服务后仍可读取 `completed/approved` 状态与 8 文件交付包
+- 已知软警告：语义校验仍提出酒店离景点较远、第 1 天雨天备选与主行程场馆重复、第 2 天缺少到杭州西站的可验证通勤段、杭州西站坐标偏差、自然风光比例偏少等 7 条 `warnings`，均不阻塞审批且已保留在交付包中
+
+---
+
+## 历史回归：2026-12-15
 
 - 测试日期：2026-12-15
 - 测试方式：真实 MCP + DeepSeek API + FastAPI 跨进程恢复

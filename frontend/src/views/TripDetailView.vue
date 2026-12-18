@@ -22,6 +22,7 @@ import TripSubnav from '@/components/TripSubnav.vue';
 import { useTripsStore } from '@/stores/trips';
 import {
   budgetCategoryLabel,
+  budgetVerdict,
   formatMoney,
   statusCategory,
   tripDayCount,
@@ -115,14 +116,7 @@ const budgetPercent = computed(() => {
   if (!budget.value || !budget.value.limit) return null;
   return Math.min(100, Math.round((budget.value.total / budget.value.limit) * 100));
 });
-const withinBudget = computed(() => {
-  if (!budget.value) return null;
-  if (budget.value.within_budget !== null && budget.value.within_budget !== undefined) {
-    return budget.value.within_budget;
-  }
-  if (budget.value.limit) return budget.value.total <= budget.value.limit;
-  return null;
-});
+const withinBudget = computed(() => budgetVerdict(budget.value));
 
 const statusIndex = computed(() => {
   const status = effectiveStatus.value;

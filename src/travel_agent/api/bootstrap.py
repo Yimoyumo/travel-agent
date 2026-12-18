@@ -17,6 +17,7 @@ from travel_agent.domain.enums import (
     Capability,
     ErrorLayer,
 )
+from travel_agent.graph.runtime import run_coroutine_sync
 from travel_agent.services.approval_store import ApprovalRecord, ApprovalStore
 from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.services.metrics import MetricsRecorder
@@ -24,6 +25,7 @@ from travel_agent.tools.base import ToolContext, ToolError, ToolFailure, ToolSpe
 from travel_agent.tools.gateway import ToolGateway
 from travel_agent.tools.mcp_adapter import (
     CANONICAL_TOOL_BY_CAPABILITY,
+    MCPDiscoveryResult,
     MCPToolAdapter,
     canonical_tool_specs,
 )
@@ -99,6 +101,7 @@ class BootstrapMixin:
     approval_store: ApprovalStore
     tool_availability: dict[str, dict[str, Any]]
     mcp_adapter: MCPToolAdapter | None
+    _mcp_server_reasons: dict[str, str | None]
     registry: ToolRegistry
     gateway: ToolGateway
     metrics: MetricsRecorder
@@ -154,6 +157,7 @@ class BootstrapMixin:
         available_servers = [
             name for name, reason in server_reasons.items() if reason is None
         ]
+        self._mcp_server_reasons = dict(server_reasons)
 
         if mcp_client is not None:
             connections = getattr(mcp_client, "connections", None)
@@ -176,6 +180,7 @@ class BootstrapMixin:
                 for name in available_servers:
                     server_reasons[name] = f"MCP 连接配置无效: {exc}"
                 available_servers = []
+                self._mcp_server_reasons = dict(server_reasons)
         else:
             client = None
             adapter_server_names = None
@@ -189,6 +194,8 @@ class BootstrapMixin:
                 native_registry=registry,
             )
         self.mcp_adapter = adapter
+        if mcp_client is not None:
+            self._mcp_server_reasons = dict(server_reasons)
 
         capability_available: dict[Capability, bool] = {}
         for capability, servers in _CAPABILITY_SERVERS.items():
@@ -236,6 +243,62 @@ class BootstrapMixin:
                 ),
             )
             registry.register(spec, handler)
+
+    def _update_tool_availability_from_discovery(
+        self,
+        discovery: MCPDiscoveryResult,
+    ) -> None:
+        """Refresh capability availability from actual discovered MCP bindings."""
+
+        server_reasons = self._mcp_server_reasons or self._server_availability()
+        for capability, servers in _CAPABILITY_SERVERS.items():
+            bindings = discovery.bindings.get(capability, [])
+            if bindings:
+                self.tool_availability[capability.value] = {
+                    "available": True,
+                    "servers": list(
+                        dict.fromkeys(binding.server_name for binding in bindings)
+                    ),
+                    "reason": None,
+                }
+                continue
+            configured = [server for server in servers if server_reasons.get(server) is None]
+            parts: list[str] = []
+            if configured:
+                parts.append(
+                    f"MCP discovery 未发现可用于 {capability.value} 的工具"
+                    f"（已配置服务器: {', '.join(configured)}）"
+                )
+            else:
+                parts.extend(
+                    f"{server}: {server_reasons.get(server) or '未连接'}"
+                    for server in servers
+                )
+            for server in servers:
+                failed = discovery.failed_servers.get(server)
+                if failed:
+                    parts.append(f"{server} 发现失败: {failed}")
+            self.tool_availability[capability.value] = {
+                "available": False,
+                "servers": [],
+                "reason": "; ".join(dict.fromkeys(parts)),
+                "status": "unavailable",
+            }
+
+    async def discover_mcp_tools(self) -> MCPDiscoveryResult | None:
+        """Discover MCP tools and update discovery-backed availability."""
+
+        if self.mcp_adapter is None:
+            return None
+        discovery = await self.mcp_adapter.discover()
+        self._update_tool_availability_from_discovery(discovery)
+        return discovery
+
+    def ensure_mcp_discovery(self) -> None:
+        """Warm MCP discovery before a graph run that may call read tools."""
+
+        if self.mcp_adapter is not None and self.mcp_adapter.discovery is None:
+            run_coroutine_sync(self.discover_mcp_tools())
 
     def _make_mcp_handler(
         self,

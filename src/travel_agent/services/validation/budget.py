@@ -55,7 +55,7 @@ def _check_budget(
                     suggested_fix="重新计算预算并更新 within_budget 字段",
                 )
             )
-        if not computed.within_budget:
+        if computed.within_budget is False:
             overrun = budget_overrun(computed)
             issues.append(
                 _issue(

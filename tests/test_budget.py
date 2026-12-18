@@ -161,7 +161,7 @@ def test_budget_excludes_unconfirmed_cost_lines_and_tracks_labels() -> None:
 
     assert budget.total == 100.0
     assert budget.per_person == 50.0
-    assert budget.within_budget is True
+    assert budget.within_budget is None
     assert budget.unconfirmed_count == 3
     assert budget.unconfirmed_labels == ["待确认博物馆", "待确认餐厅"]
     assert budget.lines == lines
@@ -169,8 +169,14 @@ def test_budget_excludes_unconfirmed_cost_lines_and_tracks_labels() -> None:
     recalculated = recalculate_budget(budget, travelers=4)
     assert recalculated.total == 100.0
     assert recalculated.per_person == 25.0
+    assert recalculated.within_budget is None
     assert recalculated.unconfirmed_count == 3
     assert recalculated.unconfirmed_labels == ["待确认博物馆", "待确认餐厅"]
+
+    over_limit = calculate_budget(lines, travelers=2, limit=50.0)
+    assert over_limit.total == 100.0
+    assert over_limit.within_budget is False
+    assert over_limit.unconfirmed_count == 3
 
 
 def test_budget_keeps_known_free_lines_without_counting_them_as_unconfirmed() -> None:
@@ -192,6 +198,34 @@ def test_budget_keeps_known_free_lines_without_counting_them_as_unconfirmed() ->
     assert budget.unconfirmed_count == 0
     assert budget.unconfirmed_labels == []
     assert len(budget.lines) == 1
+
+
+def test_budget_validation_does_not_report_overrun_when_unknown_costs_pending() -> None:
+    from travel_agent.services.validation.budget import _check_budget
+
+    budget = calculate_budget(
+        [
+            _line(50.0, quantity=2),
+            BudgetLine(
+                category=BudgetCategory.ACCOMMODATION,
+                label="待确认酒店",
+                amount=0.0,
+                quantity=1,
+                cost_known=False,
+            ),
+        ],
+        travelers=2,
+        limit=500.0,
+    )
+    assert budget.within_budget is None
+    issues = _check_budget(
+        _itinerary(budget),
+        travelers=2,
+        limit=500.0,
+        tolerance=0.01,
+    )
+    assert not any(issue.code == "budget_overrun" for issue in issues)
+    assert not any(issue.code == "budget_status_mismatch" for issue in issues)
 
 
 def test_budget_rejects_non_positive_travelers() -> None:

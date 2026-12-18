@@ -167,8 +167,10 @@ def budget_status_text(budget: Budget, unconfirmed_count: int) -> str:
     """Return the rendered budget judgment text including pending caveats."""
 
     if unconfirmed_count > 0:
-        if budget.within_budget is None:
+        if budget.limit is None:
             return f"未设置预算上限（仍有 {unconfirmed_count} 项待确认）"
+        if budget.within_budget is None:
+            return f"预算是否足够待确认（仍有 {unconfirmed_count} 项待确认）"
         if budget.within_budget:
             return f"已知费用在预算范围内（仍有 {unconfirmed_count} 项待确认）"
         return f"已知费用超出预算（仍有 {unconfirmed_count} 项待确认）"

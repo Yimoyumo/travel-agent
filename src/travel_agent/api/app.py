@@ -154,7 +154,8 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/tools/status")
-    def tools_status() -> dict[str, object]:
+    async def tools_status() -> dict[str, object]:
+        await service.discover_mcp_tools()
         return {
             "registered": service.registry.names(),
             "availability": service.tool_availability,

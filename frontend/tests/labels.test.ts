@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { TripSummary } from '@/api/types';
 import TripCard from '@/components/TripCard.vue';
 import {
+  budgetVerdict,
   filterCategory,
   formatDateRange,
   formatMoney,
@@ -34,6 +35,13 @@ describe('labels utilities', () => {
     expect(tripDayCount({ trip_days: 5, start_date: null, end_date: null })).toBe(5);
     expect(infoStatusTone('live_verified')).toBe('pill-teal');
     expect(infoStatusTone('estimated')).toBe('pill-orange');
+  });
+
+  it('keeps unknown budget verdict as pending instead of inferring from total', () => {
+    expect(budgetVerdict({ within_budget: null })).toBeNull();
+    expect(budgetVerdict({ within_budget: true })).toBe(true);
+    expect(budgetVerdict({ within_budget: false })).toBe(false);
+    expect(budgetVerdict(null)).toBeNull();
   });
 });
 

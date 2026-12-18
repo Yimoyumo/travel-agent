@@ -159,8 +159,15 @@ def map_canonical_params(
     capability: Capability,
     params: Mapping[str, Any],
     mcp_schema: Mapping[str, Any],
+    *,
+    dropped: list[str] | None = None,
 ) -> dict[str, Any]:
-    """Translate canonical tool parameters into MCP tool arguments and validate."""
+    """Translate canonical tool parameters into MCP tool arguments and validate.
+
+    Parameters accepted by the canonical schema but absent from the concrete
+    MCP tool schema are recorded in ``dropped`` instead of disappearing
+    silently, so callers can surface them in warnings and query provenance.
+    """
 
     params = normalize_canonical_params(capability, params)
     compatibility = check_schema_compatibility(capability, mcp_schema)
@@ -194,6 +201,8 @@ def map_canonical_params(
         target = compatibility.property_map.get(canonical_key)
         if target is None:
             if properties:
+                if dropped is not None:
+                    dropped.append(canonical_key)
                 continue
             target = canonical_key
         prop_schema = properties.get(target)

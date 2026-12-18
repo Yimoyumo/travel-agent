@@ -38,6 +38,7 @@ from travel_agent.domain.models import (
 from travel_agent.domain.protocols import ResearchTask
 from travel_agent.services.budget import calculate_budget
 from travel_agent.services.scheduler import CHINA_TZ, normalize_datetime
+from travel_agent.services.weather import extract_weather_forecasts, is_rainy_weather
 
 _TIME_RE = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 _ADDRESS_KEYS: tuple[str, ...] = (
@@ -471,9 +472,7 @@ def _apply_operation(
             end_at=end_at,
             city=candidate.city or item.city,
         )
-        updated = replacement.model_copy(
-            update={"notes": list(dict.fromkeys([*item.notes, *replacement.notes]))}
-        )
+        updated = replacement.model_copy(update={"notes": list(replacement.notes)})
         days[day_index] = day.model_copy(
             update={"items": _day_items_with(day, index=item_index, item=updated)}
         )
@@ -574,17 +573,36 @@ def _apply_operation(
             if evidence_id in evidence_by_id
         ]
         day = days[backup_day_index]
-        existing_weather = next(
-            (backup.weather for backup in day.weather_backups if backup.weather),
-            "雨天",
+        forecast_weather = extract_weather_forecasts(list(evidence_by_id.values())).get(
+            day.date
         )
+        existing_weather = next(
+            (backup.weather.strip() for backup in day.weather_backups if backup.weather.strip()),
+            "",
+        )
+        weather_text = (forecast_weather or existing_weather).strip()
+        if weather_text and not is_rainy_weather(weather_text):
+            warnings.append(
+                f"修复操作 {index} 忽略天气备选：第 {day.day} 天预报为 {weather_text}，非雨天"
+            )
+            return False
+        if weather_text:
+            reason = (
+                f"第 {day.day} 天有雨，可优先安排室内备选 {candidate.name}，"
+                "请确认开放时间与预约。"
+            )
+        else:
+            reason = (
+                f"第 {day.day} 天天气尚未确认，已预置室内备选 {candidate.name}，"
+                "出行前按实际天气决定是否切换，请确认开放时间与预约。"
+            )
         backup = WeatherBackup(
             day=day.day,
             date=day.date,
-            weather=existing_weather,
+            weather=weather_text,
             backup_name=candidate.name,
             address=_candidate_address(candidate, evidence_by_id),
-            reason=op.reason or f"雨天可优先安排室内备选 {candidate.name}，请确认开放时间与预约。",
+            reason=reason,
             evidence_ids=evidence_ids,
             source_url=candidate.source_url,
             is_fallback_missing=False,

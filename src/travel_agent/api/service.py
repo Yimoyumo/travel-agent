@@ -93,6 +93,7 @@ class TravelService(TripsMixin):
         self._owned_idempotency_store: SqliteIdempotencyStore | None = None
         self.tool_availability: dict[str, dict[str, Any]] = {}
         self.mcp_adapter: MCPToolAdapter | None = None
+        self._mcp_server_reasons: dict[str, str | None] = {}
         if metrics is not None:
             self.metrics = metrics
             if gateway is not None:

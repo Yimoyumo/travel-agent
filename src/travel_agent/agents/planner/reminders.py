@@ -18,6 +18,8 @@ from travel_agent.domain.models import (
     ItineraryDay,
 )
 from travel_agent.services.weather import (
+    extract_weather_forecasts,
+    is_rainy_weather,
     summarize_weather_dates,
     weather_evidence_exists,
 )
@@ -85,19 +87,44 @@ def build_risks_and_pending(
                 "请出行前再次确认。",
                 "出行日期内暂无天气预报",
             )
+    forecasts = extract_weather_forecasts(evidence)
     for day in days:
         if not day.weather_backups:
             continue
-        if any(backup.is_fallback_missing for backup in day.weather_backups):
-            weather_message = (
-                f"第 {day.day} 天有雨，但当前证据中暂无合适室内备选，"
-                "请出行前确认或调整行程。"
-            )
-        else:
-            weather_message = (
-                f"第 {day.day} 天有雨，已提供室内备选，请确认开放时间与预约。"
-            )
-        _add_reminder(weather_message, f"第 {day.day} 天有雨")
+        backup_weathers = [
+            backup.weather.strip()
+            for backup in day.weather_backups
+            if backup.weather.strip()
+        ]
+        forecast_weather = forecasts.get(day.date)
+        weather_values = [
+            *backup_weathers,
+            *([forecast_weather] if forecast_weather else []),
+        ]
+        has_rain = any(is_rainy_weather(value) for value in weather_values)
+        if has_rain:
+            if any(backup.is_fallback_missing for backup in day.weather_backups):
+                weather_message = (
+                    f"第 {day.day} 天有雨，但当前证据中暂无合适室内备选，"
+                    "请出行前确认或调整行程。"
+                )
+            else:
+                weather_message = (
+                    f"第 {day.day} 天有雨，已提供室内备选，请确认开放时间与预约。"
+                )
+            _add_reminder(weather_message, f"第 {day.day} 天有雨")
+        elif not forecast_weather:
+            if any(backup.is_fallback_missing for backup in day.weather_backups):
+                weather_message = (
+                    f"第 {day.day} 天天气尚未确认，且暂无合适室内备选，"
+                    "请出行前确认天气并决定是否调整行程。"
+                )
+            else:
+                weather_message = (
+                    f"第 {day.day} 天天气尚未确认，已预置室内备选，"
+                    "出行前请按实际天气决定是否切换并确认开放时间与预约。"
+                )
+            _add_reminder(weather_message, f"第 {day.day} 天天气尚未确认")
 
     attraction_names: list[str] = []
     for day in days:

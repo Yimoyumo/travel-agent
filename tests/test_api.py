@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from graph_support import make_fake_tools
+from mcp_test_helpers import FakeMCPClient, FakeMCPTool, _object_schema
 
 from travel_agent.api.app import create_app
 from travel_agent.api.schemas import ResumeRequest
@@ -476,6 +477,42 @@ def test_default_app_without_external_keys_starts_and_reports_unavailable(
     created = client.post("/trips", json={"raw_input": "我想去杭州玩"})
     assert created.status_code == 200, created.text
     assert created.json()["interrupts"][0]["type"] == "clarification"
+
+
+def test_tools_status_uses_discovered_bindings_not_only_server_config(
+    tmp_path: Path,
+) -> None:
+    hotel_tool = FakeMCPTool(
+        "search_hotel",
+        _object_schema(
+            {
+                "dest_name": {"type": "string"},
+                "check_in_date": {"type": "string"},
+                "check_out_date": {"type": "string"},
+            },
+            ["dest_name"],
+        ),
+        description="Fliggy hotel search",
+    )
+    mcp_client = FakeMCPClient({"fliggy": [hotel_tool]})
+    settings = _make_settings(tmp_path)
+    service = TravelService(settings=settings, mcp_client=mcp_client)
+    app = create_app(service=service, settings=settings)
+    client = TestClient(app)
+
+    response = client.get("/tools/status")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    availability: dict[str, Any] = body["availability"]
+    assert availability["hotel"]["available"] is True
+    assert availability["hotel"]["servers"] == ["fliggy"]
+    assert availability["ticket"]["available"] is False
+    assert availability["ticket"]["status"] == "unavailable"
+    assert "未发现可用于 ticket" in availability["ticket"]["reason"]
+    assert "search_hotel" in body["registered"]
+    assert "search-hotels" in body["registered"]
+    service.close()
 
 
 def test_list_trips_and_package_file_delivery(tmp_path: Path) -> None:

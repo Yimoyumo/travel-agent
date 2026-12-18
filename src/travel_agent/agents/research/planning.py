@@ -362,7 +362,6 @@ class PlanningMixin(ResearchAgentBase):
         destinations = list(task.destinations)
         start = task.date_range.start_date.isoformat()
         end = task.date_range.end_date.isoformat()
-        days = max(1, min(7, (task.date_range.end_date - task.date_range.start_date).days + 1))
         travelers = task.travelers
         if capability is Capability.TRAIN:
             calls = [
@@ -389,10 +388,7 @@ class PlanningMixin(ResearchAgentBase):
                 for keyword in keywords
             ]
         if capability is Capability.WEATHER:
-            return [
-                {"city": city, "start_date": start, "days": days}
-                for city in destinations
-            ]
+            return [{"city": city} for city in destinations]
         if capability is Capability.GEOCODE:
             return [{"address": city, "city": city} for city in destinations]
         if capability is Capability.HOTEL:

@@ -170,7 +170,7 @@ def test_planner_distinguishes_unknown_and_free_costs_and_flags_weather() -> Non
     budget = itinerary.budget
     assert budget.total == 100.0
     assert budget.per_person == 50.0
-    assert budget.within_budget is True
+    assert budget.within_budget is None
     assert budget.unconfirmed_count >= 2
     assert "待确认酒店" in budget.unconfirmed_labels
     assert "待确认展馆" in budget.unconfirmed_labels

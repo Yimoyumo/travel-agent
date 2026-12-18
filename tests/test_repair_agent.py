@@ -323,10 +323,79 @@ def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
     assert hotel.evidence_ids == ["ev-hotel"]
     backup = itinerary.days[0].weather_backups[0]
     assert backup.backup_name == "杭州博物馆"
+    assert backup.weather == ""
     assert backup.is_fallback_missing is False
     assert backup.evidence_ids == ["ev-museum"]
+    assert "天气尚未确认" in backup.reason
+    assert not any("第 1 天有雨" in risk for risk in itinerary.risks)
+    assert any("第 1 天天气尚未确认" in risk for risk in itinerary.risks)
     assert itinerary.budget.total == 500.0
     assert itinerary.budget.limit == 5000.0
+    assert itinerary.budget.within_budget is True
+
+
+def test_repair_weather_backup_uses_forecast_and_skips_non_rainy_day() -> None:
+    sunny_evidence = Evidence(
+        evidence_id="ev-weather-sunny",
+        provider="amap",
+        capability=Capability.WEATHER,
+        status=EvidenceStatus.LIVE,
+        data={"date": "2026-12-20", "dayweather": "多云", "nightweather": "晴"},
+        title=None,
+    )
+    proposed_backup = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.ADD_WEATHER_BACKUP,
+                day=1,
+                candidate_ref="amap:B0MUSEUM",
+                reason="第 1 天无天气信息且 weather_backups 为空",
+            )
+        ]
+    )
+    sunny_application = apply_repair_proposal(
+        proposed_backup,
+        itinerary=_itinerary(),
+        evidence=[*_evidence(), sunny_evidence],
+        candidates=_candidates(),
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+    assert sunny_application.applied_operations == 0
+    assert sunny_application.itinerary.days[0].weather_backups == []
+    assert any("非雨天" in warning for warning in sunny_application.warnings)
+    assert not any("有雨" in risk for risk in sunny_application.itinerary.risks)
+    assert not any(
+        "天气尚未确认" in risk for risk in sunny_application.itinerary.risks
+    )
+
+    rainy_evidence = Evidence(
+        evidence_id="ev-weather-rainy",
+        provider="amap",
+        capability=Capability.WEATHER,
+        status=EvidenceStatus.LIVE,
+        data={"date": "2026-12-20", "dayweather": "大雨"},
+        title=None,
+    )
+    rainy_application = apply_repair_proposal(
+        proposed_backup,
+        itinerary=_itinerary(),
+        evidence=[*_evidence(), rainy_evidence],
+        candidates=_candidates(),
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+    assert rainy_application.applied_operations == 1
+    rainy_backup = rainy_application.itinerary.days[0].weather_backups[0]
+    assert rainy_backup.weather == "大雨"
+    assert "第 1 天有雨" in rainy_backup.reason
+    assert "无天气信息" not in rainy_backup.reason
+    assert any(
+        "第 1 天有雨，已提供室内备选" in risk
+        for risk in rainy_application.itinerary.risks
+    )
 
 
 def test_apply_repair_proposal_replaces_transport_identity_times_and_reminders() -> None:

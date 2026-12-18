@@ -42,7 +42,7 @@ from travel_agent.domain.models import (
     new_id,
 )
 from travel_agent.domain.state import create_initial_state
-from travel_agent.graph.builder import TravelGraphBuilder, make_thread_config, run_coroutine_sync
+from travel_agent.graph.builder import TravelGraphBuilder, make_thread_config
 from travel_agent.graph.streaming import EventEmitter, invoke_graph
 from travel_agent.services.idempotency import SqliteIdempotencyStore
 from travel_agent.tools.mcp_adapter import MCPToolAdapter
@@ -92,8 +92,7 @@ class TripsMixin(ViewsMixin):
         )
         self.approval_store.register_trip_thread(trip_id, thread_id)
         with self._lock:
-            if self.mcp_adapter is not None:
-                run_coroutine_sync(self.mcp_adapter.discover())
+            self.ensure_mcp_discovery()
             result = invoke_graph(
                 self.graph,
                 create_initial_state(travel_request),
@@ -142,6 +141,11 @@ class TripsMixin(ViewsMixin):
                     if request.payload is not None
                     else request.model_dump(mode="json", exclude_none=True)
                 )
+            if not (
+                current.type == "approval"
+                and request.decision is ApprovalDecision.APPROVE
+            ):
+                self.ensure_mcp_discovery()
             try:
                 result = invoke_graph(
                     self.graph,
@@ -204,6 +208,7 @@ class TripsMixin(ViewsMixin):
                 granted_scopes=[],
             )
             if hasattr(self.graph, "update_state"):
+                self.ensure_mcp_discovery()
                 extra_updates: dict[str, Any] = {"approval": rejected}
                 if request.constraints is not None or request.raw_input is not None:
                     current_request = _model_or_none(TravelRequest, values.get("request"))
@@ -269,6 +274,7 @@ class TripsMixin(ViewsMixin):
         thread_id = self._thread_id(trip_id)
         with self._lock:
             self._require_state(trip_id, thread_id)
+            self.ensure_mcp_discovery()
             result = invoke_graph(self.graph, None, make_thread_config(thread_id), emit)
             return self._build_view(trip_id, thread_id, result=result)
 

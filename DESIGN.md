@@ -213,7 +213,7 @@ flowchart TB
 - 针对最终生成行程中的真实行程项调用高德 POI 详情回填坐标/地址，复用已有详情证据；
 - 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
 - 为有坐标的行程项生成高德导航链接（`create-nav-link`）与打车唤端链接，并按天生成专属地图（`create-personal-map`）；这些原始 `amapuri://` 深链保存在结构化数据中，交付包渲染时转换为浏览器可用的 `https://uri.amap.com/...` 地图/路线链接，无法网页化的专属地图链接不渲染；
-- 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
+- 按真实坐标做周边搜索（`search-nearby`），融合结果证据；内部 warnings 保留工具/模型诊断供日志与排障，写入行程 `risks` / `pending_confirmations` 前以及 API/交付包展示前会过滤 MCP 参数忽略、工具调用异常、ReAct 模型解析失败等内部技术信息；外部失败/缺坐标只保留用户可理解的提醒，不中断主流程。
 - 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选、景点介绍与费用待确认等缺口（Tavily 可用时查询网页资料，费用只写估算参考），Enrich 只补可执行的雨天备选并重新附加，并用 Tavily 为未知费用项写回估算参考价（不计入确认总额）；无模型或失败时回退确定性流程。
 - 提示词统一位于 `prompts.py`（当前 `travel-agent-prompts-v6`）：搜索缺口与事实补查提示词要求先补硬缺口、每轮单工具、严格遵循工具 Schema、失败最多重试一次；修复提案提示词给出规划注意事项（硬约束、景点/酒店联动、节奏缓冲、兴趣与雨天取舍、价格口径、最小改动）和按问题类型的操作规则；语义审查提示词接收精简证据摘要并校准 hard/warning 级别。
 
@@ -419,6 +419,14 @@ Evidence
 - 链接协议和域名白名单；所有来源链接必须为 HTTPS，预订/跳转链接还必须属于官方或合作旅行域名。
 - 是否出现未获供应商支持的“已确认”或“已预订”。
 
+预算字段口径（`Budget`）：
+
+- `total` / `per_person` 只统计 `cost_known=True` 的已确认费用；
+- `estimated_total` / `estimated_per_person` 统计未确认但有参考价的估算分项，包括 Tavily 网页参考价与飞猪最低价房型起价等；
+- `reference_total` / `reference_per_person` 为已确认费用与估算参考费用之和，只用于展示「参考费用（含估算）」「人均参考（含估算）」，不将估算视为确认价；
+- `within_budget` 仍按保守口径计算：已确认费用超出上限为 `False`，存在未确认项时不判为 `True`，只在全部费用已知且未超限时为 `True`；
+- 预算明细行保留未确认项的估算金额，并区分标注「估算」与「待确认」。
+
 校验失败时只做定向修复：
 
 - 缺交通证据 → 只补查交通。
@@ -483,9 +491,9 @@ trip-package/
 - 交通衔接使用紧凑的“起终点 · 方式 · 距离 · 耗时 · 高德路线”行，返程缓冲只展示一次；
 - 顶部提供逐日天气预报卡片（天气符号、天气状况、最高/最低温、风向风力、雨天及室内备选提示），每天标题处再显示醒目的天气横幅；雨天备选内联在对应日期且不得与主行程重复，缺少独立室内备选时显式标记待确认，不再单独重复日期与天气；
 - 浏览 Tavily 攻略的 WEB 证据并生成“旅行攻略”摘要卡片（标题、摘录、原文链接）；景点标题在攻略中出现时额外显示“攻略摘录”；
-- 费用：已知免费标注「免费」，未知显示「费用待确认」；预算明细放在 `budget.md` 或 HTML 预算区块，主行程不重复完整表格；
+- 费用：已知免费标注「免费」，未知显示「费用待确认」；有估算时显示「估算 ...」并在顶部/预算摘要展示「参考费用（含估算）」「人均参考（含估算）」，明确说明非确认价；预算明细放在 `budget.md` 或 HTML 预算区块，主行程不重复完整表格；
 - 高德链接统一渲染为 HTTPS 网页地图/路线链接（`uri.amap.com`），不再输出浏览器无法直接打开的 `amapuri://` 链接；
-- 风险和待确认项合并去重为“出发前确认”，过滤与预算摘要/雨天备选重复的模板化提醒，并清理内部 `provider:id` 引用；
+- 风险和待确认项合并去重为“出发前确认”，过滤与预算摘要/雨天备选重复的模板化提醒，清理内部 `provider:id` 引用，并过滤 MCP/ReAct 参数忽略、工具调用异常、模型解析失败等内部技术诊断信息；
 - 待预订清单单独放在 `booking-checklist.md` 或 HTML 预订区块（免费项目保留并标注免费）；完整证据、内部 ID、原始枚举代码与修改原因只保存在 `trip.json` / `evidence.json`。
 
 状态分两层：
@@ -513,7 +521,7 @@ travel-agent/
 │   ├── agents/
 │   │   ├── react/         # bounded ReAct loop / models / policies
 │   │   ├── planner/       # agent / extraction / research_plan / itinerary / weather_backups / reminders / repair_agent / repair_models / repair_ops
-│   │   ├── research/      # pipeline / planning / enrichment / enrichment_legs / gap_loop / normalization / helpers / routes
+│   │   ├── research/      # pipeline / planning / enrichment / enrichment_legs / gap_loop / cost_estimation / normalization / helpers / routes
 │   │   ├── validator.py
 │   │   ├── model_factory.py / structured.py / protocols.py
 │   │   └── 兼容 facade：planner_common.py / planner_parsing.py / planner_itinerary.py
@@ -530,7 +538,8 @@ travel-agent/
 │   ├── services/
 │   │   ├── validation/    # options / helpers / links / budget / weather / evidence / service
 │   │   ├── scheduling/    # models / opening_hours / checks / repair
-│   │   ├── budget.py / evidence.py / weather.py / transport.py / cache.py / metrics.py
+│   │   ├── budget.py / evidence.py / weather.py / transport.py / cache.py / metrics.py / user_messages.py
+│   │   ├── database.py / run_store.py / run_coordinator.py / run_events.py
 │   │   ├── approval_store.py / audit.py / checkpoint.py / idempotency.py
 │   │   └── 兼容 facade：validator.py / scheduler.py
 │   ├── domain/            # enums / models / protocols / state
@@ -545,7 +554,7 @@ travel-agent/
 │   │   ├── scenarios/     # common / normal / back_edge / negative / resolver / toolkit
 │   │   └── dataset.py / runner.py / execution.py / report.py / runner_models.py
 │   └── api/
-│       ├── app.py / schemas.py
+│       ├── app.py / middleware.py / schemas.py
 │       ├── service.py     # 兼容入口
 │       └── bootstrap.py / trips.py / views.py / errors.py
 ├── evaluation/            # 固定 12 题评估集与说明
@@ -617,26 +626,22 @@ travel-agent/
 
 工具网关统一处理超时、重试、限流、缓存、截断和错误分类。外部服务不可用时返回明确错误，不静默返回默认值。
 
-## 16. 持久化与跨进程恢复
+## 16. 持久化、后台任务与跨进程恢复
 
-- 使用 SQLite 持久化 Checkpointer，数据库文件默认位于 `data/checkpoints.sqlite`。
-- 每个超步结束后写入快照，至少包含：
-  - `progress`；
-  - `next_node`；
-  - `full_state`；
-  - `last_step`；
-  - `revision`；
-  - `timestamp`。
-- 线程通过 `thread_id` 定位检查点，服务重启后使用同一 `thread_id` 恢复。
-- 副作用动作集中在 `save-itinerary` 工具节点，节点本身保持幂等。
-- 幂等结果表与检查点数据库同事务写入，恢复重跑时重复工具调用返回首次结果。
+- 使用 SQLite 持久化 Checkpointer，数据库文件默认位于 `data/checkpoints.sqlite`；每个超步结束后写入包含 `progress`、`next_node`、完整状态、`last_step`、`revision` 与时间的快照，线程通过 `thread_id` 定位。
+- 后台任务与事件持久化在 `RUN_DB_PATH`（默认 `data/runs.sqlite`）的 `trip_runs` / `trip_run_events` 表中；`POST /trips|resume|replan?background=true` 先以 `queued` 状态创建任务，再交由 `RunCoordinator` 后台线程池执行，`GET /trips/{trip_id}/events` 通过 SSE 推送 `run_started`、`node_started`、`node_finished`、`tool_call`、`approval_required`、`clarification_required`、`run_completed`、`run_failed` 等事件。
+- 后台任务通过心跳/租约续期；服务启动时先执行 `reset_running_runs()` 将遗留 `running` 任务标记为 `interrupted`，再只恢复 `queued` / `interrupted` 且 `recoverable=1` 的任务，`attempt` 上限为 3。`failed` 以及等待用户输入的 `waiting_approval` / `waiting_clarification` 不会自动重跑。
+- 前端 store 在 `liveTrips` 中按行程跟踪后台状态与 SSE 事件，使用 `trackedTripId` 防止其他任务的静默刷新覆盖当前详情；`AppShell` 全局监听 `run_status === "failed"`，无论用户停留在哪个页面都会弹出可关闭的失败通知（按 `run_id + error` 去重）。
+- 服务层存储（`run_store.py`、`approval_store.py`、`idempotency.py`）统一通过 `services/database.py` 创建 SQLAlchemy 2.1 Core SQLite Engine（`check_same_thread=False`、WAL、`busy_timeout`、内存库 `StaticPool`），使用事务提交；LangGraph 自身检查点继续使用 `SqliteSaver` 连接方式。
+- 行程级锁按 `trip_id` 隔离：同一行程的创建/恢复/重规划串行执行，不同行程可并发；`get_trip`、`get_package`、`list_trips`、`current_interrupts` 等只读接口不获取行程锁，不被长时间规划/补查任务阻塞；MCP discovery 使用独立初始化锁。
+- 副作用动作集中在 `save-itinerary` 工具节点，节点本身保持幂等；幂等结果单独持久化在 `data/idempotency.sqlite`，写入键由 `tool_name + canonical_json_params` 计算，恢复重跑时重复工具调用返回首次结果，审批与控制计划写入 `data/approvals.sqlite` 与 `data/checkpoints.sqlite`。
 
 跨进程演示流程：
 
 1. 进程 A 运行到用户审批点并暂停。
 2. 关闭进程 A。
 3. 进程 B 使用相同 `thread_id` 启动，加载 SQLite 检查点。
-4. 从 `next_node` 继续，不从头执行。
+4. 从 `next_node` 或后台任务恢复流程继续，不从头执行。
 5. 展示恢复后重复工具调用次数为 0。
 
 ## 17. 安全边界、幂等与审计
@@ -698,6 +703,10 @@ sha256("save-itinerary" + canonical_json(params))
 - 估算成本；
 - 修复次数；
 - 审批轮次。
+
+工具与 LLM 调用指标通过 ContextVar 节点级作用域镜像采集，在节点更新 `runtime` 时合并进 `runtime.metrics` 并随 checkpoint 持久化；Agent 执行状态页从 `runtime.metrics` 与实时 `tool_call` 事件汇总显示。
+
+请求可观测性由纯 ASGI 的 `RequestContextMiddleware` 提供：生成或透传 `X-Request-ID`，在响应头写入 `X-Process-Time-Ms`，请求结束后输出包含方法、路径、状态码、耗时、客户端与请求 ID 的访问日志；实现不缓冲响应体，保持 SSE 流式输出兼容。
 
 评估报告必须给出平均值和中位数，并标注模型、提示词版本、工具版本和实验条件。
 
@@ -765,16 +774,16 @@ sha256("save-itinerary" + canonical_json(params))
 | 至少 2 个 Agent，分工不重叠 | Planner / Research / Validator 职责明确 | 已覆盖 |
 | 图编排、回边、终止条件、失败兜底 | LangGraph 主图、修复回边、轮数与工具预算上限 | 已覆盖 |
 | 贯穿全流程的状态与 Reducer | 8 个顶层字段，追加字段有合并规则 | 已覆盖 |
-| 跨进程检查点恢复 | SQLite Checkpointer、快照字段、恢复流程 | 设计已覆盖，待实现验证 |
+| 跨进程检查点恢复 | SQLite Checkpointer、后台任务租约恢复、快照字段与恢复流程 | 已覆盖并验证 |
 | 副作用前人工审批 | `save-itinerary` 结构化参数审批 | 已覆盖 |
 | 驳回后改变行为 | 驳回意见写状态，退回 Planner 修复 | 已覆盖 |
-| 至少一个读工具和一个写工具 | 多个真实读工具 + `save-itinerary` 写工具 | 设计已覆盖，待实现 |
+| 至少一个读工具和一个写工具 | 多个真实读工具 + `save-itinerary` 写工具 | 已覆盖并验证 |
 | 工具规格 | 名称、参数 Schema、副作用、超时、截断上限 | 已覆盖 |
-| 安全至少两项 | 权限、审批、幂等、审计四项 | 设计已覆盖，待实现 |
-| 模型与工具成本指标 | token、耗时、调用次数、成本、缓存命中 | 已覆盖 |
+| 安全至少两项 | 权限、审批、幂等、审计四项 | 已覆盖并验证 |
+| 模型与工具成本指标 | token、耗时、调用次数、成本、缓存命中；按节点作用域写入 `runtime.metrics` | 已覆盖并验证 |
 | 10+ 评估集与对照实验 | 12 题、三类任务、单 Agent vs 三 Agent | 已覆盖 |
 | 3 个失败案例与错误层 | 六层错误分类和典型案例 | 已覆盖 |
 | 四幕现场演示 | 正常、失败、跨进程恢复、人工驳回 | 已覆盖 |
 | 完整交付物 | 源码、README、设计、报告、视频、PPT、分工、评估 | 已覆盖 |
 
-结论：补充后的设计在**设计层面已覆盖任务书最低要求**。最终是否达标仍取决于真实实现，尤其是跨进程恢复、写工具审批/幂等/审计、评估数字和四幕演示。
+结论：当前实现已覆盖任务书最低要求，跨进程恢复、后台任务与 SSE、写工具审批/幂等/审计、预算估算口径、内部诊断过滤与评估数字均已落地并通过自动化测试验证。

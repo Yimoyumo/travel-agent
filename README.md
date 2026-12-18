@@ -18,16 +18,17 @@
 - 3 Agent 多 Agent 图编排（clarify → research → plan → enrich → validate → approval → save）；
 - 12306、高德、飞猪、Trip.com、Tavily MCP 接入；
 - 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
-- 确定性预算、排程、证据与校验服务；未知费用显示「待确认」、已知免费标注「免费」并保留；Research/Enrich/Repair 均开放只读搜索工具，可用 Tavily 为费用待确认项补查公开参考价，只标记为「估算」写回并保留来源，不计入确认总额；
+- 确定性预算、排程、证据与校验服务：`total` / `per_person` 只统计已确认费用，未确认但有参考价的分项（含 Tavily 网页估算与飞猪最低价房型起价）计入 `estimated_total` / `estimated_per_person`，并汇总为 `reference_total` / `reference_per_person` 供页面与交付包标注「参考费用（含估算）」「人均参考（含估算）」；未知费用显示「待确认」、已知免费标注「免费」，估算不视为确认价；Research/Enrich/Repair 均开放只读搜索工具，可用 Tavily 为费用待确认项补查公开参考价并保留来源；内部工具/模型报错不展示给用户，仅保留在内部 warnings 与日志中；
 - 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；ReAct 工具描述与参数 Schema 直接使用 MCP 原生 Schema，写操作工具在 discovery 阶段被过滤且不会暴露给模型；
 - 提示词集中管理（`prompts.py`，当前 `travel-agent-prompts-v6`）：约束抽取、搜索缺口、事实补查、修复提案与语义审查均有明确决策规则与严重级别校准；Research 默认具备 Tavily 网页搜索能力，可为缺少介绍的景点补查攻略/介绍并保留来源；酒店查询在景点候选之后执行，工具支持时自动带附近景点与距离排序，优先找景点附近且合适的酒店；
 - 澄清、校验修复、用户审批、驳回重做；
-- SQLite 跨进程检查点、持久幂等与审批存储；
+- SQLite 跨进程检查点、持久幂等、审批与后台任务存储；存储层统一使用 SQLAlchemy 2.1 Core（`services/database.py`，WAL、`busy_timeout`、事务提交），LangGraph 自身检查点继续使用 `SqliteSaver`；
 - `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；
 - 交互式单文件 HTML 行程指南（Jinja2 模板 + 内联 CSS/JS，离线可用、响应式、打印友好）与 ICS 日历导出；
-- FastAPI 会话、恢复、重规划、行程删除、历史行程列表与交付包查询/文件读取接口；开发环境配置 CORS，存在 `frontend/dist` 时自动托管前端生产构建并支持页面路由回退；
-- 持久化后台任务：`trip_runs` / `trip_run_events` SQLite 任务与事件表、进程内后台执行器、SSE 实时事件流（节点开始/结束、工具调用、审批/澄清中断、完成/失败）与断点恢复（进程重启后自动恢复可重入任务，写工具依赖持久化幂等与审批记录避免重复写入）；
-- Vue 3 + TypeScript + Vite + Naive UI 前端（`frontend/`）：新建行程、历史任务筛选搜索与删除（含交付包清理）、每日行程与预算、澄清问答、Agent 执行状态、校验与审批（批准/驳回/取消/重新规划）、交付包在线预览与文件下载、工具状态；
+- FastAPI 会话、恢复、重规划、行程删除、历史行程列表与交付包查询/文件读取接口；开发环境配置 CORS，存在 `frontend/dist` 时自动托管前端生产构建并支持页面路由回退；纯 ASGI 请求上下文中间件生成/透传 `X-Request-ID`、返回 `X-Process-Time-Ms` 并记录访问日志，不缓冲 SSE 流；行程级锁允许不同行程并发执行，只读接口不被规划/补查任务阻塞；
+- 持久化后台任务：`trip_runs` / `trip_run_events` SQLite 任务与事件表、进程内后台执行器、SSE 实时事件流（节点开始/结束、工具调用、审批/澄清中断、完成/失败）与断点恢复（启动时恢复 `queued`/`interrupted` 且 `recoverable=1` 的任务，最多 3 次 attempt；`failed` 与等待用户输入的 `waiting_approval`/`waiting_clarification` 不自动重跑；写工具依赖持久化幂等与审批记录避免重复写入）；
+- 节点级调用指标采集：工具与 LLM 调用按节点作用域统计并写入 `runtime.metrics`（checkpoint 持久化），Agent 状态页显示真实工具调用次数、缓存命中与耗时；
+- Vue 3 + TypeScript + Vite + Naive UI 前端（`frontend/`）：新建行程、历史任务筛选搜索与删除（含交付包清理）、每日行程与预算（参考费用/估算/人均参考）、澄清问答、Agent 执行状态、校验与审批（批准/驳回/取消/重新规划）、交付包在线预览与文件下载、工具状态；全局监听后台任务失败并弹出可关闭错误通知，当前行程跟踪避免列表静默刷新串台；
 - 前端采用 Pinia 状态管理、Vue Router、Lucide 图标与统一深青主题，包含旅行主题背景、卡片层次、入场动画、鼠标高亮、涟漪与进度动效；
 - 代码结构分层：`core/` 公共工具、`agents/{react,planner,research}/` 子包、`tools/mcp/` 与 `tools/normalizing/`、`services/validation/` 与 `services/scheduling/`、`graph/nodes/`、`rendering/{templates,static,markdown,html}`、`evaluation/scenarios/`，旧模块路径保留兼容 facade；
 - 后端 pytest / Ruff / mypy / Pylint 与前端 ESLint / vue-tsc / Vitest 检查入口。
@@ -142,7 +143,7 @@ pnpm build       # 类型检查 + Vite 生产构建
 | `GET` | `/trips/{trip_id}/package/files/{filename}` | 读取或预览交付包文件；`?download=1` 以附件下载 |
 | `GET` | `/tools/status` | 查看 MCP 工具可用性 |
 
-> 后台任务状态持久化在 `RUN_DB_PATH`（默认 `./data/runs.sqlite`）。任务因进程崩溃/强制退出中断时，下次启动会把遗留的 `running` 任务标记为 `interrupted` 并以租约重新入队，从 LangGraph SQLite Checkpoint 继续执行；等待澄清/审批的任务保持等待，不会自动重跑。前端页面在刷新或 SSE 断线后会通过 `Last-Event-ID` 与 `/runs/latest` 恢复状态并继续接收实时事件。
+> 后台任务状态持久化在 `RUN_DB_PATH`（默认 `./data/runs.sqlite`），任务先以 `queued` 状态入库再调度执行；同一行程的任务由行程级锁串行化，不同行程可并发。任务因进程崩溃/强制退出中断时，下次启动会把遗留的 `running` 任务标记为 `interrupted`，并恢复 `queued`/`interrupted` 且 `recoverable=1` 的任务，从 LangGraph SQLite Checkpoint 继续执行（`failed` 或超过 `max_attempts=3` 不再自动恢复）；等待澄清/审批的任务保持等待，不会自动重跑。前端页面在刷新或 SSE 断线后会通过 `Last-Event-ID` 与 `/runs/latest` 恢复状态并继续接收实时事件。
 
 > 浏览器直接访问页面路由时若命中同名 API 路径（如 `/trips`、`/trips/{id}`、`/trips/{id}/package`），后端会根据 `Accept: text/html` 返回前端入口；`fetch`/`curl` 等非 HTML 请求仍返回 JSON。
 
@@ -170,7 +171,7 @@ output/<trip_id>/
 └── manifest.json        # 文件哈希、大小与版本清单
 ```
 
-交付包以“旅行者打开就能用”为目标：`itinerary.html` / `itinerary.md` 展示每日时间线、醒目的逐日天气卡片与天气横幅、景点简介/开放时间/评分、酒店 起价参考与列车余票/历时参考、住宿日期、交通衔接、雨天备选（与主行程互斥，缺失时显式提醒）、可用的高德 HTTPS 地图/路线链接、去重后的“出发前确认”，并从 Tavily 攻略中提取带原文链接的旅行攻略摘要；景点缺少高德文案介绍时可用匹配到的 Tavily 攻略摘录补充。研究阶段先查景点候选，再按附近景点与距离筛选酒店；规划阶段按兴趣偏好与景点核心区选择酒店/景点，校验阶段将证据摘要提供给语义审查并过滤与已有天气证据矛盾的误报。预算明细、预订清单分别放在 `budget.md`、`booking-checklist.md`（未确认费用附参考信息列），完整证据与内部字段只保留在 `evidence.json` 和 `trip.json`。风险与待确认项会合并去重，并过滤已在预算或雨天备选中展示的模板化文案。高德 `amapuri://` 深链在用户文档中自动转换为可在浏览器直接打开的 `https://uri.amap.com/...` 地图/路线链接，不支持网页化的专属地图链接不渲染。
+交付包以“旅行者打开就能用”为目标：`itinerary.html` / `itinerary.md` 展示每日时间线、醒目的逐日天气卡片与天气横幅、景点简介/开放时间/评分、酒店 起价参考与列车余票/历时参考、住宿日期、交通衔接、雨天备选（与主行程互斥，缺失时显式提醒）、可用的高德 HTTPS 地图/路线链接、去重后的“出发前确认”，并从 Tavily 攻略中提取带原文链接的旅行攻略摘要；景点缺少高德文案介绍时可用匹配到的 Tavily 攻略摘录补充。研究阶段先查景点候选，再按附近景点与距离筛选酒店；规划阶段按兴趣偏好与景点核心区选择酒店/景点，校验阶段将证据摘要提供给语义审查并过滤与已有天气证据矛盾的误报。预算明细、预订清单分别放在 `budget.md`、`booking-checklist.md`（未确认费用附参考信息列；有估算时额外展示估算小计、参考费用合计与参考人均，未确认项不视为确认价），完整证据与内部字段只保留在 `evidence.json` 和 `trip.json`。风险与待确认项会合并去重，过滤已在预算或雨天备选中展示的模板化文案，并过滤 MCP/ReAct 参数忽略、工具调用异常、模型解析失败等内部技术诊断信息。高德 `amapuri://` 深链在用户文档中自动转换为可在浏览器直接打开的 `https://uri.amap.com/...` 地图/路线链接，不支持网页化的专属地图链接不渲染。
 
 ## 目录结构
 

@@ -49,6 +49,109 @@ _INDOOR_HINTS: tuple[str, ...] = (
     "室内",
     "体验馆",
 )
+_FOOD_KEYWORDS: tuple[str, ...] = ("美食", "小吃", "餐厅", "火锅", "餐饮", "菜")
+_DESCRIPTION_KEYS: tuple[str, ...] = (
+    "description",
+    "intro",
+    "introduction",
+    "summary",
+)
+
+
+def _candidate_name_tokens(name: str) -> tuple[str, ...]:
+    """Return candidate name and safe hyphen-split aliases for intro matching."""
+
+    cleaned = name.strip()
+    if not cleaned:
+        return ()
+    tokens: list[str] = [cleaned]
+    for separator in ("-", "—", "·"):
+        if separator in cleaned:
+            tokens.extend(
+                part.strip()
+                for part in cleaned.split(separator)
+                if len(part.strip()) >= 2
+            )
+    return tuple(dict.fromkeys(tokens))
+
+
+def _web_text_values(evidence: Sequence[Evidence]) -> list[str]:
+    """Extract searchable text from WEB evidence content and titles."""
+
+    chunks: list[str] = []
+    for item in evidence:
+        if item.capability is not Capability.WEB:
+            continue
+        if item.title:
+            chunks.append(item.title)
+        for key in ("content", "raw_content", "snippet", "description", "text"):
+            value = item.data.get(key)
+            if isinstance(value, str) and value.strip():
+                chunks.append(value)
+    return chunks
+
+
+def _candidate_has_intro(candidate: Candidate, evidence: Sequence[Evidence]) -> bool:
+    """Return whether a candidate already has a usable description source."""
+
+    address = str(candidate.data.get("address") or "").strip()
+    for data in (candidate.data,):
+        for key in _DESCRIPTION_KEYS:
+            value = data.get(key)
+            if isinstance(value, str) and value.strip():
+                text = value.strip()
+                if text != address and text != candidate.name.strip() and len(text) >= 8:
+                    return True
+    tokens = _candidate_name_tokens(candidate.name)
+    for text in _web_text_values(evidence):
+        if any(token in text for token in tokens):
+            return True
+    for evidence_id in candidate.evidence_ids:
+        linked = next(
+            (item for item in evidence if item.evidence_id == evidence_id),
+            None,
+        )
+        if linked is None:
+            continue
+        linked_address = str(linked.data.get("address") or "").strip()
+        for key in _DESCRIPTION_KEYS:
+            value = linked.data.get(key)
+            if isinstance(value, str) and value.strip():
+                text = value.strip()
+                if (
+                    text != linked_address
+                    and text != candidate.name.strip()
+                    and len(text) >= 8
+                ):
+                    return True
+    return False
+
+
+def _missing_attraction_intros(
+    candidates: Sequence[Candidate],
+    evidence: Sequence[Evidence],
+    *,
+    limit: int = 3,
+) -> list[Candidate]:
+    """Find attraction candidates lacking any description or linked guide intro."""
+
+    missing: list[Candidate] = []
+    for candidate in candidates:
+        if candidate.category is not CandidateType.ATTRACTION:
+            continue
+        if _looks_like_guide_article(candidate.name, candidate.summary, candidate.data):
+            continue
+        if candidate.provider.strip().casefold() in {"tavily", "search-web", "web"}:
+            continue
+        keyword = str(candidate.data.get("keyword") or "").strip()
+        if keyword in _FOOD_KEYWORDS:
+            continue
+        if _candidate_has_intro(candidate, evidence):
+            continue
+        missing.append(candidate)
+        if len(missing) >= limit:
+            break
+    return missing
 
 
 def _summarize_candidates(candidates: Sequence[Candidate], *, limit: int = 30) -> str:
@@ -161,6 +264,14 @@ def _research_gaps(task: ResearchTask, result: ResearchResult) -> list[str]:
         gaps.append(
             "出行日期内有降雨预报，但缺少具体可执行的室内备选场馆，"
             "请查询博物馆/室内展馆等 POI 或攻略"
+        )
+    missing_intros = _missing_attraction_intros(result.candidates, result.evidence)
+    if missing_intros:
+        gaps.append(
+            "以下景点缺少介绍信息，可用 Tavily 网页搜索（search-web/tavily_search）"
+            "按“目的地 + 景点名 + 介绍/攻略/开放时间”查询并保留来源链接；"
+            "攻略网页只用于补充景点介绍与参考，不能作为天气备选："
+            + "、".join(candidate.name for candidate in missing_intros)
         )
     return gaps
 
@@ -288,6 +399,35 @@ class GapLoopMixin(ResearchAgentBase):
             tool_context=context,
         )
 
+    async def _fill_gap_evidence(
+        self,
+        task: ResearchTask,
+        evidence: Sequence[Evidence],
+        candidates: Sequence[Candidate],
+        context: ToolContext | None,
+    ) -> tuple[list[Evidence], list[str]]:
+        """Query Tavily once for missing attraction intros when ReAct is unavailable."""
+
+        missing = _missing_attraction_intros(candidates, evidence)
+        if not missing:
+            return [], []
+        web_tool = self._registered_tool(Capability.WEB)
+        if web_tool is None:
+            return [], []
+        city = task.destinations[0] if task.destinations else ""
+        names = "、".join(candidate.name for candidate in missing)
+        query = f"{city} {names} 景点介绍 攻略".strip()
+        outcome = await self._call_registered(
+            web_tool,
+            Capability.WEB,
+            {"query": query, "max_results": 3},
+            context or ToolContext(scopes=["travel:read"], node="research"),
+        )
+        warnings = list(outcome.warnings)
+        if outcome.error is not None:
+            warnings.append(f"景点介绍补查失败：{outcome.error}")
+        return outcome.evidence, warnings
+
     async def _fill_research_gaps(
         self,
         task: ResearchTask,
@@ -308,18 +448,39 @@ class GapLoopMixin(ResearchAgentBase):
             context=context,
             node="research",
         )
-        if outcome is None:
-            return result
-        merged_evidence = merge_by_evidence_id(result.evidence, outcome.evidence)
-        merged_candidates = merge_by_provider_external_id(
-            result.candidates,
-            outcome.candidates,
-        )
-        warnings = list(dict.fromkeys([*result.warnings, *outcome.warnings]))
+        merged_evidence = list(result.evidence)
+        merged_candidates = list(result.candidates)
+        warnings = list(result.warnings)
         status = result.status
-        if outcome.evidence or outcome.candidates:
-            if status is ResearchStatus.FAILED:
-                status = ResearchStatus.PARTIAL
+        if outcome is not None:
+            merged_evidence = merge_by_evidence_id(merged_evidence, outcome.evidence)
+            merged_candidates = merge_by_provider_external_id(
+                merged_candidates,
+                outcome.candidates,
+            )
+            warnings = list(dict.fromkeys([*warnings, *outcome.warnings]))
+            if outcome.evidence or outcome.candidates:
+                if status is ResearchStatus.FAILED:
+                    status = ResearchStatus.PARTIAL
+            got_web = any(item.capability is Capability.WEB for item in outcome.evidence)
+        else:
+            got_web = False
+        has_intro_gap = any("景点缺少介绍信息" in gap for gap in gaps)
+        if has_intro_gap and not got_web:
+            fallback_evidence, fallback_warnings = await self._fill_gap_evidence(
+                task,
+                merged_evidence,
+                merged_candidates,
+                context,
+            )
+            if fallback_evidence:
+                merged_evidence = merge_by_evidence_id(
+                    merged_evidence,
+                    fallback_evidence,
+                )
+                if status is ResearchStatus.FAILED:
+                    status = ResearchStatus.PARTIAL
+            warnings = list(dict.fromkeys([*warnings, *fallback_warnings]))
         return result.model_copy(
             update={
                 "status": status,

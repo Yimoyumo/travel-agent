@@ -56,12 +56,11 @@ class PlannerResearchPlanMixin(ABC):
         if constraints.origin and constraints.origin not in constraints.destinations:
             capabilities.append(Capability.TRAIN)
         capabilities.append(Capability.POI)
+        capabilities.append(Capability.WEB)
         capabilities.append(Capability.WEATHER)
         capabilities.append(Capability.GEOCODE)
         if constraints.date_range.nights > 0:
             capabilities.append(Capability.HOTEL)
-        if constraints.interests:
-            capabilities.append(Capability.WEB)
         capabilities.append(Capability.TICKET)
         capabilities = list(dict.fromkeys(capabilities))
 

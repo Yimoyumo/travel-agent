@@ -70,6 +70,7 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
     assert day_result.research_task is not None
     assert set(day_result.research_task.required_capabilities) == {
         Capability.POI,
+        Capability.WEB,
         Capability.WEATHER,
         Capability.GEOCODE,
         Capability.TICKET,
@@ -96,7 +97,7 @@ def test_planner_plan_research_scales_budget_and_keeps_capabilities_unique() -> 
     task = result.research_task
     assert task.tool_budget == 34
     assert len(task.required_capabilities) == len(set(task.required_capabilities))
-    assert Capability.WEB not in task.required_capabilities
+    assert Capability.WEB in task.required_capabilities
     assert Capability.NEARBY not in task.required_capabilities
     assert Capability.POI_DETAIL not in task.required_capabilities
     assert Capability.ROUTE not in task.required_capabilities

@@ -93,6 +93,9 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "景点和酒店放在一起考虑" in research_prompt
     assert "搜索结果的信息可以多一点" in research_prompt
     assert "让规划阶段筛选" in research_prompt
+    assert "Tavily/网页搜索工具" in research_prompt
+    assert "景点介绍/攻略" in research_prompt
+    assert "不能作为天气备选" in research_prompt
     assert "优先找景点附近且合适的酒店" in research_prompt
     assert "每轮只选择一个工具" in research_prompt
     assert "最多换一个参数或备用工具重试一次" in research_prompt

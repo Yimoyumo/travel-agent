@@ -358,3 +358,109 @@ async def test_research_react_retries_missing_hotel_candidate() -> None:
         if candidate.category.value == "hotel"
     ]
     assert hotel_candidates and hotel_candidates[0].name == "西湖酒店"
+
+
+def _attraction_tools() -> tuple[Any, Any]:
+    poi_tool = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+        },
+        required=["city", "keyword"],
+        default_response={
+            "pois": [
+                {
+                    "id": "B0WESTLAKE",
+                    "name": "西湖",
+                    "address": "杭州市西湖区龙井路1号",
+                    "city": "杭州",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    web_tool = make_fake_tool(
+        name="search-web",
+        capability=Capability.WEB,
+        properties={
+            "query": {"type": "string"},
+            "max_results": {"type": "integer"},
+        },
+        required=["query"],
+        responses=[
+            [],
+            [
+                {
+                    "title": "杭州西湖景点介绍",
+                    "url": "https://example.com/xihu-intro",
+                    "content": "西湖是杭州著名的自然风光景点，适合散步、骑行与欣赏湖景。",
+                }
+            ],
+        ],
+        max_retries=0,
+    )
+    return poi_tool, web_tool
+
+
+async def test_research_react_uses_tavily_to_supplement_attraction_intro() -> None:
+    poi_tool, web_tool = _attraction_tools()
+    task = _task().model_copy(
+        update={"required_capabilities": [Capability.POI, Capability.WEB]}
+    )
+    model = FakeChatModel(
+        responses=[
+            ReactAction(
+                action=ReactActionType.TOOL_CALL,
+                tool_name="search-web",
+                params={"query": "杭州 西湖 景点介绍 攻略", "max_results": 3},
+                reason="补充景点介绍",
+            ),
+            ReactAction(action=ReactActionType.FINISH, reason="已补充景点介绍"),
+        ]
+    )
+    policy = ReactPolicy(
+        max_steps=3,
+        max_tool_calls=3,
+        timeout_seconds=10.0,
+        allowed_capabilities=[Capability.POI, Capability.WEB],
+    )
+    agent = ResearchAgent(
+        _gateway(poi_tool, web_tool),
+        model=model,
+        policy=policy,
+    )
+
+    result = await agent.run(task, ToolContext(scopes=["travel:read"], node="research"))
+
+    assert web_tool.call_count == 2
+    web_evidence = [
+        item for item in result.evidence if item.capability is Capability.WEB
+    ]
+    assert web_evidence
+    assert any(
+        "自然风光景点" in str(item.data.get("content", ""))
+        for item in web_evidence
+    )
+    assert model.calls
+    assert "景点缺少介绍信息" in model.calls[0]
+    assert "search-web" in model.calls[0]
+    assert web_tool.calls[1][0]["query"] == "杭州 西湖 景点介绍 攻略"
+
+
+async def test_research_without_react_queries_tavily_for_missing_attraction_intro() -> None:
+    poi_tool, web_tool = _attraction_tools()
+    task = _task().model_copy(
+        update={"required_capabilities": [Capability.POI, Capability.WEB]}
+    )
+
+    result = await ResearchAgent(_gateway(poi_tool, web_tool)).run(task)
+
+    assert web_tool.call_count == 2
+    assert any(
+        item.capability is Capability.WEB
+        and "自然风光景点" in str(item.data.get("content", ""))
+        for item in result.evidence
+    )
+    assert web_tool.calls[1][0]["query"] == "杭州 西湖 景点介绍 攻略"

@@ -31,6 +31,11 @@ from travel_agent.tools.mcp.discovery import (
     _provider_for_server,
 )
 from travel_agent.tools.mcp.errors import classify_mcp_error
+from travel_agent.tools.mcp.native import (
+    is_generic_hotel_binding,
+    is_write_like_tool_name,
+)
+from travel_agent.tools.mcp.native import register_native_tools as _register_native_tools
 from travel_agent.tools.mcp.params import (
     map_canonical_params,
     normalize_canonical_params,
@@ -95,11 +100,13 @@ class MCPToolAdapter:
         settings: Settings | None = None,
         server_names: Sequence[str] | None = None,
         now: Any | None = None,
+        native_registry: ToolRegistry | None = None,
     ) -> None:
         self.client = client
         self.settings = settings
         self._server_names = list(server_names) if server_names is not None else None
         self._now = now if callable(now) else utc_now
+        self._native_registry = native_registry
         self.discovery: MCPDiscoveryResult | None = None
         self._discovery_lock: asyncio.Lock | None = None
         self._discovery_lock_loop: asyncio.AbstractEventLoop | None = None
@@ -168,6 +175,20 @@ class MCPToolAdapter:
                     continue
                 description = str(getattr(tool, "description", "") or "")
                 input_schema = _extract_schema_from_tool(tool)
+                if is_write_like_tool_name(name):
+                    warnings.append(
+                        f"MCP 工具 {server_name}/{name} 疑似写操作，已忽略且不会暴露给 Agent"
+                    )
+                    info_list.append(
+                        MCPToolInfo(
+                            server_name=server_name,
+                            name=name,
+                            description=description,
+                            input_schema=input_schema,
+                            capability=None,
+                        )
+                    )
+                    continue
                 capability = _infer_capability(server_name, name, description)
                 info = MCPToolInfo(
                     server_name=server_name,
@@ -186,6 +207,15 @@ class MCPToolAdapter:
                         + "; ".join(compatibility.errors)
                     )
                     warnings.append(message)
+                    continue
+                if capability is Capability.HOTEL and not is_generic_hotel_binding(
+                    name,
+                    compatibility.property_map,
+                ):
+                    warnings.append(
+                        f"MCP 工具 {server_name}/{name} 缺少通用酒店核心参数或为专用品牌/套餐工具，"
+                        "已忽略该酒店绑定"
+                    )
                     continue
                 for warning in compatibility.warnings:
                     warnings.append(f"MCP 工具 {server_name}/{name}: {warning}")
@@ -222,7 +252,27 @@ class MCPToolAdapter:
             failed_servers=failed_servers,
             warnings=warnings,
         )
+        if self._native_registry is not None:
+            self.register_native_tools(self._native_registry)
         return self.discovery
+
+    def register_native_tools(
+        self,
+        registry: ToolRegistry,
+        *,
+        replace: bool = False,
+    ) -> dict[str, ToolSpec]:
+        """Register discovered read-only MCP tools with native names and schemas."""
+        if self.discovery is None:
+            return {}
+        return _register_native_tools(
+            registry,
+            self.discovery,
+            invoke_tool=_invoke_mcp_tool,
+            is_result_error=_result_is_error,
+            now=self._now,
+            replace=replace,
+        )
 
     async def register_tools(
         self,

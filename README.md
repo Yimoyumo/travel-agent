@@ -19,7 +19,7 @@
 - 12306、高德、飞猪、Trip.com、Tavily MCP 接入；
 - 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
 - 确定性预算、排程、证据与校验服务；未知费用显示「待确认」、已知免费标注「免费」并保留；
-- 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；
+- 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；ReAct 工具描述与参数 Schema 直接使用 MCP 原生 Schema，写操作工具在 discovery 阶段被过滤且不会暴露给模型；
 - 澄清、校验修复、用户审批、驳回重做；
 - SQLite 跨进程检查点、持久幂等与审批存储；
 - `save-itinerary` 原子写入与旅行交付包渲染：默认生成 `itinerary.md`、`itinerary.html`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；

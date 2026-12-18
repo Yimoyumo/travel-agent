@@ -99,7 +99,7 @@ frontend/
 
 - 流程主线：需求澄清 → 并行查数 → 生成行程 → 独立校验 → 用户审批 → 保存交付包。
 - Planner 统一编排，Research 统一并复查数，Validator 只做语义审查与问题定位；最终硬约束（预算、排程、时间冲突、来源/状态、链接）必须由 `services/` 中的确定性代码把关，不能只依赖 LLM。
-- ReAct 仅用于 Research/Enrich 证据缺口补查与校验失败后的定向修复，必须有 `REACT_MAX_STEPS` / `REACT_MAX_TOOL_CALLS` / `REACT_TIMEOUT_SECONDS` 等硬上限，只允许只读工具通过 `ToolGateway` 调用，失败或未配置模型时回退确定性流程；Repair 提案只能由 `repair_ops.py` 确定性校验并应用，预算重新计算，不得直接改预算数字或伪造证据。`ParentState` 仍保持 8 个顶层字段。
+- ReAct 仅用于 Research/Enrich 证据缺口补查与校验失败后的定向修复，必须有 `REACT_MAX_STEPS` / `REACT_MAX_TOOL_CALLS` / `REACT_TIMEOUT_SECONDS` 等硬上限，只允许只读工具通过 `ToolGateway` 调用，失败或未配置模型时回退确定性流程；ReAct 工具描述与参数 Schema 直接使用 discovery 得到的 MCP 原生工具（`tools/mcp/native.py`），不重复维护本地参数定义；疑似写操作 MCP 工具在 discovery 阶段即被过滤，`save-itinerary` 等写工具永不暴露给模型。Repair 提案只能由 `repair_ops.py` 确定性校验并应用，预算重新计算，不得直接改预算数字或伪造证据。`ParentState` 仍保持 8 个顶层字段。
 - 用户澄清和审批通过 LangGraph `interrupt` 实现；跨进程恢复依赖 SQLite Checkpointer，幂等与审批存储同样持久化。
 - 所有事实必须携带证据（来源、抓取时间、状态、查询参数、链接）；查不到时标记「待确认」或「估算」，不得虚构实时信息。
 - 业务查询只读；任何保存都必须经过用户审批、权限校验、幂等去重与结构化审计。禁止自动订票、下单或支付。

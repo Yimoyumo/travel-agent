@@ -9,7 +9,7 @@ from typing import Any
 
 from pydantic import Field
 
-from travel_agent.domain.enums import Capability, ErrorLayer
+from travel_agent.domain.enums import Capability, ErrorLayer, ToolSource
 from travel_agent.domain.models import DomainModel, new_id, utc_now
 
 
@@ -36,14 +36,16 @@ class ToolSpec(DomainModel):
     """Complete registry specification for one tool.
 
     Tool names follow the verb-noun convention, for example ``search-pois``
-    or ``save-itinerary``. Every tool declares a JSON Schema for its params,
-    its side-effect level, timeout, truncation cap and optional caching,
-    retry and rate-limit policy.
+    or ``save-itinerary``. Native MCP tools retain their discovered names
+    (which may contain underscores or dots). Every tool declares a JSON
+    Schema for its params, its side-effect level, timeout, truncation cap and
+    optional caching, retry and rate-limit policy.
     """
 
-    name: str = Field(min_length=1, pattern=r"^[a-z][a-z0-9]*(?:-[a-z0-9]+)+$")
+    name: str = Field(min_length=1, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
     description: str = Field(min_length=1)
     capability: Capability | None = None
+    source: ToolSource = ToolSource.CANONICAL
     parameters_schema: dict[str, Any] = Field(default_factory=dict)
     side_effect: SideEffectLevel = SideEffectLevel.READ
     timeout_seconds: float = Field(default=10.0, gt=0)

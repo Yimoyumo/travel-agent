@@ -211,7 +211,7 @@ flowchart TB
 - 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
 - 为有坐标的行程项生成高德导航链接（`create-nav-link`），并按天生成专属地图（`create-personal-map`）；
 - 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
-- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：只允许只读工具白名单、步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选等缺口，Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
+- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选等缺口，Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
 
 模块划分（Research 已拆分为包，旧 `agents/research.py` 导入路径由包 `__init__.py` 保持）：
 

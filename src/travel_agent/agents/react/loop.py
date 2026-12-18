@@ -21,7 +21,7 @@ from travel_agent.agents.react.models import (
 )
 from travel_agent.agents.structured import invoke_structured_output
 from travel_agent.core.hashing import canonical_json
-from travel_agent.domain.enums import Capability
+from travel_agent.domain.enums import Capability, ToolSource
 from travel_agent.domain.models import Candidate, Evidence
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import SideEffectLevel, ToolContext, ToolResult, ToolSpec
@@ -143,12 +143,18 @@ class BoundedToolLoop:
         self._clock = clock or time.monotonic
 
     def _available_tools(self) -> tuple[list[ReactToolInfo], dict[str, ReactToolInfo]]:
-        """Collect whitelisted read-only tools from the registry."""
+        """Collect whitelisted read-only tools, preferring native MCP schemas."""
 
         tools: list[ReactToolInfo] = []
         by_name: dict[str, ReactToolInfo] = {}
         for capability in self.policy.allowed_capabilities:
-            for registered in self.gateway.registry.find_by_capability(capability):
+            registered_tools = self.gateway.registry.find_by_capability(capability)
+            native_tools = [
+                registered
+                for registered in registered_tools
+                if registered.spec.source is ToolSource.MCP_NATIVE
+            ]
+            for registered in (native_tools or registered_tools):
                 info = _tool_info(registered)
                 if info is None or info.name in by_name:
                     continue

@@ -10,7 +10,7 @@ from typing import Any
 from jsonschema import Draft202012Validator
 from jsonschema.exceptions import SchemaError
 
-from travel_agent.domain.enums import Capability, ErrorLayer
+from travel_agent.domain.enums import Capability, ErrorLayer, ToolSource
 from travel_agent.tools.base import ToolError, ToolFailure, ToolHandler, ToolSpec
 from travel_agent.tools.mcp_schemas import normalize_canonical_params
 
@@ -111,7 +111,7 @@ class ToolRegistry:
             ) from exc
 
         validator = self._validators[tool_name]
-        if spec.capability is not None:
+        if spec.capability is not None and spec.source is not ToolSource.MCP_NATIVE:
             normalized = normalize_canonical_params(spec.capability, normalized)
         errors = sorted(
             validator.iter_errors(normalized),

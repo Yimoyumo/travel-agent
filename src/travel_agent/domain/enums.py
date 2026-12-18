@@ -219,6 +219,13 @@ class PriceBasis(StrEnum):
     LOWEST_ROOM_TYPE = "lowest_room_type_price"
 
 
+class ToolSource(StrEnum):
+    """Origin of a registered tool specification."""
+
+    CANONICAL = "canonical"
+    MCP_NATIVE = "mcp_native"
+
+
 class RepairOperationType(StrEnum):
     """Supported deterministic operations in a ReAct repair proposal."""
 

@@ -21,6 +21,7 @@ from travel_agent.domain.enums import (
     PriceBasis,
     RepairOperationType,
     ResearchStatus,
+    ToolSource,
     ValidationStatus,
     WorkflowStatus,
 )
@@ -122,6 +123,7 @@ __all__ = [
     "ResearchTask",
     "RuntimeState",
     "SaveItineraryParams",
+    "ToolSource",
     "TravelLeg",
     "TravelRequest",
     "ValidationIssue",

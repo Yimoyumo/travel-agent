@@ -186,6 +186,7 @@ class BootstrapMixin:
                 client,
                 settings=self.settings,
                 server_names=adapter_server_names,
+                native_registry=registry,
             )
         self.mcp_adapter = adapter
 

@@ -10,6 +10,7 @@ from travel_agent.domain.enums import (
     Capability,
     EvidenceStatus,
     InformationStatus,
+    ItineraryItemType,
 )
 from travel_agent.domain.models import (
     BudgetRange,
@@ -655,6 +656,53 @@ def test_planner_reuses_selected_indoor_item_as_rain_backup() -> None:
     assert backup.backup_name == "中国丝绸博物馆"
     assert backup.evidence_ids == ["ev-museum"]
     assert "当天以室内场馆为主，可优先安排 中国丝绸博物馆" in backup.reason
+
+
+def test_planner_marks_lowest_room_type_hotel_price_as_unconfirmed() -> None:
+    evidence = [
+        _evidence(
+            "ev-hotel-lowest",
+            Capability.HOTEL,
+            {"price": 25, "price_basis": "lowest_room_type_price"},
+        )
+    ]
+    candidates = [
+        _candidate(
+            "ev-hotel-lowest",
+            external_id="hotel-lowest",
+            category=CandidateType.HOTEL,
+            name="低价床位酒店",
+            price=25.0,
+            provider="fliggy",
+            data={"price_basis": "lowest_room_type_price"},
+        )
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    hotel_items = [
+        item
+        for day in itinerary.days
+        for item in day.items
+        if item.kind is ItineraryItemType.HOTEL
+    ]
+    assert len(hotel_items) == 1
+    hotel = hotel_items[0]
+    assert hotel.cost_known is False
+    assert hotel.cost == 0.0
+    assert any(
+        "最低价房型起价" in note and "床位房" in note for note in hotel.notes
+    )
+    hotel_lines = [
+        line
+        for line in itinerary.budget.lines
+        if line.source_item_id == hotel.item_id
+    ]
+    assert hotel_lines and hotel_lines[0].cost_known is False
+    assert hotel_lines[0].amount == 0.0
+    assert "低价床位酒店" in itinerary.budget.unconfirmed_labels
+    assert itinerary.budget.total == 0.0
 
 
 def test_planner_rejects_guide_articles_and_non_venue_candidates_as_rain_backup() -> None:

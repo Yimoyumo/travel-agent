@@ -28,10 +28,24 @@ def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
     if capability is Capability.POI:
         return f"{params.get('city', '')} {params.get('keyword', '')}".strip()
     if capability is Capability.HOTEL:
-        return (
+        base = (
             f"{params.get('city', '')} {params.get('check_in', '')}~"
             f"{params.get('check_out', '')} {params.get('guests', '')}guests"
         )
+        filters = [
+            f"{key}={params[key]}"
+            for key in (
+                "key_words",
+                "poi_name",
+                "hotel_types",
+                "hotel_bed_types",
+                "hotel_stars",
+                "sort",
+                "max_price",
+            )
+            if params.get(key) not in (None, "")
+        ]
+        return " ".join([base, *filters])
     if capability is Capability.TICKET:
         return f"{params.get('poi_id', '')} {params.get('date', '')} x{params.get('quantity', '')}"
     if capability is Capability.GEOCODE:

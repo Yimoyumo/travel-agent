@@ -8,7 +8,10 @@ from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
 
-from travel_agent.agents.planner.weather_backups import attach_weather_backups
+from travel_agent.agents.planner.weather_backups import (
+    _looks_like_guide_article,
+    attach_weather_backups,
+)
 from travel_agent.agents.react.loop import BoundedToolLoop, format_tools_for_prompt
 from travel_agent.agents.react.models import (
     ReactLoopOutcome,
@@ -17,10 +20,10 @@ from travel_agent.agents.react.models import (
     ReactStep,
 )
 from travel_agent.agents.research.base import ResearchAgentBase
-from travel_agent.agents.research.helpers import _candidate_coordinates
+from travel_agent.agents.research.helpers import _add_warning, _candidate_coordinates
 from travel_agent.agents.research.models import _PlannedCall
 from travel_agent.agents.research.normalization import normalize_result
-from travel_agent.domain.enums import Capability, ResearchStatus
+from travel_agent.domain.enums import CandidateType, Capability, ResearchStatus
 from travel_agent.domain.models import Candidate, Evidence, Itinerary, TravelRequest
 from travel_agent.domain.protocols import ResearchResult, ResearchTask
 from travel_agent.domain.state import (
@@ -101,6 +104,10 @@ def _has_indoor_candidate(candidates: Sequence[Candidate]) -> bool:
     """Return whether any candidate looks like an actionable indoor venue."""
 
     for candidate in candidates:
+        if _looks_like_guide_article(candidate.name, candidate.summary, candidate.data):
+            continue
+        if candidate.provider.strip().casefold() in {"tavily", "search-web", "web"}:
+            continue
         if any(hint in candidate.name for hint in _INDOOR_HINTS):
             return True
     return False
@@ -117,6 +124,17 @@ def _research_gaps(task: ResearchTask, result: ResearchResult) -> list[str]:
         gaps.append(f"缺少能力 {capability.value} 的证据（{capability.value} 查询无结果）")
     for capability in result.failed_capabilities:
         gaps.append(f"能力 {capability.value} 查询失败，需要重试或换查询参数")
+    if (
+        Capability.HOTEL in task.required_capabilities
+        and task.date_range.nights > 0
+        and not any(
+            candidate.category is CandidateType.HOTEL
+            for candidate in result.candidates
+        )
+    ):
+        gaps.append(
+            "跨夜行程缺少酒店候选，请用 search-hotels 重试或调整查询条件后补齐住宿"
+        )
     located = {
         (candidate.provider, candidate.external_id)
         for candidate in result.candidates
@@ -165,6 +183,7 @@ def _weather_backup_gaps(
             and not backup.is_fallback_missing
             and backup.address is not None
             and bool(backup.evidence_ids)
+            and not _looks_like_guide_article(backup.backup_name, backup.reason)
             for backup in backups
         )
         if actionable:
@@ -321,41 +340,75 @@ class GapLoopMixin(ResearchAgentBase):
         context: ToolContext,
         evidence_by_id: dict[str, Evidence],
     ) -> tuple[Itinerary, list[str]]:
-        """Resolve rainy-day backup gaps with the ReAct loop and deterministic attach."""
+        """Resolve rainy-day backup gaps with ReAct and deterministic POI fallback."""
 
-        if task is None or self.model is None or self.policy is None:
+        if task is None:
             return itinerary, []
-        gaps = _weather_backup_gaps(itinerary, evidence)
+        gaps = _weather_backup_gaps(itinerary, list(evidence_by_id.values()))
         if not gaps:
             return itinerary, []
-        outcome = await self._run_gap_loop(
-            task=task,
-            goal=(
-                "为雨天行程寻找具体可执行的室内备选场所，需要有名称、地址和可追溯证据；"
-                f"用户请求：{request.raw_input if request is not None else task.task_id}"
-            ),
-            gaps=gaps,
-            evidence=evidence,
-            candidates=candidates,
-            context=context,
-            node="enrich",
-        )
-        if outcome is None:
-            return itinerary, []
-        for item in outcome.evidence:
-            evidence_by_id[item.evidence_id] = item
+        warnings: list[str] = []
+        working_candidates = list(candidates)
+        if self.model is not None and self.policy is not None and self.policy.enabled:
+            outcome = await self._run_gap_loop(
+                task=task,
+                goal=(
+                    "为雨天行程寻找具体可执行的室内备选场所，需要有名称、地址和可追溯证据；"
+                    "第三方攻略网页/文章不能作为天气备选；"
+                    f"用户请求：{request.raw_input if request is not None else task.task_id}"
+                ),
+                gaps=gaps,
+                evidence=list(evidence_by_id.values()),
+                candidates=working_candidates,
+                context=context,
+                node="enrich",
+            )
+            if outcome is not None:
+                for item in outcome.evidence:
+                    evidence_by_id[item.evidence_id] = item
+                working_candidates = merge_by_provider_external_id(
+                    working_candidates,
+                    outcome.candidates,
+                )
+                for warning in outcome.warnings:
+                    _add_warning(warnings, warning)
+                updated_days = attach_weather_backups(
+                    list(itinerary.days),
+                    evidence=list(evidence_by_id.values()),
+                    candidates=working_candidates,
+                    evidence_by_id=evidence_by_id,
+                )
+                itinerary = itinerary.model_copy(update={"days": updated_days})
+        remaining = _weather_backup_gaps(itinerary, list(evidence_by_id.values()))
+        if remaining:
+            poi_tool = self._registered_tool(Capability.POI)
+            if poi_tool is not None:
+                cities = list(
+                    dict.fromkeys(
+                        [*task.destinations, *itinerary.destinations]
+                    )
+                )[:2]
+                for city in cities:
+                    call_outcome = await self._call_registered(
+                        poi_tool,
+                        Capability.POI,
+                        {"city": city, "keyword": "博物馆"},
+                        context,
+                    )
+                    self._absorb_outcome(call_outcome, evidence_by_id, warnings)
+                    if call_outcome.error is not None:
+                        _add_warning(
+                            warnings,
+                            f"雨天室内备选补查失败（{city}）：{call_outcome.error}",
+                        )
         merged_evidence = list(evidence_by_id.values())
-        merged_candidates = merge_by_provider_external_id(
-            list(candidates),
-            outcome.candidates,
-        )
         updated_days = attach_weather_backups(
             list(itinerary.days),
             evidence=merged_evidence,
-            candidates=merged_candidates,
+            candidates=working_candidates,
             evidence_by_id=evidence_by_id,
         )
-        return itinerary.model_copy(update={"days": updated_days}), outcome.warnings
+        return itinerary.model_copy(update={"days": updated_days}), warnings
 
 
 __all__ = ["GapLoopMixin"]

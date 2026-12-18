@@ -15,7 +15,7 @@ from travel_agent.agents.research.constants import (
 from travel_agent.agents.research.models import _PlannedCall
 from travel_agent.core.hashing import compute_value_hash
 from travel_agent.core.links import extract_amap_uri as _extract_amap_uri
-from travel_agent.core.links import is_amap_deeplink
+from travel_agent.core.links import is_amap_deeplink, sanitize_public_url
 from travel_agent.core.text import scalar_text as _optional_str
 from travel_agent.domain.enums import (
     CandidateType,
@@ -121,8 +121,12 @@ def _extract_items(
 def _optional_url(item: dict[str, Any], keys: tuple[str, ...]) -> str | None:
     for key in keys:
         value = item.get(key)
-        if isinstance(value, str) and value.strip().startswith(("http://", "https://")):
-            return value.strip()
+        safe = sanitize_public_url(value)
+        if safe is not None and (
+            safe.casefold().startswith("https://")
+            or safe.casefold().startswith("amapuri://")
+        ):
+            return safe
     return None
 
 

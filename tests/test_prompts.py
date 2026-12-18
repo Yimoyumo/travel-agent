@@ -59,6 +59,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "Validator Agent" in review
     assert "不修改行程、预算或证据" in review
     assert "由确定性校验器最终判定" in review
+    assert "第三方攻略网页/文章" in review
     assert '行程: {"trip_id":"trip-1"}' in review
     assert "用户请求: 无" in review
 
@@ -76,6 +77,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "受控 ReAct" in research_prompt
     assert "只读工具" in research_prompt
+    assert "第三方攻略网页/文章不能作为 weather_backups" in research_prompt
 
     repair_prompt = PLANNER_REPAIR_PROPOSAL.render(
         request="{}",
@@ -87,6 +89,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "Repair Agent" in repair_prompt
     assert "candidate_ref" in repair_prompt
+    assert "第三方攻略网页/文章不是有效天气备选" in repair_prompt
 
     fact_prompt = REPAIR_FACT_REACT.render(
         goal="补齐事实",
@@ -101,6 +104,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "Repair Agent" in fact_prompt
     assert "只读补查" in fact_prompt
+    assert "第三方攻略网页/文章不能作为 weather_backups" in fact_prompt
 
     with pytest.raises(ValueError, match="planner.extract_constraints"):
         PLANNER_EXTRACT_CONSTRAINTS.render()

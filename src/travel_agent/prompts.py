@@ -86,6 +86,9 @@ VALIDATOR_SEMANTIC_REVIEW: Final = PromptTemplate(
         "是否把待确认或估算信息表述成已确认/已预订；证据不足时只指出缺口，不要编造证据。\n"
         "3. 语义冲突：营业时间与安排冲突、跨区域通勤或换乘缓冲不合理、节奏过满、"
         "季节或天气与活动不匹配、行程内容与证据描述矛盾。\n"
+        "4. 天气备选可执行性：weather_backups 必须是具体可执行的室内场馆"
+        "（有明确名称、地址与证据）；第三方攻略网页/文章只能作为参考，"
+        "不能算作有效天气备选。\n"
         "【职责边界】\n"
         "- 预算加减、时间重叠、日期时区、营业时间计算、链接域名以及证据是否存在/过期"
         "由确定性校验器最终判定；不要代替确定性校验宣布最终通过。\n"
@@ -122,6 +125,8 @@ RESEARCH_GAP_REACT: Final = PromptTemplate(
         "3. 不要重复已查过的相同工具和参数；证据已足够或无法继续时选择 finish。\n"
         "4. 最多还可执行 {remaining_steps} 步、{remaining_tool_calls} 次工具调用。\n"
         "5. 不调用写工具，不修改行程，只补齐可追溯证据。\n"
+        "6. 天气备选只接受具体可执行的室内场馆（如博物馆/美术馆/室内展馆）；"
+        "第三方攻略网页/文章不能作为 weather_backups，只能作为参考资料。\n"
     ),
 )
 
@@ -143,6 +148,8 @@ REPAIR_FACT_REACT: Final = PromptTemplate(
         "3. 不要重复已查过的相同工具和参数；证据足够或无法继续时选择 finish。\n"
         "4. 最多还可执行 {remaining_steps} 步、{remaining_tool_calls} 次工具调用。\n"
         "5. 只做只读补查，不调用写工具，不直接修改行程或预算。\n"
+        "6. 天气备选只接受具体可执行的室内场馆（如博物馆/美术馆/室内展馆）；"
+        "第三方攻略网页/文章不能作为 weather_backups，只能作为参考资料。\n"
     ),
 )
 
@@ -167,7 +174,9 @@ PLANNER_REPAIR_PROPOSAL: Final = PromptTemplate(
         "remove_item、add_weather_backup、add_note。\n"
         "4. 预算金额由系统按候选价格重新计算，不要尝试直接修改预算总额。\n"
         "5. 价格或开放时间没有证据时保持待确认，不要写成已确认或免费。\n"
-        "6. 无法安全修复时返回空 operations，不要做猜测性修改。\n"
+        "6. add_weather_backup 只能引用具体可执行的室内场馆候选；"
+        "第三方攻略网页/文章不是有效天气备选，不得作为 backup_name。\n"
+        "7. 无法安全修复时返回空 operations，不要做猜测性修改。\n"
     ),
 )
 

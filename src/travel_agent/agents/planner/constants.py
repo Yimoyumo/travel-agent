@@ -73,7 +73,6 @@ _INDOOR_CANDIDATE_CATEGORIES: frozenset[CandidateType] = frozenset(
     {
         CandidateType.ATTRACTION,
         CandidateType.TICKET,
-        CandidateType.OTHER,
     }
 )
 _INDOOR_EVIDENCE_CAPABILITIES: frozenset[Capability] = frozenset(
@@ -82,8 +81,16 @@ _INDOOR_EVIDENCE_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.POI_DETAIL,
         Capability.NEARBY,
         Capability.TICKET,
-        Capability.WEB,
     }
+)
+_GUIDE_ARTICLE_KEYWORDS: tuple[str, ...] = (
+    "攻略",
+    "游记",
+    "旅游指南",
+    "行程推荐",
+    "必去景点",
+    "排行榜",
+    "避坑指南",
 )
 _PLACE_LIST_KEYS: tuple[str, ...] = (
     "pois",

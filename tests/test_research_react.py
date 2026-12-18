@@ -236,3 +236,125 @@ async def test_enrichment_react_finds_actionable_rainy_day_backup() -> None:
     assert backups[0].evidence_ids
     assert poi_tool.call_count == 1
     assert warnings == []
+
+
+async def test_enrichment_without_react_uses_deterministic_indoor_poi_fallback() -> None:
+    poi_tool = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+        },
+        required=["city", "keyword"],
+        default_response={
+            "pois": [
+                {
+                    "id": "B0MUSEUM001",
+                    "name": "杭州博物馆",
+                    "address": "上城区粮道山18号",
+                    "location": "120.16,30.24",
+                    "city": "杭州",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    agent = ResearchAgent(_gateway(poi_tool))
+    itinerary = _rainy_itinerary()
+    weather = Evidence(
+        evidence_id="ev-weather-rain",
+        provider="amap",
+        capability=Capability.WEATHER,
+        status=EvidenceStatus.LIVE,
+        data={"date": "2026-12-20", "dayweather": "大雨"},
+    )
+    evidence_by_id = {weather.evidence_id: weather}
+
+    updated, warnings = await agent._fill_enrichment_gaps(
+        itinerary,
+        _task(),
+        None,
+        [weather],
+        [],
+        ToolContext(scopes=["travel:read"], node="enrich"),
+        evidence_by_id,
+    )
+
+    backup = updated.days[0].weather_backups[0]
+    assert backup.backup_name == "杭州博物馆"
+    assert backup.address == "上城区粮道山18号"
+    assert backup.is_fallback_missing is False
+    assert poi_tool.call_count == 1
+    assert poi_tool.calls[0][0] == {"city": "杭州", "keyword": "博物馆"}
+    assert warnings == []
+
+
+async def test_research_react_retries_missing_hotel_candidate() -> None:
+    hotel_tool = make_fake_tool(
+        name="search-hotels",
+        capability=Capability.HOTEL,
+        properties={
+            "city": {"type": "string"},
+            "check_in": {"type": "string"},
+            "check_out": {"type": "string"},
+            "guests": {"type": "integer"},
+        },
+        required=["city", "check_in", "check_out", "guests"],
+        responses=[
+            RuntimeError("hotel backend down"),
+            {
+                "hotels": [
+                    {
+                        "hotel_id": "H1",
+                        "hotel_name": "西湖酒店",
+                        "price": 500,
+                        "city": "杭州",
+                    }
+                ]
+            },
+        ],
+        max_retries=0,
+    )
+    model = FakeChatModel(
+        responses=[
+            ReactAction(
+                action=ReactActionType.TOOL_CALL,
+                tool_name="search-hotels",
+                params={
+                    "city": "杭州",
+                    "check_in": "2026-12-20",
+                    "check_out": "2026-12-22",
+                    "guests": 2,
+                },
+                reason="酒店候选缺失，重试查询",
+            ),
+            ReactAction(action=ReactActionType.FINISH, reason="酒店候选已补齐"),
+        ]
+    )
+    task = _task()
+    task = task.model_copy(
+        update={"required_capabilities": [Capability.HOTEL]}
+    )
+    policy = ReactPolicy(
+        max_steps=3,
+        max_tool_calls=3,
+        timeout_seconds=10.0,
+        allowed_capabilities=[Capability.HOTEL],
+    )
+    agent = ResearchAgent(
+        _gateway(hotel_tool),
+        model=model,
+        policy=policy,
+    )
+
+    result = await agent.run(task)
+
+    assert result.status is ResearchStatus.PARTIAL
+    assert hotel_tool.call_count == 2
+    hotel_candidates = [
+        candidate
+        for candidate in result.candidates
+        if candidate.category.value == "hotel"
+    ]
+    assert hotel_candidates and hotel_candidates[0].name == "西湖酒店"

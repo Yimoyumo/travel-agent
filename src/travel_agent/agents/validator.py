@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 
@@ -295,6 +296,7 @@ class ValidatorAgent:
         model_result = self._model_review(itinerary, request)
         if model_result is not None:
             output, notes = model_result
+            seen_semantic: set[tuple[str, str]] = set()
             for finding in output.findings:
                 issue = ValidationIssue(
                     code=f"semantic_{finding.code}",
@@ -303,6 +305,10 @@ class ValidatorAgent:
                     item_id=finding.item_id,
                     suggested_fix=finding.suggested_fix,
                 )
+                dedupe_key = _semantic_dedupe_key(issue)
+                if dedupe_key in seen_semantic:
+                    continue
+                seen_semantic.add(dedupe_key)
                 if finding.severity.strip().lower() in {"hard", "error", "hard_error"}:
                     hard_errors.append(issue)
                 else:
@@ -336,6 +342,82 @@ class ValidatorAgent:
                 f"语义模型审查不可用，已回退确定性审查: {reason}"
             ]
         return output, [f"model semantic findings: {len(output.findings)}"]
+
+
+_DAY_PATTERN = re.compile(r"第\s*(\d+)\s*天")
+
+_SEMANTIC_BUCKET_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    (
+        "weather",
+        (
+            "weather",
+            "rain",
+            "outdoor",
+            "backup",
+            "雨",
+            "雪",
+            "天气",
+            "户外",
+            "室内",
+            "攻略",
+        ),
+    ),
+    (
+        "transit",
+        (
+            "transit",
+            "buffer",
+            "transfer",
+            "route",
+            "通勤",
+            "换乘",
+            "缓冲",
+            "路线",
+            "到站",
+        ),
+    ),
+    (
+        "accommodation",
+        ("accommodation", "hotel", "住宿", "酒店", "房型"),
+    ),
+    (
+        "budget",
+        ("budget", "预算", "费用", "金额", "超支"),
+    ),
+    (
+        "opening_hours",
+        ("opening", "closure", "monday", "开放", "闭馆", "周一", "预约"),
+    ),
+    (
+        "link",
+        ("link", "url", "链接", "协议", "域名"),
+    ),
+    (
+        "evidence_status",
+        ("stale", "evidence", "status", "证据", "状态", "过期"),
+    ),
+)
+
+
+def _semantic_bucket(issue: ValidationIssue) -> str:
+    """Map a semantic finding to a coarse issue family for deduplication."""
+
+    text = f"{issue.code} {issue.message}".casefold()
+    for bucket, keywords in _SEMANTIC_BUCKET_KEYWORDS:
+        if any(keyword in text for keyword in keywords):
+            return bucket
+    return issue.code
+
+
+def _semantic_dedupe_key(issue: ValidationIssue) -> tuple[str, str]:
+    """Build a stable scope key so repeated model findings collapse."""
+
+    scope = issue.item_id or ""
+    if not scope:
+        match = _DAY_PATTERN.search(issue.message)
+        if match is not None:
+            scope = f"day:{match.group(1)}"
+    return scope, _semantic_bucket(issue)
 
 
 def _missing_intercity_transport(

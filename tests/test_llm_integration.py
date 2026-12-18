@@ -453,3 +453,57 @@ def test_service_with_llm_key_injects_shared_model_and_metrics(
         assert service.graph_builder.validator.model is fake_model
     finally:
         service.close()
+
+
+def test_validator_semantic_findings_deduplicate_same_scope_and_bucket() -> None:
+    model = FakeChatModel(
+        responses=[
+            SemanticReviewOutput(
+                findings=[
+                    SemanticFinding(
+                        code="weather_outdoor_conflict",
+                        message="第 1 天大雨却安排户外活动",
+                        severity="hard",
+                        item_id="item-free",
+                        suggested_fix="改为室内",
+                    ),
+                    SemanticFinding(
+                        code="outdoor_plan_in_heavy_rain",
+                        message="第 1 天户外活动与大雨冲突",
+                        severity="hard",
+                        item_id="item-free",
+                        suggested_fix="改为室内场馆",
+                    ),
+                    SemanticFinding(
+                        code="weather_backup_not_actionable",
+                        message="第 1 天 weather_backups 是第三方攻略文章",
+                        severity="hard",
+                        suggested_fix="替换为具体室内场馆",
+                    ),
+                ]
+            )
+        ]
+    )
+    validator = ValidatorAgent(model=model)
+    request = TravelRequest(
+        request_id="req-validator-dedupe",
+        raw_input="杭州一日",
+        constraints=Constraints(origin="上海", destinations=["杭州"]),
+    )
+
+    report = validator.validate(_itinerary(), request=request)
+
+    weather_errors = [
+        issue
+        for issue in report.hard_errors
+        if issue.code
+        in {
+            "semantic_weather_outdoor_conflict",
+            "semantic_outdoor_plan_in_heavy_rain",
+            "semantic_weather_backup_not_actionable",
+        }
+    ]
+    assert [issue.code for issue in weather_errors] == [
+        "semantic_weather_outdoor_conflict",
+        "semantic_weather_backup_not_actionable",
+    ]

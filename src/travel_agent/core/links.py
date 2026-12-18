@@ -71,6 +71,22 @@ def is_amap_deeplink(url: str | None) -> bool:
     return bool(url and url.strip().casefold().startswith(AMAP_DEEPLINK_PREFIX))
 
 
+def sanitize_public_url(value: object) -> str | None:
+    """Keep only safe HTTPS or whitelisted Amap deeplink URLs for delivery."""
+
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    if not stripped or any(character.isspace() for character in stripped):
+        return None
+    lowered = stripped.casefold()
+    if lowered.startswith("https://"):
+        return stripped
+    if lowered.startswith(AMAP_DEEPLINK_PREFIX):
+        return stripped
+    return None
+
+
 def is_allowed_amap_deeplink_endpoint(host: str | None, path: str | None) -> bool:
     """Return whether a parsed amapuri host/path is on the nav/taxi/map whitelist."""
 

@@ -12,6 +12,7 @@ from travel_agent.agents.planner.repair_models import (
     RepairProposal,
 )
 from travel_agent.core.geo import coordinates_from_mapping
+from travel_agent.core.links import sanitize_public_url
 from travel_agent.core.text import clean_text
 from travel_agent.core.time import utc_now
 from travel_agent.domain.enums import (
@@ -153,8 +154,8 @@ def _item_from_candidate(
         cost=cost,
         cost_known=cost_known,
         currency=candidate.currency,
-        source_url=candidate.source_url,
-        action_url=candidate.action_url,
+        source_url=sanitize_public_url(candidate.source_url),
+        action_url=sanitize_public_url(candidate.action_url),
         link_type=candidate.link_type,
         latitude=coords[1] if coords is not None else None,
         longitude=coords[0] if coords is not None else None,

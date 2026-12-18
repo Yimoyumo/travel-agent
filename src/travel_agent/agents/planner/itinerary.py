@@ -14,6 +14,7 @@ from travel_agent.agents.planner.common import (
 )
 from travel_agent.agents.planner.reminders import build_risks_and_pending
 from travel_agent.agents.planner.weather_backups import attach_weather_backups
+from travel_agent.core.links import sanitize_public_url
 from travel_agent.core.time import utc_now
 from travel_agent.domain.enums import (
     AgentRole,
@@ -466,7 +467,7 @@ class PlannerItineraryMixin(ABC):
             cost=cost,
             cost_known=cost_known,
             currency=candidate.currency,
-            source_url=candidate.source_url,
-            action_url=candidate.action_url,
+            source_url=sanitize_public_url(candidate.source_url),
+            action_url=sanitize_public_url(candidate.action_url),
             link_type=candidate.link_type,
         )

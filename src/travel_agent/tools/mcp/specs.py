@@ -55,7 +55,7 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         timeout_seconds=20.0,
         max_results=500,
         result_items_key="candidates",
-        cache_ttl_seconds=180,
+        cache_ttl_seconds=900,
         max_retries=0,
         rate_limit=RateLimit.per_minute(200),
     ),

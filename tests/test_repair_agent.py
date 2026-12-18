@@ -1,0 +1,524 @@
+"""Tests for ReAct repair agents, proposals and deterministic application."""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from typing import Any
+
+from test_llm_integration import FakeChatModel
+
+from travel_agent.agents.planner.repair_agent import RepairAgent
+from travel_agent.agents.planner.repair_models import (
+    RepairOperation,
+    RepairProposal,
+)
+from travel_agent.agents.planner.repair_ops import apply_repair_proposal
+from travel_agent.agents.react import ReactAction, ReactActionType, ReactPolicy
+from travel_agent.domain.enums import (
+    CandidateType,
+    Capability,
+    EvidenceStatus,
+    InformationStatus,
+    ItineraryItemType,
+    RepairOperationType,
+    ValidationStatus,
+)
+from travel_agent.domain.models import (
+    Budget,
+    BudgetRange,
+    Candidate,
+    Constraints,
+    DateRange,
+    ErrorLayer,
+    Evidence,
+    Itinerary,
+    ItineraryDay,
+    ItineraryItem,
+    TravelRequest,
+    ValidationIssue,
+    ValidationReport,
+)
+from travel_agent.domain.protocols import ResearchTask
+from travel_agent.services.scheduler import CHINA_TZ
+from travel_agent.tools import (
+    ToolGateway,
+    ToolRegistry,
+    make_fake_tool,
+)
+
+
+def _request() -> TravelRequest:
+    return TravelRequest(
+        request_id="req-repair-001",
+        raw_input="2026年12月20日从上海去杭州玩2天，2人，预算5000元，喜欢博物馆",
+        constraints=Constraints(
+            origin="上海",
+            destinations=["杭州"],
+            date_range=DateRange(
+                start_date=date(2026, 12, 20),
+                end_date=date(2026, 12, 21),
+            ),
+            travelers=2,
+            trip_days=2,
+            budget_range=BudgetRange(min_amount=1000, max_amount=5000),
+        ),
+    )
+
+
+def _task() -> ResearchTask:
+    return ResearchTask(
+        destinations=["杭州"],
+        date_range=DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 21),
+        ),
+        origin="上海",
+        travelers=2,
+    )
+
+
+def _evidence() -> list[Evidence]:
+    return [
+        Evidence(
+            evidence_id="ev-old-attraction",
+            provider="amap",
+            capability=Capability.POI,
+            status=EvidenceStatus.LIVE,
+            data={"id": "B0OLD", "name": "伍公山", "city": "杭州"},
+            title="伍公山",
+        ),
+        Evidence(
+            evidence_id="ev-museum",
+            provider="amap",
+            capability=Capability.POI,
+            status=EvidenceStatus.LIVE,
+            data={
+                "id": "B0MUSEUM",
+                "name": "杭州博物馆",
+                "address": "上城区粮道山18号",
+                "location": "120.16,30.24",
+                "city": "杭州",
+            },
+            title="杭州博物馆",
+        ),
+        Evidence(
+            evidence_id="ev-hotel",
+            provider="fliggy",
+            capability=Capability.HOTEL,
+            status=EvidenceStatus.LIVE,
+            data={
+                "id": "H1",
+                "hotel_name": "西湖酒店",
+                "address": "西湖区湖滨路1号",
+                "city": "杭州",
+            },
+            title="西湖酒店",
+        ),
+    ]
+
+
+def _candidates() -> list[Candidate]:
+    return [
+        Candidate(
+            provider="amap",
+            external_id="B0MUSEUM",
+            category=CandidateType.ATTRACTION,
+            name="杭州博物馆",
+            city="杭州",
+            price=0.0,
+            information_status=InformationStatus.LIVE_VERIFIED,
+            evidence_ids=["ev-museum"],
+            data={
+                "id": "B0MUSEUM",
+                "name": "杭州博物馆",
+                "address": "上城区粮道山18号",
+                "location": "120.16,30.24",
+                "city": "杭州",
+            },
+        ),
+        Candidate(
+            provider="fliggy",
+            external_id="H1",
+            category=CandidateType.HOTEL,
+            name="西湖酒店",
+            city="杭州",
+            price=500.0,
+            information_status=InformationStatus.LIVE_VERIFIED,
+            evidence_ids=["ev-hotel"],
+            data={
+                "id": "H1",
+                "hotel_name": "西湖酒店",
+                "address": "西湖区湖滨路1号",
+                "city": "杭州",
+            },
+        ),
+    ]
+
+
+def _itinerary() -> Itinerary:
+    return Itinerary(
+        trip_id="trip-repair-001",
+        revision=1,
+        title="杭州 2 日行程",
+        origin="上海",
+        destinations=["杭州"],
+        date_range=DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 21),
+        ),
+        days=[
+            ItineraryDay(
+                day=1,
+                date=date(2026, 12, 20),
+                title="杭州",
+                items=[
+                    ItineraryItem(
+                        item_id="attraction-1",
+                        kind=ItineraryItemType.ATTRACTION,
+                        title="伍公山",
+                        start_at=datetime(2026, 12, 20, 10, 30, tzinfo=CHINA_TZ),
+                        end_at=datetime(2026, 12, 20, 12, 30, tzinfo=CHINA_TZ),
+                        city="杭州",
+                        provider="amap",
+                        external_id="B0OLD",
+                        evidence_ids=["ev-old-attraction"],
+                        information_status=InformationStatus.LIVE_VERIFIED,
+                        cost=30.0,
+                        cost_known=True,
+                        currency="CNY",
+                    )
+                ],
+            ),
+            ItineraryDay(
+                day=2,
+                date=date(2026, 12, 21),
+                title="杭州",
+                items=[
+                    ItineraryItem(
+                        item_id="free-2",
+                        kind=ItineraryItemType.FREE_TIME,
+                        title="自由活动",
+                        start_at=datetime(2026, 12, 21, 9, 0, tzinfo=CHINA_TZ),
+                        end_at=datetime(2026, 12, 21, 11, 0, tzinfo=CHINA_TZ),
+                        city="杭州",
+                        information_status=InformationStatus.USER_PROVIDED,
+                    )
+                ],
+            ),
+        ],
+        budget=Budget(),
+    )
+
+
+def _validation() -> ValidationReport:
+    return ValidationReport(
+        status=ValidationStatus.NEEDS_REPAIR,
+        revision=1,
+        hard_errors=[
+            ValidationIssue(
+                code="semantic_weather_outdoor_conflict",
+                message="第 1 天大雨却安排户外伍公山",
+                layer=ErrorLayer.SEMANTIC,
+                item_id="attraction-1",
+                suggested_fix="改为室内博物馆",
+            ),
+            ValidationIssue(
+                code="semantic_missing_accommodation",
+                message="跨夜行程缺少住宿",
+                layer=ErrorLayer.SEMANTIC,
+                suggested_fix="补充第 1 天住宿",
+            ),
+        ],
+        warnings=[],
+    )
+
+
+def _gateway(*tools: Any) -> ToolGateway:
+    registry = ToolRegistry()
+    for tool in tools:
+        registry.register(tool.spec, tool)
+    return ToolGateway(registry, max_retries=0)
+
+
+def _policy(**overrides: Any) -> ReactPolicy:
+    values: dict[str, Any] = {
+        "max_steps": 3,
+        "max_tool_calls": 3,
+        "timeout_seconds": 10.0,
+        "allowed_capabilities": [Capability.POI, Capability.HOTEL, Capability.WEATHER],
+    }
+    values.update(overrides)
+    return ReactPolicy(**values)
+
+
+def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
+    evidence = _evidence()
+    candidates = _candidates()
+    proposal = RepairProposal(
+        summary="换室内博物馆、补住宿和雨天备选",
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.REPLACE_ITEM,
+                item_id="attraction-1",
+                candidate_ref="amap:B0MUSEUM",
+                reason="雨天改室内",
+            ),
+            RepairOperation(
+                action=RepairOperationType.ADD_ITEM,
+                day=1,
+                start_time="15:00",
+                end_time="15:30",
+                kind=ItineraryItemType.HOTEL,
+                candidate_ref="fliggy:H1",
+                reason="补住宿",
+            ),
+            RepairOperation(
+                action=RepairOperationType.ADD_WEATHER_BACKUP,
+                day=1,
+                candidate_ref="amap:B0MUSEUM",
+                reason="雨天室内备选",
+            ),
+            RepairOperation(
+                action=RepairOperationType.SHIFT_TIME,
+                item_id="attraction-1",
+                start_time="09:00",
+                end_time="11:00",
+                reason="提前参观",
+            ),
+        ],
+    )
+
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=_itinerary(),
+        evidence=evidence,
+        candidates=candidates,
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+        change_reason="修复天气与住宿",
+    )
+
+    assert application.applied_operations == 4
+    assert application.warnings == []
+    itinerary = application.itinerary
+    assert itinerary.revision == 2
+    assert itinerary.change_reason == "修复天气与住宿"
+    day1_items = itinerary.days[0].items
+    assert len(day1_items) == 2
+    attraction = day1_items[0]
+    assert attraction.item_id == "attraction-1"
+    assert attraction.title == "杭州博物馆"
+    assert attraction.evidence_ids == ["ev-museum"]
+    assert attraction.cost_known is True
+    assert attraction.cost == 0.0
+    assert attraction.longitude == 120.16
+    assert attraction.latitude == 30.24
+    assert attraction.start_at.astimezone(CHINA_TZ).hour == 9
+    hotel = day1_items[1]
+    assert hotel.kind is ItineraryItemType.HOTEL
+    assert hotel.title == "西湖酒店"
+    assert hotel.cost == 500.0
+    assert hotel.evidence_ids == ["ev-hotel"]
+    backup = itinerary.days[0].weather_backups[0]
+    assert backup.backup_name == "杭州博物馆"
+    assert backup.is_fallback_missing is False
+    assert backup.evidence_ids == ["ev-museum"]
+    assert itinerary.budget.total == 500.0
+    assert itinerary.budget.limit == 5000.0
+
+
+def test_apply_repair_proposal_rejects_unknown_candidate_and_missing_evidence() -> None:
+    proposal = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.REPLACE_ITEM,
+                item_id="attraction-1",
+                candidate_ref="amap:NOT-FOUND",
+            )
+        ]
+    )
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=_itinerary(),
+        evidence=_evidence(),
+        candidates=_candidates(),
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+
+    assert application.applied_operations == 0
+    assert application.itinerary.revision == 1
+    assert any("不存在的候选" in warning for warning in application.warnings)
+
+    orphan = Candidate(
+        provider="amap",
+        external_id="ORPHAN",
+        category=CandidateType.ATTRACTION,
+        name="无证据场馆",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        evidence_ids=["ev-missing"],
+    )
+    proposal = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.REPLACE_ITEM,
+                item_id="attraction-1",
+                candidate_ref="amap:ORPHAN",
+            )
+        ]
+    )
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=_itinerary(),
+        evidence=_evidence(),
+        candidates=[*_candidates(), orphan],
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+    assert application.applied_operations == 0
+    assert any("缺少可用证据" in warning for warning in application.warnings)
+
+
+def test_apply_repair_proposal_supports_add_note_and_remove_item() -> None:
+    proposal = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.ADD_NOTE,
+                item_id="attraction-1",
+                note="雨天改期规则：遇大雨改为室内",
+            ),
+            RepairOperation(
+                action=RepairOperationType.REMOVE_ITEM,
+                item_id="free-2",
+            ),
+        ]
+    )
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=_itinerary(),
+        evidence=_evidence(),
+        candidates=_candidates(),
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+
+    assert application.applied_operations == 2
+    assert "雨天改期规则：遇大雨改为室内" in application.itinerary.days[0].items[0].notes
+    assert application.itinerary.days[1].items == []
+
+
+async def test_repair_agent_finds_candidate_with_react_and_applies_proposal() -> None:
+    poi_tool = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+        },
+        required=["city", "keyword"],
+        default_response={
+            "pois": [
+                {
+                    "id": "B0MUSEUM",
+                    "name": "杭州博物馆",
+                    "address": "上城区粮道山18号",
+                    "location": "120.16,30.24",
+                    "city": "杭州",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    model = FakeChatModel(
+        responses=[
+            ReactAction(
+                action=ReactActionType.TOOL_CALL,
+                tool_name="search-pois",
+                params={"city": "杭州", "keyword": "博物馆"},
+                reason="查找室内备选",
+            ),
+            ReactAction(action=ReactActionType.FINISH, reason="已找到博物馆"),
+            RepairProposal(
+                summary="雨天改室内博物馆并补住宿",
+                operations=[
+                    RepairOperation(
+                        action=RepairOperationType.REPLACE_ITEM,
+                        item_id="attraction-1",
+                        candidate_ref="search-pois:B0MUSEUM",
+                    ),
+                    RepairOperation(
+                        action=RepairOperationType.ADD_ITEM,
+                        day=1,
+                        start_time="15:00",
+                        end_time="15:30",
+                        kind=ItineraryItemType.HOTEL,
+                        candidate_ref="fliggy:H1",
+                    ),
+                    RepairOperation(
+                        action=RepairOperationType.ADD_WEATHER_BACKUP,
+                        day=1,
+                        candidate_ref="search-pois:B0MUSEUM",
+                    ),
+                ],
+            ),
+        ]
+    )
+    agent = RepairAgent(
+        gateway=_gateway(poi_tool),
+        model=model,
+        policy=_policy(),
+    )
+
+    outcome = await agent.repair(
+        request=_request(),
+        task=_task(),
+        previous=_itinerary(),
+        validation=_validation(),
+        approval=None,
+        evidence=_evidence(),
+        candidates=_candidates(),
+        next_revision=2,
+    )
+
+    assert outcome is not None
+    assert outcome.applied_operations == 3
+    assert outcome.stop_reason == "finished"
+    assert outcome.itinerary.days[0].items[0].title == "杭州博物馆"
+    assert outcome.itinerary.days[0].items[0].evidence_ids
+    assert outcome.itinerary.revision == 2
+    assert any(item.evidence_id for item in outcome.evidence)
+    assert any(candidate.external_id == "B0MUSEUM" for candidate in outcome.candidates)
+    assert poi_tool.call_count == 1
+    assert len(model.calls) == 3
+    assert "fliggy:H1" in model.calls[2]
+
+
+async def test_repair_agent_returns_none_when_proposal_is_empty_or_invalid() -> None:
+    model = FakeChatModel(
+        responses=[
+            ReactAction(action=ReactActionType.FINISH, reason="无需补查"),
+            RepairProposal(summary="不修改", operations=[]),
+        ]
+    )
+    agent = RepairAgent(
+        gateway=_gateway(),
+        model=model,
+        policy=_policy(),
+    )
+
+    outcome = await agent.repair(
+        request=_request(),
+        task=_task(),
+        previous=_itinerary(),
+        validation=_validation(),
+        approval=None,
+        evidence=_evidence(),
+        candidates=_candidates(),
+        next_revision=2,
+    )
+
+    assert outcome is None

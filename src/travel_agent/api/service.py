@@ -10,6 +10,8 @@ from langchain_core.language_models.chat_models import BaseChatModel
 
 from travel_agent.agents import model_factory as model_factory_module
 from travel_agent.agents.planner import PlannerAgent
+from travel_agent.agents.react.policies import research_policy
+from travel_agent.agents.research import ResearchAgent
 from travel_agent.agents.validator import ValidatorAgent
 from travel_agent.api.bootstrap import _CAPABILITY_SERVERS as _CAPABILITY_SERVERS
 from travel_agent.api.bootstrap import _DEFAULT_CREATE_CHAT_MODEL as _DEFAULT_CREATE_CHAT_MODEL
@@ -142,6 +144,12 @@ class TravelService(TripsMixin):
         )
         self.planner = PlannerAgent(model=self.chat_model, metrics=self.metrics)
         self.validator = ValidatorAgent(model=self.chat_model, metrics=self.metrics)
+        self.research = ResearchAgent(
+            self.gateway,
+            model=self.chat_model,
+            metrics=self.metrics,
+            policy=research_policy(self.settings),
+        )
 
         self._owns_graph_builder = graph is None and graph_builder is None
         if graph is not None:
@@ -160,10 +168,16 @@ class TravelService(TripsMixin):
                     and self.graph_builder.validator.model is None
                 ):
                     self.graph_builder.validator = self.validator
+                if (
+                    isinstance(self.graph_builder.research, ResearchAgent)
+                    and self.graph_builder.research.model is None
+                ):
+                    self.graph_builder.research = self.research
             else:
                 self.graph_builder = TravelGraphBuilder(
                     gateway=self.gateway,
                     planner=self.planner,
+                    research=self.research,
                     validator=self.validator,
                     settings=self.settings,
                     output_dir=self.output_dir,

@@ -23,6 +23,14 @@ class Settings(BaseSettings):
     llm_base_url: str = "https://api.deepseek.com/v1"
     llm_model: str = "deepseek-chat"
     llm_temperature: float = 0.2
+    llm_timeout_seconds: float = 60.0
+
+    react_agents_enabled: bool = True
+    react_max_steps: int = 5
+    react_max_tool_calls: int = 8
+    react_timeout_seconds: float = 60.0
+    react_max_consecutive_failures: int = 2
+    react_max_no_progress_steps: int = 1
 
     train_mcp_url: str = "https://mcp.pianam.cn/train-mcp/mcp"
 

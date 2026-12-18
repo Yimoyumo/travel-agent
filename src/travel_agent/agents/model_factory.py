@@ -18,6 +18,7 @@ def create_chat_model(config: Settings | None = None) -> BaseChatModel:
         api_key=cfg.llm_api_key,
         base_url=cfg.llm_base_url,
         temperature=cfg.llm_temperature,
+        timeout=cfg.llm_timeout_seconds,
     )
     if not isinstance(model, BaseChatModel):
         raise TypeError("init_chat_model did not return a BaseChatModel")

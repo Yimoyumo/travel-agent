@@ -4,9 +4,11 @@ from __future__ import annotations
 
 from langgraph.graph import END
 
+from travel_agent.agents.planner.repair_agent import RepairAgent
+from travel_agent.agents.react.policies import repair_policy
 from travel_agent.domain.enums import ValidationStatus, WorkflowStatus
 from travel_agent.domain.state import ParentState
-from travel_agent.graph.runtime import GraphNodeContext
+from travel_agent.graph.runtime import GraphNodeContext, run_coroutine_sync
 
 
 class PlanNodes(GraphNodeContext):
@@ -44,6 +46,56 @@ class PlanNodes(GraphNodeContext):
         else:
             revision = existing.revision + 1
             change_reason = feedback or ("; ".join(actions) if actions else "定向修复")
+
+        react_model = getattr(self.planner, "model", None)
+        repair_mode = existing is not None and (
+            (validation is not None and validation.status is not ValidationStatus.PASS)
+            or feedback is not None
+        )
+        if (
+            repair_mode
+            and self.settings.react_agents_enabled
+            and react_model is not None
+            and existing is not None
+        ):
+            repair_agent = RepairAgent(
+                gateway=self.gateway,
+                model=react_model,
+                metrics=getattr(self.planner, "metrics", None),
+                policy=repair_policy(self.settings),
+            )
+            outcome = run_coroutine_sync(
+                repair_agent.repair(
+                    request=request,
+                    task=task,
+                    previous=existing,
+                    validation=validation,
+                    approval=approval,
+                    evidence=list(state.get("evidence", [])),
+                    candidates=list(state.get("candidates", [])),
+                    next_revision=revision,
+                    feedback=feedback,
+                )
+            )
+            if outcome is not None:
+                detail = f"ReAct 定向修复: {outcome.applied_operations} 项操作"
+                if outcome.warnings:
+                    detail += f"; warnings={len(outcome.warnings)}"
+                runtime = self._runtime(
+                    state,
+                    node="plan",
+                    status=WorkflowStatus.SCHEDULING,
+                    next_node="enrich",
+                    progress=0.55,
+                    revision=outcome.itinerary.revision,
+                    detail=detail,
+                )
+                return ParentState(
+                    itinerary=outcome.itinerary,
+                    evidence=outcome.evidence,
+                    candidates=outcome.candidates,
+                    runtime=runtime,
+                )
 
         result = self.planner.generate_itinerary(
             request,

@@ -174,6 +174,7 @@ flowchart TB
 - `agents/planner/weather_backups.py`：真实天气证据覆盖判断与雨天室内备选选择。
 - `agents/planner/reminders.py`：费用、天气、酒店、景点、交通等待确认/风险提醒聚合。
 - `agents/planner/parsing.py`、`common.py`、`constants.py`：解析、共享状态/哈希/文案常量。
+- `agents/planner/repair_agent.py`、`repair_models.py`、`repair_ops.py`：校验失败/用户驳回时的有界 ReAct 补查、结构化 `RepairProposal` 与确定性应用（候选/证据引用校验、预算重算）。
 - 旧 `planner.py`、`planner_parsing.py`、`planner_common.py`、`planner_itinerary.py` 仅作 re-export 兼容。
 
 限制：
@@ -210,8 +211,12 @@ flowchart TB
 - 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
 - 为有坐标的行程项生成高德导航链接（`create-nav-link`），并按天生成专属地图（`create-personal-map`）；
 - 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
+- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：只允许只读工具白名单、步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选等缺口，Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
 
 模块划分（Research 已拆分为包，旧 `agents/research.py` 导入路径由包 `__init__.py` 保持）：
+
+- `agents/react/loop.py`、`models.py`、`policies.py`：跨 Research/Repair 复用的有界 ReAct 循环、策略与只读工具白名单。
+- `agents/research/gap_loop.py`：Research/Enrich 的确定性 gap 检测、ReAct 补查与结果合并。
 
 - `agents/research/pipeline.py`、`planning.py`：两阶段并行查数与查询计划。
 - `agents/research/enrichment.py`、`enrichment_legs.py`：最终行程高德增强、交通腿与唤端链接。
@@ -496,8 +501,9 @@ travel-agent/
 │   ├── prompts.py
 │   ├── core/              # hashing / geo / links / mapping / text / time（仅标准库）
 │   ├── agents/
-│   │   ├── planner/       # agent / extraction / research_plan / itinerary / weather_backups / reminders / parsing / common
-│   │   ├── research/      # pipeline / planning / enrichment / enrichment_legs / normalization / helpers / routes
+│   │   ├── react/         # bounded ReAct loop / models / policies
+│   │   ├── planner/       # agent / extraction / research_plan / itinerary / weather_backups / reminders / repair_agent / repair_models / repair_ops
+│   │   ├── research/      # pipeline / planning / enrichment / enrichment_legs / gap_loop / normalization / helpers / routes
 │   │   ├── validator.py
 │   │   ├── model_factory.py / structured.py / protocols.py
 │   │   └── 兼容 facade：planner_common.py / planner_parsing.py / planner_itinerary.py

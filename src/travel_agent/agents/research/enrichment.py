@@ -58,7 +58,7 @@ class EnrichmentMixin(ResearchAgentBase):
     ) -> ItineraryEnrichmentResult:
         """Enrich final itinerary items with Amap details, links and transit legs."""
 
-        del candidates
+        candidate_list = list(candidates or [])
         enriched = itinerary.model_copy(deep=True)
         tool_context = context or ToolContext(scopes=["travel:read"], node="enrich")
         warnings: list[str] = []
@@ -118,6 +118,17 @@ class EnrichmentMixin(ResearchAgentBase):
             tool_context,
             warnings,
         )
+        enriched, react_warnings = await self._fill_enrichment_gaps(
+            enriched,
+            task,
+            request,
+            list(evidence_by_id.values()),
+            candidate_list,
+            tool_context,
+            evidence_by_id,
+        )
+        for warning in react_warnings:
+            _add_warning(warnings, warning)
         buffer_info = analyze_return_buffer(enriched)
         if buffer_info is not None and buffer_info.is_tight:
             _append_unique(enriched.risks, buffer_info.message)

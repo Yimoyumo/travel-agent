@@ -25,6 +25,7 @@ from travel_agent.domain.enums import (
     InformationStatus,
     ItineraryItemType,
     Pace,
+    PriceBasis,
 )
 from travel_agent.domain.models import (
     BudgetLine,
@@ -445,12 +446,22 @@ class PlannerItineraryMixin(ABC):
         end_at: datetime,
         city: str | None,
     ) -> ItineraryItem:
-        if candidate.price is None:
+        lowest_room_price = (
+            candidate.category is CandidateType.HOTEL
+            and candidate.data.get("price_basis") == PriceBasis.LOWEST_ROOM_TYPE.value
+        )
+        if candidate.price is None or lowest_room_price:
             cost = 0.0
             cost_known = False
         else:
             cost = candidate.price
             cost_known = True
+        notes: list[str] = []
+        if lowest_room_price and candidate.price is not None:
+            notes.append(
+                f"平台返回的 {candidate.price:g} 元为最低价房型起价（可能为床位房），"
+                "需核实是否整间、可入住人数、是否含税及取消政策后再确认。"
+            )
         return ItineraryItem(
             item_id=item_id,
             kind=kind,
@@ -470,4 +481,5 @@ class PlannerItineraryMixin(ABC):
             source_url=sanitize_public_url(candidate.source_url),
             action_url=sanitize_public_url(candidate.action_url),
             link_type=candidate.link_type,
+            notes=notes,
         )

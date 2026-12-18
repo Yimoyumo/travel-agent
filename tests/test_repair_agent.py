@@ -508,6 +508,7 @@ async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
                     "hotel_id": "H9",
                     "hotel_name": "湖畔酒店",
                     "price": 600,
+                    "price_basis": "lowest_room_type_price",
                     "city": "杭州",
                     "address": "上城区湖滨路9号",
                 }
@@ -596,6 +597,9 @@ async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
     ]
     assert hotel_items and hotel_items[0].title == "湖畔酒店"
     assert hotel_items[0].evidence_ids
+    assert hotel_items[0].cost_known is False
+    assert hotel_items[0].cost == 0.0
+    assert any("最低价房型起价" in note for note in hotel_items[0].notes)
     backup = outcome.itinerary.days[0].weather_backups[0]
     assert backup.backup_name == "杭州博物馆"
     assert backup.is_fallback_missing is False

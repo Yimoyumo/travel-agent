@@ -19,6 +19,7 @@ from travel_agent.domain.enums import (
     BudgetCategory,
     CandidateType,
     ItineraryItemType,
+    PriceBasis,
     RepairOperationType,
 )
 from travel_agent.domain.models import (
@@ -132,12 +133,22 @@ def _item_from_candidate(
     """Create or replace an itinerary item from a normalized candidate."""
 
     coords = coordinates_from_mapping(candidate.data)
-    if candidate.price is None:
+    lowest_room_price = (
+        candidate.category is CandidateType.HOTEL
+        and candidate.data.get("price_basis") == PriceBasis.LOWEST_ROOM_TYPE.value
+    )
+    if candidate.price is None or lowest_room_price:
         cost = 0.0
         cost_known = False
     else:
         cost = candidate.price
         cost_known = True
+    notes: list[str] = []
+    if lowest_room_price and candidate.price is not None:
+        notes.append(
+            f"平台返回的 {candidate.price:g} 元为最低价房型起价（可能为床位房），"
+            "需核实是否整间、可入住人数、是否含税及取消政策后再确认。"
+        )
     return ItineraryItem(
         item_id=item_id,
         kind=kind,
@@ -159,6 +170,7 @@ def _item_from_candidate(
         link_type=candidate.link_type,
         latitude=coords[1] if coords is not None else None,
         longitude=coords[0] if coords is not None else None,
+        notes=notes,
     )
 
 
@@ -351,7 +363,7 @@ def _apply_operation(
         day_index, item_index = found
         day = days[day_index]
         item = day.items[item_index]
-        updated = _item_from_candidate(
+        replacement = _item_from_candidate(
             candidate,
             item_id=item.item_id,
             kind=item.kind,
@@ -359,7 +371,10 @@ def _apply_operation(
             start_at=item.start_at,
             end_at=item.end_at,
             city=candidate.city or item.city,
-        ).model_copy(update={"notes": list(item.notes)})
+        )
+        updated = replacement.model_copy(
+            update={"notes": list(dict.fromkeys([*item.notes, *replacement.notes]))}
+        )
         days[day_index] = day.model_copy(
             update={"items": _day_items_with(day, index=item_index, item=updated)}
         )

@@ -78,6 +78,26 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
             "离店日期",
         ),
         "guests": ("guests", "guest_count", "guestCount", "adults", "people", "persons", "人数"),
+        "key_words": (
+            "key_words",
+            "keyWords",
+            "keyword",
+            "keywords",
+            "query",
+            "关键词",
+        ),
+        "poi_name": ("poi_name", "poiName", "nearby_poi", "nearbyPoi", "附近景点"),
+        "hotel_types": ("hotel_types", "hotelTypes", "type", "酒店类型"),
+        "hotel_bed_types": (
+            "hotel_bed_types",
+            "hotelBedTypes",
+            "bed_types",
+            "bedTypes",
+            "床型",
+        ),
+        "hotel_stars": ("hotel_stars", "hotelStars", "star", "stars", "星级"),
+        "sort": ("sort", "sort_by", "sortBy", "order", "排序"),
+        "max_price": ("max_price", "maxPrice", "price_max", "priceMax", "最高价"),
     },
     Capability.TICKET: {
         "poi_id": (

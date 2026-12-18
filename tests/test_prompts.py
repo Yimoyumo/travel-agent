@@ -60,6 +60,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "不修改行程、预算或证据" in review
     assert "由确定性校验器最终判定" in review
     assert "第三方攻略网页/文章" in review
+    assert "最低价房型起价" in review
     assert '行程: {"trip_id":"trip-1"}' in review
     assert "用户请求: 无" in review
 
@@ -90,6 +91,7 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "Repair Agent" in repair_prompt
     assert "candidate_ref" in repair_prompt
     assert "第三方攻略网页/文章不是有效天气备选" in repair_prompt
+    assert "最低价房型起价" in repair_prompt
 
     fact_prompt = REPAIR_FACT_REACT.render(
         goal="补齐事实",

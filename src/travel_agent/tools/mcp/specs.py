@@ -148,15 +148,54 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
     ),
     Capability.HOTEL: ToolSpec(
         name="search-hotels",
-        description="通过飞猪 FlyAI MCP 查询酒店，失败时切换 Trip.com MCP（只读）。",
+        description=(
+            "通过飞猪 FlyAI MCP 查询酒店（失败时切换 Trip.com MCP，只读）。"
+            "支持目的地、入住/退房日期，以及可选关键词、附近景点、酒店/民宿/客栈类型、"
+            "床型（大床房/双床房/多床房）、星级、排序和每晚最高价筛选；"
+            "平台返回的价格可能是最低价房型起价（例如床位房）。"
+        ),
         capability=Capability.HOTEL,
         parameters_schema={
             "type": "object",
             "properties": {
-                "city": {"type": "string", "minLength": 1},
+                "city": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "目的地城市，对应飞猪 dest_name。",
+                },
                 "check_in": dict(_DATE_SCHEMA),
                 "check_out": dict(_DATE_SCHEMA),
                 "guests": {"type": "integer", "minimum": 1},
+                "key_words": {
+                    "type": "string",
+                    "description": "搜索关键词，可填品牌、酒店名、商圈等。",
+                },
+                "poi_name": {
+                    "type": "string",
+                    "description": "附近景点名称，搜索该景点周边酒店。",
+                },
+                "hotel_types": {
+                    "type": "string",
+                    "description": "酒店类型：酒店/民宿/客栈。",
+                },
+                "hotel_bed_types": {
+                    "type": "string",
+                    "description": "床型筛选：大床房/双床房/多床房，逗号分隔。",
+                },
+                "hotel_stars": {
+                    "type": "string",
+                    "description": "星级筛选，逗号分隔 1-5，例如 4,5。",
+                },
+                "sort": {
+                    "type": "string",
+                    "enum": ["distance_asc", "rate_desc", "price_asc", "price_desc", "no_rank"],
+                    "description": "排序方式：距离/评分/价格升降序或不排序。",
+                },
+                "max_price": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "每晚最高价格（人民币元）。",
+                },
             },
             "required": ["city", "check_in", "check_out", "guests"],
             "additionalProperties": False,

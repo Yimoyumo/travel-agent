@@ -347,6 +347,8 @@ def test_normalize_real_fliggy_nested_hotel_list_and_masked_price() -> None:
     assert candidate.price is None
     assert candidate.action_url == "https://router.feizhu.com/hotel/52227361"
     assert candidate.link_type is LinkType.BOOKING
+    assert candidate.data["price_basis"] == "lowest_room_type_price"
+    assert result.evidence[0].data["price_basis"] == "lowest_room_type_price"
 
 
 def test_amap_geo_and_reverse_geo_results_are_evidence_only() -> None:

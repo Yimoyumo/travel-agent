@@ -198,6 +198,64 @@ async def test_fliggy_hotel_maps_dest_name_and_stay_dates() -> None:
     assert result["candidates"][0]["external_id"] == "hotel-1"
 
 
+@pytest.mark.asyncio
+async def test_fliggy_hotel_supports_full_filter_params() -> None:
+    tool = FakeMCPTool(
+        "search_hotel",
+        {
+            "dest_name": {"type": "string"},
+            "key_words": {"type": "string"},
+            "poi_name": {"type": "string"},
+            "hotel_types": {"type": "string"},
+            "hotel_bed_types": {"type": "string"},
+            "hotel_stars": {"type": "string"},
+            "sort": {"type": "string"},
+            "max_price": {"type": "integer"},
+            "check_in_date": {"type": "string"},
+            "check_out_date": {"type": "string"},
+        },
+        ["dest_name"],
+        description="Fliggy hotel search",
+        response={"hotels": [{"id": "hotel-1", "name": "西湖酒店", "price": 400}]},
+    )
+    adapter = MCPToolAdapter(FakeMCPClient({"fliggy": [tool]}))
+    await adapter.discover()
+
+    result = await adapter.execute(
+        Capability.HOTEL,
+        {
+            "city": "杭州",
+            "check_in": "2026-12-20",
+            "check_out": "2026-12-22",
+            "guests": 2,
+            "key_words": "西湖",
+            "poi_name": "西湖景区",
+            "hotel_types": "酒店",
+            "hotel_bed_types": "大床房,双床房",
+            "hotel_stars": "4,5",
+            "sort": "price_asc",
+            "max_price": 500,
+        },
+    )
+
+    assert tool.calls == [
+        {
+            "dest_name": "杭州",
+            "check_in_date": "2026-12-20",
+            "check_out_date": "2026-12-22",
+            "key_words": "西湖",
+            "poi_name": "西湖景区",
+            "hotel_types": "酒店",
+            "hotel_bed_types": "大床房,双床房",
+            "hotel_stars": "4,5",
+            "sort": "price_asc",
+            "max_price": 500,
+        }
+    ]
+    assert "hotel_bed_types=大床房,双床房" in result["query"]
+    assert "guests" not in tool.calls[0]
+
+
 def _amap_schema(
     properties: dict[str, Any],
     required: Sequence[str] = (),

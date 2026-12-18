@@ -333,12 +333,19 @@ async def test_bounded_loop_stops_when_tool_returns_no_new_data() -> None:
 def test_format_tools_for_prompt_is_compact_json() -> None:
     state_tools = [
         ReactToolInfo(
-            name="search-weather",
-            capability=Capability.WEATHER,
-            description="查天气",
-            parameters_schema={"type": "object"},
+            name="search-hotels",
+            capability=Capability.HOTEL,
+            description="查酒店并支持床型筛选",
+            parameters_schema={
+                "type": "object",
+                "properties": {"hotel_bed_types": {"type": "string"}},
+                "required": ["city"],
+            },
         )
     ]
     text = format_tools_for_prompt(state_tools)
-    assert '"name":"search-weather"' in text
-    assert '"capability":"weather"' in text
+    assert '"name":"search-hotels"' in text
+    assert '"capability":"hotel"' in text
+    assert '"description":"查酒店并支持床型筛选"' in text
+    assert '"hotel_bed_types":{"type":"string"}' in text
+    assert '"required":["city"]' in text

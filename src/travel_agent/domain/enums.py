@@ -213,6 +213,12 @@ class AgentStatus(StrEnum):
     BLOCKED = "blocked"
 
 
+class PriceBasis(StrEnum):
+    """Semantics of a provider-supplied price value."""
+
+    LOWEST_ROOM_TYPE = "lowest_room_type_price"
+
+
 class RepairOperationType(StrEnum):
     """Supported deterministic operations in a ReAct repair proposal."""
 

@@ -17,6 +17,7 @@ from travel_agent.domain.enums import (
     Capability,
     EvidenceStatus,
     LinkType,
+    PriceBasis,
 )
 from travel_agent.domain.models import Candidate, Evidence, utc_now
 from travel_agent.tools.normalizing.models import NormalizedMCPResult
@@ -216,6 +217,8 @@ def normalize_mcp_result(
             item_data.setdefault("name", name)
         if price is not None:
             item_data.setdefault("price", price)
+        if capability is Capability.HOTEL:
+            item_data.setdefault("price_basis", PriceBasis.LOWEST_ROOM_TYPE.value)
         if item_city is not None:
             item_data.setdefault("city", item_city)
 

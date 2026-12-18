@@ -267,6 +267,7 @@ def normalize_legacy_result(
     provider = call.tool_name
     now = utc_now()
     for index, item in enumerate(items):
+        item_data = dict(item)
         raw_status = item.get("evidence_status", item.get("status"))
         if cache_hit:
             # Cached tool results are never fresh live data, even if the raw
@@ -293,7 +294,7 @@ def normalize_legacy_result(
             fetched_at=now,
             ttl=_DEFAULT_TTL.get(call.capability),
             status=evidence_status,
-            data=item,
+            data=item_data,
             title=_optional_str(item.get("title") or item.get("name")),
             source_url=source_url,
             action_url=action_url,
@@ -325,7 +326,7 @@ def normalize_legacy_result(
             source_url=evidence.source_url,
             action_url=evidence.action_url,
             link_type=evidence.link_type,
-            data=dict(item),
+            data=dict(item_data),
             fetched_at=now,
         )
         candidate_items.append(candidate)

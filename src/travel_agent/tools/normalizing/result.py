@@ -8,6 +8,7 @@ from typing import Any
 
 from travel_agent.core.hashing import compute_value_hash
 from travel_agent.core.links import extract_amap_uri as _extract_amap_uri
+from travel_agent.core.links import sanitize_public_url as _sanitize_public_url
 from travel_agent.core.mapping import alias_get as _alias_get
 from travel_agent.core.mapping import jsonable as _jsonable
 from travel_agent.core.text import scalar_text as _clean_str
@@ -67,6 +68,8 @@ def normalize_mcp_result(
             top_source_url = _clean_str(_alias_get(payload, _SOURCE_URL_ALIASES))
         if top_action_url is None:
             top_action_url = _clean_str(_alias_get(payload, _ACTION_URL_ALIASES))
+    top_source_url = _sanitize_public_url(top_source_url)
+    top_action_url = _sanitize_public_url(top_action_url)
     if top_action_url is None:
         top_action_url = _extract_amap_uri(jsonable_payload)
 
@@ -191,8 +194,12 @@ def normalize_mcp_result(
 
         price = _parse_price(_alias_get(item_map, _PRICE_ALIASES))
         item_city = _clean_str(_alias_get(item_map, ("city", "city_name", "cityName"))) or city
-        item_source_url = _clean_str(_alias_get(item_map, _SOURCE_URL_ALIASES))
-        item_action_url = _clean_str(_alias_get(item_map, _ACTION_URL_ALIASES))
+        item_source_url = _sanitize_public_url(
+            _clean_str(_alias_get(item_map, _SOURCE_URL_ALIASES))
+        )
+        item_action_url = _sanitize_public_url(
+            _clean_str(_alias_get(item_map, _ACTION_URL_ALIASES))
+        )
         if item_action_url is None:
             item_action_url = _extract_amap_uri(jsonable_item)
         resolved_source_url = item_source_url or top_source_url

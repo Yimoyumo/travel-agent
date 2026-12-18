@@ -59,6 +59,24 @@ async def test_gateway_executes_mcp_tool_with_canonical_params_and_normalizes() 
     assert poi_tool.calls == [{"city": "杭州", "query": "西湖"}]
 
 
+async def test_train_evidence_ttl_is_not_tied_to_short_cache_window() -> None:
+    client = _build_client()
+    adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW)
+    registry = ToolRegistry()
+    await adapter.register_tools(registry)
+    gateway = ToolGateway(registry)
+
+    result = await gateway.execute(
+        "search-trains",
+        {"origin": "上海", "destination": "杭州", "date": "2026-12-20"},
+    )
+
+    assert result.success is True
+    assert result.data["ttl"] == 900
+    assert registry.get("search-trains").spec.cache_ttl_seconds == 900
+    assert result.data["evidence"][0]["ttl"] == 900
+
+
 async def test_amap_new_capabilities_execute_with_mapped_params_and_deeplink_evidence() -> None:
     client = _build_client()
     adapter = MCPToolAdapter(client, now=lambda: FIXED_NOW, server_names=["amap"])

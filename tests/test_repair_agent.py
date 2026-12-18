@@ -435,13 +435,7 @@ async def test_repair_agent_finds_candidate_with_react_and_applies_proposal() ->
     )
     model = FakeChatModel(
         responses=[
-            ReactAction(
-                action=ReactActionType.TOOL_CALL,
-                tool_name="search-pois",
-                params={"city": "杭州", "keyword": "博物馆"},
-                reason="查找室内备选",
-            ),
-            ReactAction(action=ReactActionType.FINISH, reason="已找到博物馆"),
+            ReactAction(action=ReactActionType.FINISH, reason="定向补查已找到博物馆"),
             RepairProposal(
                 summary="雨天改室内博物馆并补住宿",
                 operations=[
@@ -493,8 +487,123 @@ async def test_repair_agent_finds_candidate_with_react_and_applies_proposal() ->
     assert any(item.evidence_id for item in outcome.evidence)
     assert any(candidate.external_id == "B0MUSEUM" for candidate in outcome.candidates)
     assert poi_tool.call_count == 1
-    assert len(model.calls) == 3
-    assert "fliggy:H1" in model.calls[2]
+    assert len(model.calls) == 2
+    assert "fliggy:H1" in model.calls[1]
+
+
+async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
+    hotel_tool = make_fake_tool(
+        name="search-hotels",
+        capability=Capability.HOTEL,
+        properties={
+            "city": {"type": "string"},
+            "check_in": {"type": "string"},
+            "check_out": {"type": "string"},
+            "guests": {"type": "integer"},
+        },
+        required=["city", "check_in", "check_out", "guests"],
+        default_response={
+            "hotels": [
+                {
+                    "hotel_id": "H9",
+                    "hotel_name": "湖畔酒店",
+                    "price": 600,
+                    "city": "杭州",
+                    "address": "上城区湖滨路9号",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    poi_tool = make_fake_tool(
+        name="search-pois",
+        capability=Capability.POI,
+        properties={
+            "city": {"type": "string"},
+            "keyword": {"type": "string"},
+        },
+        required=["city", "keyword"],
+        default_response={
+            "pois": [
+                {
+                    "id": "B0MUSEUM",
+                    "name": "杭州博物馆",
+                    "address": "上城区粮道山18号",
+                    "location": "120.16,30.24",
+                    "city": "杭州",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    model = FakeChatModel(
+        responses=[
+            ReactAction(action=ReactActionType.FINISH, reason="定向补查已完成"),
+            RepairProposal(
+                summary="补充住宿与雨天室内备选",
+                operations=[
+                    RepairOperation(
+                        action=RepairOperationType.ADD_ITEM,
+                        day=1,
+                        start_time="15:00",
+                        end_time="15:30",
+                        kind=ItineraryItemType.HOTEL,
+                        candidate_ref="search-hotels:H9",
+                    ),
+                    RepairOperation(
+                        action=RepairOperationType.ADD_WEATHER_BACKUP,
+                        day=1,
+                        candidate_ref="search-pois:B0MUSEUM",
+                    ),
+                ],
+            ),
+        ]
+    )
+    agent = RepairAgent(
+        gateway=_gateway(hotel_tool, poi_tool),
+        model=model,
+        policy=_policy(),
+    )
+
+    outcome = await agent.repair(
+        request=_request(),
+        task=_task(),
+        previous=_itinerary(),
+        validation=_validation(),
+        approval=None,
+        evidence=_evidence(),
+        candidates=_candidates(),
+        next_revision=2,
+    )
+
+    assert outcome is not None
+    assert outcome.applied_operations == 2
+    assert hotel_tool.call_count == 1
+    assert poi_tool.call_count == 1
+    hotel_tool_params = hotel_tool.calls[0][0]
+    assert hotel_tool_params == {
+        "city": "杭州",
+        "check_in": "2026-12-20",
+        "check_out": "2026-12-21",
+        "guests": 2,
+    }
+    poi_tool_params = poi_tool.calls[0][0]
+    assert poi_tool_params == {"city": "杭州", "keyword": "博物馆"}
+    hotel_items = [
+        item
+        for item in outcome.itinerary.days[0].items
+        if item.kind is ItineraryItemType.HOTEL
+    ]
+    assert hotel_items and hotel_items[0].title == "湖畔酒店"
+    assert hotel_items[0].evidence_ids
+    backup = outcome.itinerary.days[0].weather_backups[0]
+    assert backup.backup_name == "杭州博物馆"
+    assert backup.is_fallback_missing is False
+    assert len(model.calls) == 2
+    assert "search-hotels:H9" in model.calls[1]
+    assert "search-pois:B0MUSEUM" in model.calls[1]
+    assert any(candidate.external_id == "H9" for candidate in outcome.candidates)
+    assert any(candidate.external_id == "B0MUSEUM" for candidate in outcome.candidates)
 
 
 async def test_repair_agent_returns_none_when_proposal_is_empty_or_invalid() -> None:

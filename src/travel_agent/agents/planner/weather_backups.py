@@ -9,12 +9,14 @@ from typing import Any
 from travel_agent.agents.planner.constants import (
     _ADDRESS_KEYS,
     _ATTRACTION_INFO_KEYS,
+    _GUIDE_ARTICLE_KEYWORDS,
     _INDOOR_CANDIDATE_CATEGORIES,
     _INDOOR_EVIDENCE_CAPABILITIES,
     _INDOOR_KEYWORDS,
     _INDOOR_MATCH_KEYS,
     _PLACE_LIST_KEYS,
 )
+from travel_agent.core.links import sanitize_public_url
 from travel_agent.core.text import clean_text, dedupe
 from travel_agent.domain.enums import EvidenceStatus, ItineraryItemType
 from travel_agent.domain.models import (
@@ -124,11 +126,31 @@ def _place_mappings(data: Mapping[str, Any], *, depth: int = 0) -> list[Mapping[
     return collected
 
 
+def _looks_like_guide_article(*values: object) -> bool:
+    """Return whether text values look like a third-party guide article."""
+
+    texts: list[str] = []
+    for value in values:
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, Mapping):
+            for key in ("name", "title", "summary", "description"):
+                item = value.get(key)
+                if isinstance(item, str):
+                    texts.append(item)
+    joined = " ".join(texts).casefold()
+    return any(keyword.casefold() in joined for keyword in _GUIDE_ARTICLE_KEYWORDS)
+
+
 def _indoor_option_from_candidate(
     candidate: Candidate,
     evidence_by_id: Mapping[str, Evidence],
 ) -> _IndoorOption | None:
     if candidate.category not in _INDOOR_CANDIDATE_CATEGORIES:
+        return None
+    if candidate.provider.strip().casefold() in {"tavily", "search-web", "web"}:
+        return None
+    if _looks_like_guide_article(candidate.name, candidate.summary, candidate.data):
         return None
     if not _matches_indoor(candidate.name, candidate.summary, candidate.data):
         return None
@@ -146,9 +168,12 @@ def _indoor_option_from_candidate(
             address = _address_from_data(evidence_item.data)
             if address is not None:
                 break
-    source_url = candidate.source_url or next(
-        (item.source_url for item in linked if item.source_url),
-        None,
+    source_url = sanitize_public_url(
+        candidate.source_url
+        or next(
+            (item.source_url for item in linked if item.source_url),
+            None,
+        )
     )
     return _IndoorOption(
         name=name,
@@ -182,13 +207,15 @@ def _collect_indoor_options(
             name = _clean_text(mapping.get("name")) or _clean_text(mapping.get("title"))
             if name is None or name in seen_names:
                 continue
+            if _looks_like_guide_article(name, mapping):
+                continue
             if not _matches_indoor(name, mapping):
                 continue
             address = _address_from_data(mapping) or _address_from_data(
                 evidence_item.data
             )
-            source_url = _clean_text(mapping.get("source_url")) or (
-                evidence_item.source_url
+            source_url = sanitize_public_url(
+                _clean_text(mapping.get("source_url")) or evidence_item.source_url
             )
             seen_names.add(name)
             options.append(
@@ -235,11 +262,15 @@ def _existing_indoor_item(
     evidence_by_id: Mapping[str, Evidence],
 ) -> ItineraryItem | None:
     for item in day.items:
+        if _looks_like_guide_article(item.title, item.location):
+            continue
         linked_data = [
             evidence_by_id[evidence_id].data
             for evidence_id in item.evidence_ids
             if evidence_id in evidence_by_id
         ]
+        if any(_looks_like_guide_article(data) for data in linked_data):
+            continue
         if _matches_indoor(item.title, item.location, linked_data):
             return item
     return None

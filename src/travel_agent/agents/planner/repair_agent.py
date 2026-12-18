@@ -20,9 +20,10 @@ from travel_agent.agents.react.models import (
     ReactStep,
 )
 from travel_agent.agents.research.models import _PlannedCall
-from travel_agent.agents.research.normalization import normalize_result
+from travel_agent.agents.research.normalization import _adapt_params, normalize_result
 from travel_agent.agents.structured import invoke_structured_output
-from travel_agent.domain.enums import Capability
+from travel_agent.core.hashing import canonical_json
+from travel_agent.domain.enums import CandidateType, Capability, ItineraryItemType
 from travel_agent.domain.models import (
     ApprovalState,
     Candidate,
@@ -41,7 +42,7 @@ from travel_agent.prompts import (
     REPAIR_FACT_REACT,
 )
 from travel_agent.services.metrics import MetricsRecorder
-from travel_agent.tools.base import ToolContext
+from travel_agent.tools.base import SideEffectLevel, ToolContext
 from travel_agent.tools.gateway import ToolGateway
 
 
@@ -122,6 +123,30 @@ def _repair_gaps(
     return list(dict.fromkeys(gaps))
 
 
+def _repair_context_text(
+    validation: ValidationReport | None,
+    feedback: str | None,
+) -> tuple[str, set[str]]:
+    """Collect issue text and codes used for deterministic pre-query decisions."""
+
+    parts: list[str] = []
+    codes: set[str] = set()
+    if validation is not None:
+        for issue in [*validation.hard_errors, *validation.warnings]:
+            codes.add(issue.code)
+            parts.extend(
+                [issue.code, issue.message, issue.suggested_fix or ""]
+            )
+        for gap in validation.evidence_gaps:
+            codes.add(gap.code)
+            parts.extend(
+                [gap.code, gap.description, gap.suggested_action or ""]
+            )
+    if feedback:
+        parts.append(feedback)
+    return " ".join(parts).casefold(), codes
+
+
 class RepairAgent:
     """Use read-only ReAct fact-finding plus deterministic repairs."""
 
@@ -182,6 +207,174 @@ class RepairAgent:
 
         return _build
 
+    def _pre_query_specs(
+        self,
+        *,
+        request: TravelRequest,
+        task: ResearchTask,
+        previous: Itinerary,
+        validation: ValidationReport | None,
+        feedback: str | None,
+        candidates: Sequence[Candidate],
+    ) -> list[tuple[Capability, dict[str, Any]]]:
+        """Choose deterministic read-only queries for common validation gaps."""
+
+        text, codes = _repair_context_text(validation, feedback)
+        date_range = (
+            request.constraints.date_range
+            or task.date_range
+            or previous.date_range
+        )
+        destinations = list(
+            dict.fromkeys(
+                [
+                    *request.constraints.destinations,
+                    *task.destinations,
+                    *previous.destinations,
+                ]
+            )
+        )
+        city = destinations[0] if destinations else None
+        if city is None:
+            return []
+        travelers = request.constraints.travelers or task.travelers or 1
+        has_hotel_item = any(
+            item.kind is ItineraryItemType.HOTEL
+            for day in previous.days
+            for item in day.items
+        )
+        has_hotel_candidate = any(
+            candidate.category is CandidateType.HOTEL
+            for candidate in candidates
+        )
+        queries: list[tuple[Capability, dict[str, Any]]] = []
+        wants_hotel = (
+            date_range is not None
+            and date_range.nights > 0
+            and (
+                not has_hotel_item
+                or not has_hotel_candidate
+                or "住宿" in text
+                or "酒店" in text
+                or any(
+                    code.startswith(("semantic_missing_accommodation", "hotel"))
+                    or "accommodation" in code
+                    for code in codes
+                )
+            )
+        )
+        if wants_hotel and date_range is not None:
+            queries.append(
+                (
+                    Capability.HOTEL,
+                    {
+                        "city": city,
+                        "check_in": date_range.start_date.isoformat(),
+                        "check_out": date_range.end_date.isoformat(),
+                        "guests": travelers,
+                    },
+                )
+            )
+        wants_indoor = any(
+            keyword in text
+            for keyword in (
+                "雨",
+                "户外",
+                "室内",
+                "weather",
+                "rain",
+                "outdoor",
+                "backup",
+                "攻略",
+            )
+        ) or any(
+            "weather" in code or "outdoor" in code or "rain" in code
+            for code in codes
+        )
+        if wants_indoor:
+            queries.append(
+                (
+                    Capability.POI,
+                    {"city": city, "keyword": "博物馆"},
+                )
+            )
+        return queries
+
+    async def _pre_query_facts(
+        self,
+        *,
+        request: TravelRequest,
+        task: ResearchTask,
+        previous: Itinerary,
+        validation: ValidationReport | None,
+        feedback: str | None,
+        evidence: Sequence[Evidence],
+        candidates: Sequence[Candidate],
+        context: ToolContext,
+    ) -> tuple[list[Evidence], list[Candidate], list[str]]:
+        """Run deterministic category-targeted queries before the ReAct loop."""
+
+        if self.policy is None:
+            return [], [], []
+        queries = self._pre_query_specs(
+            request=request,
+            task=task,
+            previous=previous,
+            validation=validation,
+            feedback=feedback,
+            candidates=candidates,
+        )
+        if not queries:
+            return [], [], []
+        evidence_by_id = {item.evidence_id: item for item in evidence}
+        candidate_by_key = {item.key: item for item in candidates}
+        new_evidence: list[Evidence] = []
+        new_candidates: list[Candidate] = []
+        warnings: list[str] = []
+        max_queries = min(2, self.policy.max_tool_calls)
+        for capability, desired in queries[:max_queries]:
+            allowed = self.policy.allowed_capabilities
+            if allowed and capability not in allowed:
+                continue
+            registered = self.gateway.registry.find_by_capability(capability)
+            if not registered:
+                continue
+            tool = registered[0]
+            if tool.spec.side_effect is not SideEffectLevel.READ:
+                continue
+            params = _adapt_params(tool.spec, desired)
+            result = await self.gateway.execute(tool.spec.name, params, context)
+            if not result.success:
+                error = result.error
+                code = error.code if error is not None else "unknown_error"
+                message = error.message if error is not None else "工具调用失败"
+                warnings.append(f"定向补查 {tool.spec.name} 失败 [{code}]: {message}")
+                continue
+            try:
+                evidence_items, candidate_items, result_warnings = self._react_normalizer(
+                    capability,
+                    tool.spec.name,
+                    params,
+                    result.data,
+                    result.cache_hit,
+                    canonical_json(params),
+                )
+            except Exception as exc:  # noqa: BLE001 - pre-query must fall back safely
+                warnings.append(f"定向补查 {tool.spec.name} 归一化失败: {exc}")
+                continue
+            warnings.extend(result_warnings)
+            for item in evidence_items:
+                if item.evidence_id in evidence_by_id:
+                    continue
+                evidence_by_id[item.evidence_id] = item
+                new_evidence.append(item)
+            for candidate in candidate_items:
+                if candidate.key in candidate_by_key:
+                    continue
+                candidate_by_key[candidate.key] = candidate
+                new_candidates.append(candidate)
+        return new_evidence, new_candidates, list(dict.fromkeys(warnings))
+
     async def repair(
         self,
         *,
@@ -209,10 +402,30 @@ class RepairAgent:
             scopes=["travel:read"],
             metadata={"revision": next_revision},
         )
+        original_evidence_ids = {item.evidence_id for item in evidence}
+        original_candidate_keys = {item.key for item in candidates}
+        effective_feedback = feedback or (
+            approval.feedback if approval is not None else None
+        )
+        pre_evidence, pre_candidates, pre_warnings = await self._pre_query_facts(
+            request=request,
+            task=task,
+            previous=previous,
+            validation=validation,
+            feedback=effective_feedback,
+            evidence=evidence,
+            candidates=candidates,
+            context=context,
+        )
+        working_evidence = merge_by_evidence_id(list(evidence), pre_evidence)
+        working_candidates = merge_by_provider_external_id(
+            list(candidates),
+            pre_candidates,
+        )
         loop = BoundedToolLoop(
             gateway=self.gateway,
-            model=self.model,
             policy=self.policy,
+            model=self.model,
             normalizer=self._react_normalizer,
             metrics=self.metrics,
             node="repair",
@@ -226,21 +439,34 @@ class RepairAgent:
             gaps=gaps,
             build_prompt=self._fact_prompt_builder(
                 previous=previous,
-                evidence=evidence,
-                candidates=candidates,
+                evidence=[*pre_evidence, *list(evidence)],
+                candidates=[*pre_candidates, *list(candidates)],
             ),
-            existing_evidence=evidence,
-            existing_candidates=candidates,
+            existing_evidence=working_evidence,
+            existing_candidates=working_candidates,
             tool_context=context,
         )
-        merged_evidence = merge_by_evidence_id(list(evidence), loop_outcome.evidence)
+        merged_evidence = merge_by_evidence_id(
+            working_evidence,
+            loop_outcome.evidence,
+        )
         merged_candidates = merge_by_provider_external_id(
-            list(candidates),
+            working_candidates,
             loop_outcome.candidates,
         )
-        new_keys = {candidate.key for candidate in loop_outcome.candidates}
+        new_evidence = [
+            item
+            for item in merged_evidence
+            if item.evidence_id not in original_evidence_ids
+        ]
+        new_candidates = [
+            candidate
+            for candidate in merged_candidates
+            if candidate.key not in original_candidate_keys
+        ]
+        new_keys = {candidate.key for candidate in new_candidates}
         ordered_candidates = [
-            *loop_outcome.candidates,
+            *new_candidates,
             *[
                 candidate
                 for candidate in merged_candidates
@@ -248,12 +474,9 @@ class RepairAgent:
             ],
         ]
         validation_text = validation.model_dump_json() if validation is not None else "无"
-        effective_feedback = feedback or (
-            approval.feedback if approval is not None else None
-        )
-        new_evidence_ids = {item.evidence_id for item in loop_outcome.evidence}
+        new_evidence_ids = {item.evidence_id for item in new_evidence}
         ordered_evidence = [
-            *loop_outcome.evidence,
+            *new_evidence,
             *[
                 item
                 for item in merged_evidence
@@ -296,6 +519,7 @@ class RepairAgent:
         warnings = list(
             dict.fromkeys(
                 [
+                    *(f"定向补查: {item}" for item in pre_warnings),
                     *(f"ReAct 补查: {item}" for item in loop_outcome.warnings),
                     *(f"修复提示: {item}" for item in application.warnings),
                 ]
@@ -303,8 +527,8 @@ class RepairAgent:
         )
         return RepairOutcome(
             itinerary=application.itinerary,
-            evidence=loop_outcome.evidence,
-            candidates=loop_outcome.candidates,
+            evidence=new_evidence,
+            candidates=new_candidates,
             warnings=warnings,
             applied_operations=application.applied_operations,
             stop_reason=loop_outcome.stop_reason,

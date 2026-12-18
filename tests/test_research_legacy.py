@@ -136,3 +136,41 @@ async def test_research_legacy_extracts_amap_deeplink(
     assert evidence.link_type is LinkType.MAP
     assert evidence.data == expected_data
     assert result.candidates == []
+
+
+def test_research_legacy_normalizer_drops_insecure_http_links() -> None:
+    agent = ResearchAgent(ToolGateway(ToolRegistry(), max_retries=0))
+    call = _PlannedCall(
+        capability=Capability.POI,
+        tool_name="search-pois",
+        params={},
+    )
+
+    evidence, candidates = agent._normalize_legacy_result(
+        call,
+        [
+            {
+                "id": "poi-http",
+                "name": "西湖",
+                "url": "http://example.com/guide",
+                "action_url": "http://example.com/book",
+            },
+            {
+                "id": "poi-https",
+                "name": "灵隐寺",
+                "url": "https://example.com/poi",
+                "action_url": "https://example.com/book",
+            },
+        ],
+        False,
+        "query",
+    )
+
+    assert len(evidence) == 2
+    assert evidence[0].source_url is None
+    assert evidence[0].action_url is None
+    assert evidence[0].link_type is LinkType.NONE
+    assert candidates[0].source_url is None
+    assert candidates[0].action_url is None
+    assert evidence[1].source_url == "https://example.com/poi"
+    assert candidates[1].action_url == "https://example.com/book"

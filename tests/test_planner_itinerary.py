@@ -655,3 +655,46 @@ def test_planner_reuses_selected_indoor_item_as_rain_backup() -> None:
     assert backup.backup_name == "中国丝绸博物馆"
     assert backup.evidence_ids == ["ev-museum"]
     assert "当天以室内场馆为主，可优先安排 中国丝绸博物馆" in backup.reason
+
+
+def test_planner_rejects_guide_articles_and_non_venue_candidates_as_rain_backup() -> None:
+    evidence = [
+        _evidence(
+            "ev-weather-rain",
+            Capability.WEATHER,
+            {"date": "2026-12-20", "dayweather": "大雨"},
+        ),
+        _evidence(
+            "ev-web-guide",
+            Capability.WEB,
+            {"name": "杭州旅游攻略：博物馆必去榜单", "url": "http://guide.example.com/1"},
+        ),
+    ]
+    candidates = [
+        _candidate(
+            "ev-web-guide",
+            external_id="guide-1",
+            category=CandidateType.ATTRACTION,
+            name="杭州旅游攻略：博物馆必去榜单",
+            price=None,
+            provider="amap",
+            summary="第三方攻略文章",
+        ),
+        _candidate(
+            "ev-web-guide",
+            external_id="other-1",
+            category=CandidateType.OTHER,
+            name="浙江省博物馆",
+            price=0.0,
+            provider="amap",
+            data={"address": "杭州市上城区孤山路25号", "type": "博物馆"},
+        ),
+    ]
+
+    result = PlannerAgent().generate_itinerary(_request(), _task(), evidence, candidates)
+    itinerary = result.itinerary
+    assert itinerary is not None
+    backup = itinerary.days[0].weather_backups[0]
+    assert backup.is_fallback_missing is True
+    assert backup.backup_name == ""
+    assert "暂无合适室内备选" in backup.reason

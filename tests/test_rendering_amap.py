@@ -108,9 +108,12 @@ def test_real_weather_fields_render_compactly_in_day_header() -> None:
     output = render_itinerary_html(itinerary, evidence)
     visible = visible_html_text(output)
 
-    expected = "天气：晴/多云 18/8℃"
+    expected = "天气：⛅ 晴 / 多云 · 18℃ / 8℃ · 北风 1-3"
     assert expected in markdown
-    assert expected in visible
+    assert "⛅ 晴 / 多云" in visible
+    assert "18℃ / 8℃" in visible
+    assert "北风 1-3" in visible
+    assert "天气" in visible
     for verbose in (
         "白天天气",
         "夜间天气",
@@ -120,9 +123,7 @@ def test_real_weather_fields_render_compactly_in_day_header() -> None:
         "夜间风向",
         "白天风力",
         "夜间风力",
-        "北风",
         "东北风",
-        "1-3",
         "ev-amap-weather-real",
     ):
         assert verbose not in markdown

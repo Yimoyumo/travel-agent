@@ -1,8 +1,8 @@
-"""Markdown rendering for concise budget summaries and booking checklists."""
+"""Markdown rendering for budget summaries and booking checklists."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from travel_agent.domain.models import Evidence, Itinerary, ItineraryItem
 from travel_agent.rendering.common import (
@@ -11,6 +11,7 @@ from travel_agent.rendering.common import (
     budget_line_cost_text,
     budget_status_text,
     budget_unconfirmed,
+    build_item_insight,
     clean,
     is_free_item,
     item_cost_text,
@@ -24,66 +25,6 @@ from travel_agent.rendering.labels import (
     item_kind_label,
 )
 from travel_agent.rendering.markdown.sections import markdown_link, md_cell
-
-
-def render_budget_markdown(itinerary: Itinerary) -> str:
-    """Render a concise deterministic budget summary and line table."""
-
-    budget = itinerary.budget
-    limit_text = (
-        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
-    unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
-    within_text = budget_status_text(budget, unconfirmed_count)
-    title = clean(itinerary.title) if itinerary.title else "未命名行程"
-    lines: list[str] = [
-        f"# 预算汇总 · {title}",
-        "",
-        f"- 已知费用小计: {money(budget.total, budget.currency)}",
-        f"- 人均（已知费用）: {money(budget.per_person, budget.currency)}",
-        f"- 预算上限: {limit_text}",
-        f"- 预算判断: {within_text}",
-        f"- 待确认项目数: {unconfirmed_count}",
-    ]
-    if unconfirmed_labels:
-        lines.append("- 待确认项目: " + "、".join(unconfirmed_labels))
-    lines.extend(["", "## 预算明细", ""])
-    if not budget.lines:
-        lines.append("- 无预算明细")
-    else:
-        lines.extend(
-            [
-                "| 类别 | 项目 | 数量 | 小计 |",
-                "|---|---|---:|---:|",
-            ]
-        )
-        for line in budget.lines:
-            lines.append(
-                "| "
-                + " | ".join(
-                    [
-                        md_cell(budget_category_label(line.category)),
-                        md_cell(line.label),
-                        str(line.quantity),
-                        md_cell(
-                            budget_line_cost_text(
-                                line,
-                                budget.currency,
-                                subtotal=True,
-                            )
-                        ),
-                    ]
-                )
-                + " |"
-            )
-    notes = [clean(note) for note in budget.notes if clean(note)]
-    if unconfirmed_count > 0:
-        notes.append(
-            "当前小计仅统计已知费用与已知免费项目，不含待确认费用。"
-        )
-    if notes:
-        lines.extend(["", "## 说明", "", *[f"- {note}" for note in notes]])
-    return "\n".join(lines).rstrip() + "\n"
 
 
 def _booking_links_markdown(item: ItineraryItem) -> list[str]:
@@ -108,13 +49,98 @@ def _booking_links_markdown(item: ItineraryItem) -> list[str]:
     return links
 
 
+def _budget_reference_text(
+    item: ItineraryItem | None,
+    *,
+    cost_known: bool,
+    evidence_by_id: Mapping[str, Evidence],
+) -> str:
+    """Derive a useful reference for an unconfirmed budget line."""
+
+    if cost_known or item is None:
+        return ""
+    insight = build_item_insight(item, evidence_by_id)
+    return clean(insight.price_reference or insight.availability or insight.description)
+
+
+def render_budget_markdown(
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence] = (),
+) -> str:
+    """Render a deterministic budget summary with price/availability references."""
+
+    budget = itinerary.budget
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    items_by_id = {item.item_id: item for day in itinerary.days for item in day.items}
+    limit_text = (
+        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
+    )
+    unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
+    within_text = budget_status_text(budget, unconfirmed_count)
+    title = clean(itinerary.title) if itinerary.title else "未命名行程"
+    lines: list[str] = [
+        f"# 预算汇总 · {title}",
+        "",
+        f"- 已知费用小计: {money(budget.total, budget.currency)}",
+        f"- 人均（已知费用）: {money(budget.per_person, budget.currency)}",
+        f"- 预算上限: {limit_text}",
+        f"- 预算判断: {within_text}",
+        f"- 待确认项目数: {unconfirmed_count}",
+    ]
+    if unconfirmed_labels:
+        lines.append("- 待确认项目: " + "、".join(unconfirmed_labels))
+    lines.extend(["", "## 预算明细", ""])
+    if not budget.lines:
+        lines.append("- 无预算明细")
+    else:
+        lines.extend(
+            [
+                "| 类别 | 项目 | 数量 | 小计 | 参考信息 |",
+                "|---|---|---:|---:|---|",
+            ]
+        )
+        for line in budget.lines:
+            reference = _budget_reference_text(
+                items_by_id.get(line.source_item_id or ""),
+                cost_known=line.cost_known,
+                evidence_by_id=evidence_by_id,
+            )
+            lines.append(
+                "| "
+                + " | ".join(
+                    [
+                        md_cell(budget_category_label(line.category)),
+                        md_cell(line.label),
+                        str(line.quantity),
+                        md_cell(
+                            budget_line_cost_text(
+                                line,
+                                budget.currency,
+                                subtotal=True,
+                            )
+                        ),
+                        md_cell(reference or "—"),
+                    ]
+                )
+                + " |"
+            )
+    notes = [clean(note) for note in budget.notes if clean(note)]
+    if unconfirmed_count > 0:
+        notes.append(
+            "当前小计仅统计已知费用与已知免费项目，不含待确认费用；参考信息来自查询结果，最终价格以预订时为准。"
+        )
+    if notes:
+        lines.extend(["", "## 说明", "", *[f"- {note}" for note in notes]])
+    return "\n".join(lines).rstrip() + "\n"
+
+
 def render_booking_checklist_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
 ) -> str:
     """Render a concise booking checklist grouped by day with explicit links."""
 
-    del evidence
+    evidence_by_id = {entry.evidence_id: entry for entry in evidence}
     lines: list[str] = [
         "# 待预订清单",
         "",
@@ -147,6 +173,10 @@ def render_booking_checklist_markdown(
             f"- [ ] **{short_time_range(item)} · {item_kind_label(item.kind)} · "
             f"{clean(item.title)}** — {meta}"
         )
+        insight = build_item_insight(item, evidence_by_id)
+        reference = clean(insight.price_reference or insight.availability)
+        if reference:
+            lines.append(f"  - 参考信息：{reference}")
         for guidance_label, guidance_value in item_guidance_pairs(itinerary, item):
             if guidance_label == "预订说明":
                 continue

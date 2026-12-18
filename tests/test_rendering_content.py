@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 
 from rendering_helpers import (
     make_cost_mixed_itinerary,
@@ -14,10 +14,13 @@ from rendering_helpers import (
 
 from travel_agent.domain.enums import (
     BookingStatus,
+    Capability,
+    EvidenceStatus,
     InformationStatus,
     ItineraryItemType,
 )
 from travel_agent.domain.models import (
+    Evidence,
     ItineraryItem,
     WeatherBackup,
 )
@@ -52,7 +55,7 @@ def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
     assert "待确认项目数: 1" in budget_markdown
     assert "人均（已知费用）: CNY 236.50" in budget_markdown
     assert "待确认项目: 待确认展馆" in budget_markdown
-    assert "当前小计仅统计已知费用与已知免费项目，不含待确认费用。" in budget_markdown
+    assert "当前小计仅统计已知费用与已知免费项目，不含待确认费用" in budget_markdown
     free_row = next(
         row
         for row in budget_markdown.splitlines()
@@ -316,7 +319,7 @@ def test_markdown_and_html_render_real_weather_backups() -> None:
     visible = visible_html_text(html_output)
 
     assert "## 第 1 天 · 2026-12-20（周日） · 杭州" in markdown
-    assert "天气：小雨/中雨" in markdown
+    assert "**天气：☂ 小雨 / 中雨**" in markdown
     assert "**雨天备选**" in markdown
     assert "浙江省博物馆" in markdown
     assert "杭州市上城区孤山路25号" in markdown
@@ -330,7 +333,7 @@ def test_markdown_and_html_render_real_weather_backups() -> None:
     assert "雨天备选" in visible
     assert "浙江省博物馆" in visible
     assert "2026-12-20（周日）" in visible
-    assert "小雨/中雨" in visible
+    assert "小雨 / 中雨" in visible
     assert "杭州市上城区孤山路25号" in visible
     assert "请确认开放时间与预约" in visible
     assert "https://example.com/poi/zhejiang-museum" in html_output
@@ -426,6 +429,224 @@ def test_reminders_dedupe_and_strip_internal_references() -> None:
     assert "第 1 天有雨，已提供室内备选，请确认开放时间与预约。" not in markdown
     assert "浙江省博物馆" in markdown
     assert "浙江省博物馆" in visible
+
+
+def test_attraction_description_opening_and_guide_excerpt_rendered() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0]
+    poi = day_one.items[1].model_copy(
+        update={"title": "西湖", "evidence_ids": ["ev-poi-1", "ev-poi-detail-hz"]}
+    )
+    day_one = day_one.model_copy(update={"items": [day_one.items[0], poi]})
+    itinerary = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
+    evidence = [
+        *make_evidence(),
+        Evidence(
+            evidence_id="ev-poi-detail-hz",
+            provider="amap",
+            capability=Capability.POI_DETAIL,
+            query="detail",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="西湖",
+            data={
+                "name": "西湖",
+                "type": "风景名胜;湖泊;湖泊",
+                "business_area": "西湖",
+                "rating": "4.8",
+                "opentime2": "全天开放",
+            },
+        ),
+        Evidence(
+            evidence_id="ev-web-guide",
+            provider="tavily",
+            capability=Capability.WEB,
+            query="杭州 旅游攻略",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=86400,
+            status=EvidenceStatus.LIVE,
+            title="杭州旅游攻略",
+            source_url="https://example.com/guide/hz",
+            data={
+                "content": (
+                    "# 杭州旅游攻略\n## 西湖\n西湖风景区全天开放，"
+                    "门票免费，建议游玩 1-2 天。灵隐寺适合安排半天。"
+                )
+            },
+        ),
+    ]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+
+    assert "简介：湖泊 · 西湖 · 评分 4.8/5" in markdown
+    assert "开放时间：全天开放" in markdown
+    assert "攻略摘录：" in markdown
+    assert "西湖风景区全天开放" in markdown
+    assert "## 旅行攻略" in markdown
+    assert "杭州旅游攻略" in markdown
+    assert "[查看原文](https://example.com/guide/hz)" in markdown
+
+    assert "湖泊 · 西湖 · 评分 4.8/5" in visible
+    assert "开放时间" in visible
+    assert "全天开放" in visible
+    assert "攻略摘录" in visible
+    assert "西湖风景区全天开放" in visible
+    assert "旅行攻略" in visible
+    assert "查看原文" in visible
+    assert "https://example.com/guide/hz" in html_output
+
+
+def test_price_reference_and_train_availability_are_rendered() -> None:
+    itinerary = make_itinerary()
+    day_one = itinerary.days[0]
+    train = day_one.items[0].model_copy(
+        update={"evidence_ids": ["ev-train-1", "ev-train-avail"]}
+    )
+    day_one = day_one.model_copy(update={"items": [train, *day_one.items[1:]]})
+    day_two = itinerary.days[1]
+    hotel = day_two.items[0].model_copy(
+        update={
+            "cost": 0.0,
+            "cost_known": False,
+            "evidence_ids": ["ev-hotel-1", "ev-hotel-price"],
+        }
+    )
+    day_two = day_two.model_copy(update={"items": [hotel, *day_two.items[1:]]})
+    itinerary = itinerary.model_copy(
+        update={
+            "days": [day_one, day_two],
+            "budget": itinerary.budget.model_copy(
+                update={
+                    "lines": [
+                        line.model_copy(update={"cost_known": False, "amount": 0.0})
+                        if line.label == "西湖酒店"
+                        else line
+                        for line in itinerary.budget.lines
+                    ]
+                }
+            ),
+        }
+    )
+    evidence = [
+        *make_evidence(),
+        Evidence(
+            evidence_id="ev-train-avail",
+            provider="12306",
+            capability=Capability.TRAIN,
+            query="上海 到 杭州",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=900,
+            status=EvidenceStatus.LIVE,
+            title="G7301",
+            data={
+                "train_no": "G7301",
+                "历时": "01:25",
+                "余票": {"二等座": "有", "一等座": "14", "无座": "无"},
+            },
+        ),
+        Evidence(
+            evidence_id="ev-hotel-price",
+            provider="fliggy",
+            capability=Capability.HOTEL,
+            query="杭州 酒店",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=600,
+            status=EvidenceStatus.LIVE,
+            title="西湖酒店",
+            data={
+                "name": "西湖酒店",
+                "price": "¥48",
+                "price_basis": "lowest_room_type_price",
+                "star": "经济型",
+            },
+        ),
+    ]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+    budget_markdown = render_budget_markdown(itinerary, evidence)
+    checklist = render_booking_checklist_markdown(itinerary, evidence)
+
+    for output in (markdown, visible):
+        assert "¥48 起（最低价房型起价）" in output
+        assert "二等座有票" in output
+        assert "一等座 14 张" in output
+        assert "历时 1 小时 25 分" in output
+    assert "价格参考：¥48 起（最低价房型起价）" in markdown
+    assert "余票/历时：二等座有票、一等座 14 张 · 历时 1 小时 25 分" in markdown
+    assert "参考价：¥48 起（最低价房型起价）" in visible
+    assert "参考信息" in budget_markdown
+    assert "| 住宿 | 西湖酒店 | 1 | 待确认 | ¥48 起（最低价房型起价） |" in budget_markdown
+    assert "| 交通 | G7301 上海→杭州 | 1 | CNY 73.00 | — |" in budget_markdown
+    assert "参考信息：¥48 起（最低价房型起价）" in checklist
+    assert "参考信息：二等座有票、一等座 14 张 · 历时 1 小时 25 分" in checklist
+
+
+def test_weather_overview_hero_and_day_banner() -> None:
+    itinerary = make_itinerary()
+    evidence = [
+        Evidence(
+            evidence_id="ev-w-rain",
+            provider="amap",
+            capability=Capability.WEATHER,
+            query="杭州",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="杭州天气",
+            data={
+                "city": "杭州",
+                "date": "2026-12-20",
+                "dayweather": "大雨",
+                "nightweather": "小雨",
+                "daytemp": "4",
+                "nighttemp": "0",
+                "daywind": "西南",
+                "daypower": "1-3",
+            },
+        ),
+        Evidence(
+            evidence_id="ev-w-cloud",
+            provider="amap",
+            capability=Capability.WEATHER,
+            query="杭州",
+            fetched_at=datetime(2026, 12, 15, 9, 30, tzinfo=UTC),
+            ttl=3600,
+            status=EvidenceStatus.LIVE,
+            title="杭州天气",
+            data={
+                "city": "杭州",
+                "date": "2026-12-21",
+                "dayweather": "多云",
+                "nightweather": "晴",
+                "daytemp": "5",
+                "nighttemp": "-1",
+                "daywind": "西南",
+                "daypower": "1-3",
+            },
+        ),
+    ]
+
+    markdown = render_itinerary_markdown(itinerary, evidence)
+    html_output = render_itinerary_html(itinerary, evidence)
+    visible = visible_html_text(html_output)
+
+    assert "- 天气预报：12/20 ☂ 大雨 / 小雨（4℃ / 0℃）；12/21 ⛅ 多云 / 晴（5℃ / -1℃）" in markdown
+    assert "**天气：☂ 大雨 / 小雨 · 4℃ / 0℃ · 西南风 1-3**" in markdown
+    assert 'class="hero-weather"' in html_output
+    assert 'weather-card is-rain' in html_output
+    assert 'weather-card is-cloudy' in html_output
+    assert 'class="day-weather is-rain"' in html_output
+    assert 'class="day-weather is-cloudy"' in html_output
+    assert "大雨 / 小雨" in visible
+    assert "4℃ / 0℃" in visible
+    assert "5℃ / -1℃" in visible
+    assert "西南风 1-3" in visible
+    assert "雨天建议优先安排室内行程" in visible
 
 
 def test_html_weather_backups_escape_malicious_fields_and_block_unsafe_links() -> None:

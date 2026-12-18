@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import date
 from typing import Any
 
@@ -11,11 +11,14 @@ from markupsafe import Markup
 from travel_agent.core.links import is_amap_deeplink
 from travel_agent.core.time import date_with_weekday
 from travel_agent.domain.enums import InformationStatus, ItineraryItemType
-from travel_agent.domain.models import Itinerary, ItineraryDay, ItineraryItem
+from travel_agent.domain.models import Evidence, Itinerary, ItineraryDay, ItineraryItem
 from travel_agent.rendering.common import (
+    GuideEntry,
+    build_item_insight,
     clean,
     distance_text,
     duration_text,
+    format_weather_summary,
     hotel_stay_text,
     info_label_for_line,
     item_cost_text,
@@ -30,6 +33,17 @@ from travel_agent.rendering.labels import (
     mode_label,
 )
 from travel_agent.services.transport import ReturnBufferInfo
+from travel_agent.services.weather import is_rainy_weather
+
+_KIND_CLASSES: dict[ItineraryItemType, str] = {
+    ItineraryItemType.TRANSPORT: "rail",
+    ItineraryItemType.ATTRACTION: "sight",
+    ItineraryItemType.HOTEL: "stay",
+    ItineraryItemType.TICKET: "ticket",
+    ItineraryItemType.MEAL: "food",
+    ItineraryItemType.FREE_TIME: "free",
+    ItineraryItemType.OTHER: "other",
+}
 
 _INFO_BADGE_CLASSES: dict[InformationStatus, str] = {
     InformationStatus.LIVE_VERIFIED: "is-live",
@@ -43,9 +57,17 @@ _INFO_BADGE_CLASSES: dict[InformationStatus, str] = {
 def build_item_context(
     itinerary: Itinerary,
     item: ItineraryItem,
+    *,
+    evidence_by_id: Mapping[str, Evidence] | None = None,
+    guides: Sequence[GuideEntry] = (),
 ) -> dict[str, Any]:
-    """Build concise template-ready fields for one itinerary item card."""
+    """Build rich template-ready fields for one itinerary item card."""
 
+    insight = build_item_insight(
+        item,
+        evidence_by_id or {},
+        guides=guides,
+    )
     info_label = info_label_for_line(item.information_status)
     show_info_badge = item.information_status is not InformationStatus.LIVE_VERIFIED
     cost_text = clean(item_cost_text(item))
@@ -65,7 +87,9 @@ def build_item_context(
 
     action_links: list[Markup] = []
     duplicate_url = bool(
-        item.source_url and item.action_url and item.source_url.strip() == item.action_url.strip()
+        item.source_url
+        and item.action_url
+        and item.source_url.strip() == item.action_url.strip()
     )
     if item.source_url and not duplicate_url:
         action_links.append(source_link(item.provider, item.source_url))
@@ -89,19 +113,41 @@ def build_item_context(
             )
         )
 
+    guide_link: Markup | None = None
+    if insight.guide_url:
+        guide_link = safe_link(
+            "查看攻略原文",
+            insight.guide_url,
+            css_class="btn btn-sm btn-ghost",
+        )
+
     return {
         "start_iso": item.start_at.isoformat(),
         "short_time": clean(short_time_range(item)),
         "kind_label": clean(item_kind_label(item.kind)),
+        "kind_class": _KIND_CLASSES.get(item.kind, "other"),
         "title": clean(item.title),
         "has_place": bool(place_text),
         "place_text": clean(place_text),
+        "has_description": bool(insight.description),
+        "description": clean(insight.description),
+        "has_opening_hours": bool(insight.opening_hours),
+        "opening_hours": clean(insight.opening_hours),
         "has_stay": bool(stay_text),
         "stay_text": clean(stay_text),
         "cost_text": cost_text,
+        "has_price_reference": bool(insight.price_reference),
+        "price_reference": clean(insight.price_reference),
+        "has_availability": bool(insight.availability),
+        "availability": clean(insight.availability),
         "show_info_badge": show_info_badge,
         "info_badge_class": _INFO_BADGE_CLASSES.get(item.information_status, ""),
         "info_label": clean(info_label),
+        "has_guide_mention": bool(insight.guide_excerpt),
+        "guide_excerpt": clean(insight.guide_excerpt),
+        "guide_title": clean(insight.guide_title),
+        "has_guide_link": guide_link is not None,
+        "guide_link": guide_link,
         "has_notes": bool(notes),
         "notes": notes,
         "has_links": bool(action_links),
@@ -219,10 +265,48 @@ def _return_buffer_context(
     }
 
 
+def _fallback_weather_detail(weather_text: str) -> dict[str, Any]:
+    """Build a minimal weather card when only a backup description exists."""
+
+    raw_summary = clean(weather_text)
+    rainy = is_rainy_weather(raw_summary)
+    snowy = "雪" in raw_summary
+    summary = format_weather_summary(raw_summary)
+    if snowy:
+        icon = "❄"
+        css_class = "is-snow"
+    elif rainy:
+        icon = "☂"
+        css_class = "is-rain"
+    elif any(token in summary for token in ("云", "阴", "雾", "霾")):
+        icon = "⛅"
+        css_class = "is-cloudy"
+    elif "晴" in summary:
+        icon = "☀"
+        css_class = "is-sunny"
+    else:
+        icon = "◌"
+        css_class = "is-cloudy"
+    return {
+        "summary": summary,
+        "high": "",
+        "low": "",
+        "temp_text": "",
+        "wind_text": "",
+        "icon": icon,
+        "css_class": css_class,
+        "rainy": rainy,
+        "snowy": snowy,
+    }
+
+
 def build_days_context(
     itinerary: Itinerary,
     buffer_info: ReturnBufferInfo | None,
-    weather_by_day: Mapping[date, str] | None = None,
+    weather_details: Mapping[date, dict[str, Any]] | None = None,
+    *,
+    evidence_by_id: Mapping[str, Evidence] | None = None,
+    guides: Sequence[GuideEntry] = (),
 ) -> list[dict[str, Any]]:
     """Build template-ready day tabs, panels, transit and backup sections."""
 
@@ -231,7 +315,7 @@ def build_days_context(
         if itinerary.days
         else None
     )
-    weather_map = weather_by_day or {}
+    weather_map = weather_details or {}
     days: list[dict[str, Any]] = []
     for index, day in enumerate(itinerary.days):
         is_last_day = (
@@ -246,9 +330,9 @@ def build_days_context(
             is_last_day=is_last_day,
             buffer_info=buffer_info,
         )
-        day_weather = clean(weather_map.get(day.date, ""))
-        if not day_weather:
-            day_weather = next(
+        weather = weather_map.get(day.date)
+        if weather is None:
+            backup_weather = next(
                 (
                     clean(backup.weather)
                     for backup in day.weather_backups
@@ -256,6 +340,9 @@ def build_days_context(
                 ),
                 "",
             )
+            if backup_weather:
+                weather = _fallback_weather_detail(backup_weather)
+        weather_payload = dict(weather) if weather is not None else {}
         notes = unique_clean(day.notes)
         day_context: dict[str, Any] = {
             "index": index,
@@ -264,13 +351,19 @@ def build_days_context(
             "date_weekday": clean(date_with_weekday(day.date)),
             "display_title": clean(display_day_title(day)),
             "heading_text": clean(day_heading_text(day)),
-            "has_weather": bool(day_weather),
-            "weather_text": day_weather,
+            "has_weather": weather is not None,
+            "weather": weather_payload,
             "notes": notes,
             "has_notes": bool(notes),
             "has_items": bool(day.items),
             "item_cards": [
-                build_item_context(itinerary, item) for item in day.items
+                build_item_context(
+                    itinerary,
+                    item,
+                    evidence_by_id=evidence_by_id,
+                    guides=guides,
+                )
+                for item in day.items
             ],
             "weather_backups": backups,
             "has_weather_backups": bool(backups),

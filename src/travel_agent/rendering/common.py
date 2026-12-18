@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from travel_agent.core.links import sanitize_public_url
 from travel_agent.core.text import dedupe, format_number, normalize_whitespace
 from travel_agent.core.time import format_time_text
 from travel_agent.domain.enums import (
@@ -32,9 +34,33 @@ from travel_agent.rendering.labels import (
 )
 from travel_agent.services.weather import (
     extract_weather_forecasts,
+    is_rainy_weather,
     parse_date_value,
     summarize_weather_dates,
 )
+
+
+@dataclass(frozen=True)
+class GuideEntry:
+    """One concise traveler-facing excerpt from a web guide source."""
+
+    title: str
+    excerpt: str
+    url: str
+    content: str = ""
+
+
+@dataclass(frozen=True)
+class ItemInsight:
+    """Useful description, price/availability reference and guide mention."""
+
+    description: str = ""
+    opening_hours: str = ""
+    price_reference: str = ""
+    availability: str = ""
+    guide_excerpt: str = ""
+    guide_title: str = ""
+    guide_url: str = ""
 
 BOOKABLE_KINDS: frozenset[ItineraryItemType] = frozenset(
     {
@@ -225,39 +251,477 @@ def unique_clean(values: Iterable[str]) -> list[str]:
     return result
 
 
-def weather_display_by_day(evidence: Sequence[Evidence]) -> dict[date, str]:
-    """Return concise per-day forecast text (condition plus temperature)."""
+def format_weather_summary(value: object) -> str:
+    """Normalize slash-separated weather descriptions without mangling markup."""
+
+    text = clean(value)
+    return re.sub(r"(?<=[^\s<>/])/(?=[^\s<>/])", " / ", text)
+
+
+def _clean_temperature(value: object) -> str:
+    """Normalize a forecast temperature value into a compact ``XX℃`` string."""
+
+    if value is None or isinstance(value, bool):
+        return ""
+    text = str(value).strip().rstrip("℃").strip()
+    if not text:
+        return ""
+    try:
+        number = float(text)
+    except ValueError:
+        return f"{text}℃" if "℃" not in text else text
+    rendered = f"{number:g}"
+    return f"{rendered}℃"
+
+
+def _weather_icon(summary: str, *, rainy: bool, snowy: bool) -> str:
+    """Choose a simple monochrome weather glyph for the compact UI."""
+
+    if snowy:
+        return "❄"
+    if rainy:
+        return "☂"
+    if any(token in summary for token in ("云", "阴", "雾", "霾")):
+        return "⛅"
+    if "晴" in summary:
+        return "☀"
+    return "◌"
+
+
+def weather_details_by_day(evidence: Sequence[Evidence]) -> dict[date, dict[str, Any]]:
+    """Return structured per-day weather details (condition, temps and wind)."""
 
     forecasts = extract_weather_forecasts(evidence)
-    temperatures: dict[date, str] = {}
+    records: dict[date, dict[str, str]] = {}
+    fallback_temperature = ""
     for item in evidence:
         if item.capability is not Capability.WEATHER:
             continue
         data = item.data
+        if not fallback_temperature:
+            fallback_temperature = _clean_temperature(
+                data.get("temperature") or data.get("daytemp")
+            )
         day_date = parse_date_value(data.get("date"))
         if day_date is None:
             continue
-        day_temp = data.get("daytemp") or data.get("daytemp_float")
-        night_temp = data.get("nighttemp") or data.get("nighttemp_float")
-        day_text = str(day_temp).strip().rstrip("℃") if day_temp not in (None, "") else ""
-        night_text = (
-            str(night_temp).strip().rstrip("℃")
-            if night_temp not in (None, "")
-            else ""
+        record = records.setdefault(day_date, {})
+        day_condition = clean(
+            data.get("dayweather") or data.get("condition") or data.get("weather") or ""
         )
-        if day_text and night_text:
-            temperatures[day_date] = f"{day_text}/{night_text}℃"
-        elif day_text:
-            temperatures[day_date] = f"{day_text}℃"
-        elif night_text:
-            temperatures[day_date] = f"{night_text}℃"
+        night_condition = clean(data.get("nightweather") or data.get("night_weather") or "")
+        high = _clean_temperature(data.get("daytemp") or data.get("daytemp_float"))
+        low = _clean_temperature(data.get("nighttemp") or data.get("nighttemp_float"))
+        wind_name = clean(data.get("daywind") or data.get("nightwind") or "")
+        wind_power = clean(data.get("daypower") or data.get("nightpower") or "")
+        if day_condition:
+            record["day"] = day_condition
+        if night_condition:
+            record["night"] = night_condition
+        if high:
+            record["high"] = high
+        if low:
+            record["low"] = low
+        if wind_name:
+            record["wind_name"] = wind_name if wind_name.endswith("风") else f"{wind_name}风"
+        if wind_power:
+            record["wind_power"] = wind_power
+
+    details: dict[date, dict[str, Any]] = {}
+    for forecast_date in sorted(forecasts):
+        record = records.get(forecast_date, {})
+        summary_raw = clean(forecasts[forecast_date] or record.get("day", ""))
+        if not summary_raw:
+            continue
+        summary = format_weather_summary(summary_raw)
+        high = record.get("high", "")
+        low = record.get("low", "")
+        temp_text = ""
+        if high and low and high != low:
+            temp_text = f"{high} / {low}"
+        elif high:
+            temp_text = high
+        elif low:
+            temp_text = low
+        elif fallback_temperature and len(forecasts) == 1:
+            temp_text = fallback_temperature
+        wind_name = record.get("wind_name", "")
+        wind_power = record.get("wind_power", "")
+        wind_text = " ".join(part for part in (wind_name, wind_power) if part)
+        rainy = is_rainy_weather(summary_raw)
+        snowy = "雪" in summary_raw
+        if snowy:
+            css_class = "is-snow"
+        elif rainy:
+            css_class = "is-rain"
+        elif any(token in summary_raw for token in ("云", "阴", "雾", "霾")):
+            css_class = "is-cloudy"
+        elif "晴" in summary_raw:
+            css_class = "is-sunny"
+        else:
+            css_class = "is-cloudy"
+        details[forecast_date] = {
+            "summary": summary,
+            "high": high,
+            "low": low,
+            "temp_text": temp_text,
+            "wind_text": wind_text,
+            "icon": _weather_icon(summary_raw, rainy=rainy, snowy=snowy),
+            "css_class": css_class,
+            "rainy": rainy,
+            "snowy": snowy,
+        }
+    return details
+
+
+def weather_display_by_day(evidence: Sequence[Evidence]) -> dict[date, str]:
+    """Return concise per-day forecast text (condition plus temperature)."""
+
     display: dict[date, str] = {}
-    for forecast_date, description in forecasts.items():
-        temp_text = temperatures.get(forecast_date)
+    for forecast_date, details in weather_details_by_day(evidence).items():
         display[forecast_date] = " ".join(
-            part for part in (clean(description), temp_text) if part
+            part
+            for part in (
+                clean(details.get("summary", "")),
+                clean(details.get("temp_text", "")),
+            )
+            if part
         )
     return display
+
+
+def _clean_guide_text(content: str) -> str:
+    """Strip lightweight Markdown noise from guide content."""
+
+    text = content.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"!\[[^\]]*\]\([^)]*\)", " ", text)
+    text = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", text)
+    text = re.sub(r"\[\.\.\.\]|\[…\]", " ", text)
+    text = re.sub(r"^\s{0,3}#{1,6}\s*", "", text, flags=re.MULTILINE)
+    text = re.sub(r"^\s*[*\-+>]\s*", "", text, flags=re.MULTILINE)
+    text = re.sub(r"[`*_~]+", "", text)
+    text = re.sub(r"开始探索", " ", text)
+    text = re.sub(r"\s+", " ", text)
+    return text.strip(" -|")
+
+
+def _clip_text(text: str, limit: int) -> str:
+    """Clip prose at a nearby Chinese sentence boundary."""
+
+    if len(text) <= limit:
+        return text
+    head = text[:limit]
+    boundary = max(head.rfind(mark) for mark in "。！？；")
+    if boundary >= limit // 2:
+        return head[: boundary + 1]
+    comma = max(head.rfind(mark) for mark in "，、")
+    if comma >= limit // 2:
+        return head[:comma].rstrip() + "…"
+    return head.rstrip() + "…"
+
+
+def build_guide_entries(
+    evidence: Sequence[Evidence],
+    *,
+    limit: int = 3,
+) -> list[GuideEntry]:
+    """Extract concise, linked guide excerpts from WEB evidence."""
+
+    entries: list[GuideEntry] = []
+    seen_urls: set[str] = set()
+    for item in evidence:
+        if item.capability is not Capability.WEB:
+            continue
+        data = item.data
+        raw_content = (
+            data.get("content")
+            or data.get("raw_content")
+            or data.get("snippet")
+            or data.get("description")
+            or data.get("text")
+            or ""
+        )
+        if not isinstance(raw_content, str) or len(raw_content.strip()) < 30:
+            continue
+        cleaned = _clean_guide_text(raw_content)
+        if len(cleaned) < 25:
+            continue
+        title = clean(item.title) or clean(data.get("title")) or "旅行攻略"
+        if cleaned.startswith(title):
+            cleaned = cleaned[len(title) :].lstrip(" ：:|-")
+        url = sanitize_public_url(
+            item.source_url or item.action_url or data.get("url") or ""
+        )
+        if url is None or not url.casefold().startswith(("https://", "http://")):
+            continue
+        if url in seen_urls:
+            continue
+        seen_urls.add(url)
+        entries.append(
+            GuideEntry(
+                title=title,
+                excerpt=_clip_text(cleaned, 180),
+                url=url,
+                content=cleaned,
+            )
+        )
+        if len(entries) >= limit:
+            break
+    return entries
+
+
+def _guide_mention(
+    title: str,
+    guides: Sequence[GuideEntry],
+) -> tuple[str, GuideEntry] | None:
+    """Find a short guide excerpt mentioning an itinerary item title."""
+
+    needle = clean(title)
+    if len(needle) < 2:
+        return None
+    for entry in guides:
+        index = entry.content.find(needle)
+        if index < 0:
+            continue
+        start = max(0, index - 36)
+        end = min(len(entry.content), index + len(needle) + 84)
+        snippet = entry.content[start:end].strip()
+        if start > 0:
+            snippet = "…" + snippet
+        if end < len(entry.content):
+            snippet += "…"
+        return snippet, entry
+    return None
+
+
+def _format_duration(raw: object) -> str:
+    """Format ``HH:MM`` or Chinese duration strings compactly."""
+
+    if raw is None or isinstance(raw, bool):
+        return ""
+    text = clean(raw)
+    if not text:
+        return ""
+    match = re.fullmatch(r"(\d{1,2}):(\d{2})", text)
+    if match is not None:
+        hours = int(match.group(1))
+        minutes = int(match.group(2))
+        if hours and minutes:
+            return f"{hours} 小时 {minutes} 分"
+        if hours:
+            return f"{hours} 小时"
+        return f"{minutes} 分"
+    return text
+
+
+def _format_price_value(raw: object) -> str:
+    """Normalize provider price text like ``¥48`` or ``48``."""
+
+    if raw is None or isinstance(raw, bool):
+        return ""
+    text = clean(raw)
+    if not text:
+        return ""
+    if text.startswith(("¥", "￥", "CNY", "RMB")) or "元" in text:
+        return text
+    if re.fullmatch(r"\d+(?:\.\d+)?", text):
+        return f"¥{text}"
+    return text
+
+
+def build_item_insight(
+    item: ItineraryItem,
+    evidence_by_id: Mapping[str, Evidence],
+    *,
+    guides: Sequence[GuideEntry] = (),
+) -> ItemInsight:
+    """Derive description, opening hours, price/availability and guide mention."""
+
+    linked_entries = [
+        evidence_by_id[evidence_id]
+        for evidence_id in item.evidence_ids
+        if evidence_id in evidence_by_id
+    ]
+    if item.kind is ItineraryItemType.HOTEL:
+        description_caps = {Capability.HOTEL}
+        price_caps = {Capability.HOTEL, Capability.TICKET}
+    elif item.kind in {ItineraryItemType.ATTRACTION, ItineraryItemType.TICKET}:
+        description_caps = {Capability.POI_DETAIL, Capability.POI, Capability.TICKET}
+        price_caps = description_caps
+    elif item.kind is ItineraryItemType.TRANSPORT:
+        description_caps = set()
+        price_caps = {Capability.TRAIN, Capability.TICKET}
+    else:
+        description_caps = {
+            Capability.POI_DETAIL,
+            Capability.POI,
+            Capability.TICKET,
+            Capability.HOTEL,
+        }
+        price_caps = description_caps
+    description_data = list(
+        reversed(
+            [
+                entry.data
+                for entry in linked_entries
+                if entry.capability in description_caps
+            ]
+        )
+    )
+    price_data = list(
+        reversed(
+            [
+                entry.data
+                for entry in linked_entries
+                if entry.capability in price_caps
+            ]
+        )
+    )
+    transport_data = list(
+        reversed(
+            [
+                entry.data
+                for entry in linked_entries
+                if entry.capability in {Capability.TRAIN, Capability.TICKET}
+            ]
+        )
+    )
+
+    def first_value(keys: Sequence[str], *, data_items: Sequence[Mapping[str, Any]]) -> str:
+        for data in data_items:
+            for key in keys:
+                value = data.get(key)
+                if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                    text = clean(value)
+                    if text:
+                        return text
+        return ""
+
+    type_raw = first_value(("type", "typecode_name"), data_items=description_data)
+    category = ""
+    if type_raw:
+        tokens = [token.strip() for token in re.split(r"[;,；，]", type_raw) if token.strip()]
+        if tokens:
+            category = tokens[-1]
+    rating = first_value(("rating", "rate"), data_items=description_data)
+    business = first_value(("business_area",), data_items=description_data)
+    star = first_value(("star", "hotel_star"), data_items=description_data)
+    level = first_value(("level",), data_items=description_data)
+    description_parts: list[str] = []
+    if category:
+        description_parts.append(category)
+    elif star:
+        description_parts.append(star)
+    if business:
+        description_parts.append(business)
+    if rating:
+        description_parts.append(f"评分 {rating}/5")
+    if level and not level.endswith("级"):
+        description_parts.append(f"{level}级")
+    elif level:
+        description_parts.append(level)
+    if star and category:
+        description_parts.append(star)
+    description = " · ".join(description_parts)
+
+    opening_hours = ""
+    if item.kind in {ItineraryItemType.ATTRACTION, ItineraryItemType.TICKET}:
+        for data in description_data:
+            opening = clean(
+                data.get("opentime2") or data.get("open_time") or data.get("opening_hours") or ""
+            )
+            if opening:
+                opening_hours = opening
+                break
+
+    price_reference = ""
+    if not item.cost_known:
+        for data in price_data:
+            raw_price = data.get("price")
+            if raw_price not in (None, ""):
+                price_text = _format_price_value(raw_price)
+                if price_text:
+                    basis = clean(data.get("price_basis") or "")
+                    if basis == "lowest_room_type_price":
+                        price_reference = f"{price_text} 起（最低价房型起价）"
+                    elif basis:
+                        price_reference = f"{price_text}（{basis}）"
+                    else:
+                        price_reference = f"{price_text}（待确认）"
+                    break
+            raw_cost = data.get("cost")
+            if raw_cost not in (None, ""):
+                cost_text = _format_price_value(raw_cost)
+                if cost_text and (
+                    "免费" in cost_text
+                    or any(char.isdigit() for char in cost_text)
+                ):
+                    price_reference = cost_text
+                    break
+
+    availability = ""
+    if item.kind is ItineraryItemType.TRANSPORT:
+        for data in transport_data:
+            seat_info = data.get("余票")
+            duration = _format_duration(data.get("历时") or data.get("duration"))
+            seat_parts: list[str] = []
+            if isinstance(seat_info, Mapping):
+                preferred = (
+                    "二等座",
+                    "一等座",
+                    "商务/特等座",
+                    "硬卧",
+                    "软卧",
+                    "硬座",
+                    "软座",
+                    "无座",
+                )
+                keys = [key for key in preferred if key in seat_info]
+                keys.extend(key for key in seat_info if key not in keys)
+                for seat in keys:
+                    value = seat_info.get(seat)
+                    if value in (None, "", "无", "0", 0, "--"):
+                        continue
+                    text = clean(value)
+                    if text in {"有", "充足"}:
+                        seat_parts.append(f"{seat}有票")
+                    elif text.isdigit():
+                        seat_parts.append(f"{seat} {text} 张")
+                    else:
+                        seat_parts.append(f"{seat} {text}")
+                    if len(seat_parts) >= 3:
+                        break
+            parts: list[str] = []
+            if seat_parts:
+                parts.append("、".join(seat_parts))
+            if duration:
+                parts.append(f"历时 {duration}")
+            if parts:
+                availability = " · ".join(parts)
+                break
+
+    guide_excerpt = ""
+    guide_title = ""
+    guide_url = ""
+    mention = _guide_mention(item.title, guides)
+    if mention is not None and item.kind in {
+        ItineraryItemType.ATTRACTION,
+        ItineraryItemType.TICKET,
+        ItineraryItemType.HOTEL,
+    }:
+        guide_excerpt, guide_entry = mention
+        guide_title = guide_entry.title
+        guide_url = guide_entry.url
+
+    return ItemInsight(
+        description=description,
+        opening_hours=opening_hours,
+        price_reference=price_reference,
+        availability=availability,
+        guide_excerpt=guide_excerpt,
+        guide_title=guide_title,
+        guide_url=guide_url,
+    )
 
 
 def actionable_reminders(itinerary: Itinerary) -> list[str]:

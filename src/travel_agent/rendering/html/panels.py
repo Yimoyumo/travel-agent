@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from travel_agent.core.hashing import sha256_hex
 from travel_agent.domain.enums import InformationStatus
-from travel_agent.domain.models import Itinerary
+from travel_agent.domain.models import Evidence, Itinerary, ItineraryItem
 from travel_agent.rendering.common import (
     BOOKABLE_KINDS,
     booking_relevant_items,
     budget_line_cost_text,
     budget_status_text,
     budget_unconfirmed,
+    build_item_insight,
     clean,
     info_label_for_line,
     is_free_item,
@@ -35,10 +37,29 @@ def _booking_item_token(trip_id: str, item_id: str) -> str:
     return sha256_hex(f"{trip_id}:{item_id}")[:16]
 
 
-def build_budget_context(itinerary: Itinerary) -> dict[str, Any]:
+def _budget_line_reference(
+    line_item: ItineraryItem | None,
+    *,
+    cost_known: bool,
+    evidence_by_id: Mapping[str, Evidence],
+) -> str:
+    """Derive one unconfirmed budget line's price/availability reference."""
+
+    if cost_known or line_item is None:
+        return ""
+    insight = build_item_insight(line_item, evidence_by_id)
+    return clean(insight.price_reference or insight.availability or insight.description)
+
+
+def build_budget_context(
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence] = (),
+) -> dict[str, Any]:
     """Build a concise budget summary and per-line view models."""
 
     budget = itinerary.budget
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    items_by_id = {item.item_id: item for day in itinerary.days for item in day.items}
     limit_text = (
         money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     )
@@ -54,6 +75,11 @@ def build_budget_context(itinerary: Itinerary) -> dict[str, Any]:
 
     lines: list[dict[str, Any]] = []
     for line in budget.lines:
+        reference = _budget_line_reference(
+            items_by_id.get(line.source_item_id or ""),
+            cost_known=line.cost_known,
+            evidence_by_id=evidence_by_id,
+        )
         lines.append(
             {
                 "category_label": clean(budget_category_label(line.category)),
@@ -63,6 +89,8 @@ def build_budget_context(itinerary: Itinerary) -> dict[str, Any]:
                 "subtotal_text": clean(
                     budget_line_cost_text(line, budget.currency, subtotal=True)
                 ),
+                "reference_text": reference,
+                "has_reference": bool(reference),
             }
         )
 
@@ -83,9 +111,13 @@ def build_budget_context(itinerary: Itinerary) -> dict[str, Any]:
     }
 
 
-def build_booking_context(itinerary: Itinerary) -> list[dict[str, Any]]:
+def build_booking_context(
+    itinerary: Itinerary,
+    evidence: Sequence[Evidence] = (),
+) -> list[dict[str, Any]]:
     """Build concise, local-only booking checklist rows."""
 
+    evidence_by_id = {entry.evidence_id: entry for entry in evidence}
     rows: list[dict[str, Any]] = []
     for index, (day_number, day_date, item) in enumerate(
         booking_relevant_items(itinerary)
@@ -94,6 +126,8 @@ def build_booking_context(itinerary: Itinerary) -> list[dict[str, Any]]:
         item_key = _booking_item_token(itinerary.trip_id, item.item_id)
         item_is_free = is_free_item(item) and item.kind in BOOKABLE_KINDS
         show_info = item.information_status is not InformationStatus.LIVE_VERIFIED
+        insight = build_item_insight(item, evidence_by_id)
+        reference = clean(insight.price_reference or insight.availability)
         guidance: list[dict[str, str]] = []
         for guidance_label, guidance_value in item_guidance_pairs(itinerary, item):
             if guidance_label == "预订说明":
@@ -132,6 +166,8 @@ def build_booking_context(itinerary: Itinerary) -> list[dict[str, Any]]:
                 "show_info": show_info,
                 "info_label": clean(info_label_for_line(item.information_status)),
                 "cost_text": clean(item_cost_text(item)),
+                "reference_text": reference,
+                "has_reference": bool(reference),
                 "guidance": guidance,
                 "source_link": (
                     source_link(item.provider, item.source_url)

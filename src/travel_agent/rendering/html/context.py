@@ -7,12 +7,14 @@ from typing import Any
 
 from travel_agent.core.hashing import sha256_hex
 from travel_agent.core.links import amap_web_url, is_amap_deeplink
+from travel_agent.core.time import date_with_weekday
 from travel_agent.domain.models import Evidence, Itinerary
 from travel_agent.rendering.common import (
     actionable_reminders,
+    build_guide_entries,
     clean,
     unique_clean,
-    weather_display_by_day,
+    weather_details_by_day,
     weather_notice,
 )
 from travel_agent.rendering.html.days import build_days_context
@@ -64,16 +66,56 @@ def build_itinerary_context(
     buffer_info = analyze_return_buffer(itinerary)
     notice = weather_notice(itinerary, evidence)
     notice_text = clean(notice) if notice is not None else None
-    weather_by_day = weather_display_by_day(evidence)
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    guide_entries = build_guide_entries(evidence, limit=3)
+    guide_cards = [
+        {
+            "title": clean(guide.title),
+            "excerpt": clean(guide.excerpt),
+            "link": safe_link(
+                "查看原文",
+                guide.url,
+                css_class="btn btn-sm btn-ghost",
+            ),
+        }
+        for guide in guide_entries
+    ]
+    weather_details = weather_details_by_day(evidence)
+    weather_days: list[dict[str, Any]] = []
+    for day in itinerary.days:
+        detail = weather_details.get(day.date)
+        if detail is None:
+            continue
+        backup_name = next(
+            (
+                clean(backup.backup_name)
+                for backup in day.weather_backups
+                if not backup.is_fallback_missing and backup.backup_name.strip()
+            ),
+            "",
+        )
+        weather_days.append(
+            {
+                "day": day.day,
+                "short_date": f"{day.date.month}月{day.date.day}日",
+                "weekday": clean(date_with_weekday(day.date).split("（", 1)[-1].rstrip("）")),
+                "summary": clean(detail.get("summary", "")),
+                "temp_text": clean(detail.get("temp_text", "")),
+                "wind_text": clean(detail.get("wind_text", "")),
+                "icon": clean(detail.get("icon", "")),
+                "css_class": clean(detail.get("css_class", "")),
+                "rainy": bool(detail.get("rainy")),
+                "backup_name": backup_name,
+            }
+        )
     reminders = actionable_reminders(itinerary)
     assumptions = unique_clean(itinerary.assumptions)
     has_tips = bool(reminders or assumptions)
 
-    topbar_links: list[tuple[str, str]] = [
-        ("行程", "#days"),
-        ("预算", "#budget"),
-        ("预订", "#booking"),
-    ]
+    topbar_links: list[tuple[str, str]] = [("行程", "#days")]
+    if guide_cards:
+        topbar_links.append(("攻略", "#guides"))
+    topbar_links.extend([("预算", "#budget"), ("预订", "#booking")])
     if has_tips:
         topbar_links.append(("提醒", "#insights"))
 
@@ -85,11 +127,21 @@ def build_itinerary_context(
         "personal_map_link": _personal_map_link(itinerary),
         "topbar_links": topbar_links,
         "weather_notice": notice_text,
-        "budget": build_budget_context(itinerary),
+        "weather_days": weather_days,
+        "has_weather_days": bool(weather_days),
+        "budget": build_budget_context(itinerary, evidence),
         "day_count": len(itinerary.days),
-        "days": build_days_context(itinerary, buffer_info, weather_by_day),
+        "days": build_days_context(
+            itinerary,
+            buffer_info,
+            weather_details,
+            evidence_by_id=evidence_by_id,
+            guides=guide_entries,
+        ),
         "has_days": bool(itinerary.days),
-        "booking_rows": build_booking_context(itinerary),
+        "guides": guide_cards,
+        "has_guides": bool(guide_cards),
+        "booking_rows": build_booking_context(itinerary, evidence),
         "scope_token": _booking_scope_token(itinerary.trip_id),
         "reminders": reminders,
         "has_reminders": bool(reminders),

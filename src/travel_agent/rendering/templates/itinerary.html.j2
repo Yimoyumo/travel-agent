@@ -24,7 +24,7 @@
 <header class="hero" aria-labelledby="trip-title">
 <div class="hero-top">
 <div class="hero-intro">
-<p class="eyebrow">旅行指南</p>
+<p class="eyebrow">旅行指南 · TRAVEL GUIDE</p>
 <h1 id="trip-title">{{ title }}</h1>
 <ul class="hero-meta">
 <li><span class="meta-label">日期</span>{{ date_range }}</li>
@@ -43,6 +43,19 @@
 <div class="hero-stat"><span class="hero-stat-label">预算上限</span><span class="hero-stat-value">{{ budget.limit_text }}</span></div>
 <div class="hero-stat is-judgment"><span class="hero-stat-label">预算判断</span><span class="hero-stat-value">{{ budget.within_text }}</span><span class="status-pill{{ budget.within_class }}">{{ budget.verdict_pill_text }}</span></div>
 </div>
+{% if has_weather_days %}
+<div class="hero-weather" aria-label="行程天气预报">
+{% for day in weather_days %}
+<div class="weather-card {{ day.css_class }}">
+<div class="weather-card-head"><span class="weather-date">第 {{ day.day }} 天 · {{ day.short_date }} {{ day.weekday }}</span><span class="weather-icon" aria-hidden="true">{{ day.icon }}</span></div>
+<strong class="weather-summary">{{ day.summary }}</strong>
+{% if day.temp_text %}<span class="weather-temp">{{ day.temp_text }}</span>{% endif %}
+{% if day.wind_text %}<span class="weather-wind">{{ day.wind_text }}</span>{% endif %}
+{% if day.rainy %}<span class="weather-flag">雨天{% if day.backup_name %} · 室内备选 {{ day.backup_name }}{% endif %}</span>{% endif %}
+</div>
+{% endfor %}
+</div>
+{% endif %}
 {% if weather_notice %}
 <div class="hero-alerts">
 <p class="hero-alert is-warning weather-warning" role="alert"><span class="alert-label">天气提醒</span>{{ weather_notice }}</p>
@@ -66,7 +79,20 @@
 <div class="day-panels">
 {% for day in days %}
 <section class="day-panel{{ day.active_class }}" id="day-panel-{{ day.index }}" role="tabpanel" aria-labelledby="day-tab-{{ day.index }}" tabindex="0">
-<header class="day-header"><h3>{{ day.heading_text }}</h3>{% if day.has_weather %}<span class="badge">天气：{{ day.weather_text }}</span>{% endif %}</header>
+<header class="day-header">
+<h3>{{ day.heading_text }}</h3>
+{% if day.has_weather %}
+<div class="day-weather {{ day.weather.css_class }}">
+<span class="day-weather-icon" aria-hidden="true">{{ day.weather.icon }}</span>
+<div class="day-weather-body">
+<span class="day-weather-label">天气</span>
+<strong>{{ day.weather.summary }}</strong>
+<span class="day-weather-meta">{% if day.weather.temp_text %}{{ day.weather.temp_text }}{% endif %}{% if day.weather.temp_text and day.weather.wind_text %} · {% endif %}{% if day.weather.wind_text %}{{ day.weather.wind_text }}{% endif %}</span>
+{% if day.weather.rainy %}<span class="day-weather-note">雨天建议优先安排室内行程，外出注意防滑保暖</span>{% endif %}
+</div>
+</div>
+{% endif %}
+</header>
 {% if day.has_notes %}
 <div class="day-notes" role="note">
 <strong class="day-notes-label">当天提示</strong>
@@ -82,7 +108,7 @@
 <ol class="timeline">
 {% for item in day.item_cards %}
 <li class="timeline-item">
-<article class="card itinerary-card">
+<article class="card itinerary-card kind-{{ item.kind_class }}">
 <header class="card-head">
 <div class="time-chip"><time datetime="{{ item.start_iso }}">{{ item.short_time }}</time></div>
 <div class="card-title-wrap">
@@ -91,10 +117,16 @@
 {% if item.has_place %}
 <p class="place-line">{{ item.place_text }}</p>
 {% endif %}
+{% if item.has_description %}
+<p class="item-description">{{ item.description }}</p>
+{% endif %}
 </div>
 </header>
 <div class="badges">
 <span class="badge is-cost">费用：{{ item.cost_text }}</span>
+{% if item.has_price_reference %}
+<span class="badge is-price">参考价：{{ item.price_reference }}</span>
+{% endif %}
 {% if item.show_info_badge %}
 <span class="badge {{ item.info_badge_class }}">{{ item.info_label }}</span>
 {% endif %}
@@ -102,6 +134,21 @@
 <span class="badge">{{ item.stay_text }}</span>
 {% endif %}
 </div>
+{% if item.has_availability %}
+<p class="item-fact"><span class="fact-label">余票 / 历时</span>{{ item.availability }}</p>
+{% endif %}
+{% if item.has_opening_hours %}
+<p class="item-fact"><span class="fact-label">开放时间</span>{{ item.opening_hours }}</p>
+{% endif %}
+{% if item.has_guide_mention %}
+<blockquote class="item-guide">
+<span class="guide-label">攻略摘录</span>
+<p>{{ item.guide_excerpt }}</p>
+{% if item.has_guide_link %}
+<div class="guide-actions">{{ item.guide_link }}</div>
+{% endif %}
+</blockquote>
+{% endif %}
 {% if item.has_links %}
 <div class="card-actions">{% for action_link in item.action_links %}{{ action_link }}{% endfor %}</div>
 {% endif %}
@@ -159,6 +206,23 @@
 </div>
 {% endif %}
 </section>
+{% if has_guides %}
+<section id="guides" class="section" aria-labelledby="guides-heading">
+<div class="section-head">
+<h2 id="guides-heading">旅行攻略</h2>
+<span class="section-sub">来自公开攻略的实用摘录</span>
+</div>
+<div class="guide-grid">
+{% for guide in guides %}
+<article class="guide-card">
+<h3>{{ guide.title }}</h3>
+<p>{{ guide.excerpt }}</p>
+<div class="guide-actions">{{ guide.link }}</div>
+</article>
+{% endfor %}
+</div>
+</section>
+{% endif %}
 <section id="budget" class="section" aria-labelledby="budget-heading">
 <div class="section-head">
 <h2 id="budget-heading">预算明细</h2>
@@ -183,6 +247,9 @@
 <div class="budget-line-title"><span class="tag is-category">{{ line.category_label }}</span><span class="budget-label">{{ line.label }}</span>{% if line.show_quantity %}<span class="budget-meta">×{{ line.quantity }}</span>{% endif %}</div>
 <span class="budget-amount">{{ line.subtotal_text }}</span>
 </div>
+{% if line.has_reference %}
+<p class="budget-ref">参考信息：{{ line.reference_text }}</p>
+{% endif %}
 </li>
 {% endfor %}
 </ul>
@@ -211,6 +278,9 @@
 <div class="booking-body">
 <label class="booking-title" for="{{ row.checkbox_id }}"><span class="booking-day">第 {{ row.day_number }} 天（{{ row.day_date }}）</span><span class="tag is-category">{{ row.kind_label }}</span><span class="booking-name">{{ row.title }}</span></label>
 <span class="booking-meta">{{ row.time_text }} · {% if row.is_free %}费用：{{ row.cost_text }} · {{ row.status_text }}{% else %}费用：{{ row.cost_text }} · {{ row.status_text }}{% endif %}{% if row.show_info %} · {{ row.info_label }}{% endif %}</span>
+{% if row.has_reference %}
+<span class="booking-meta">参考信息：{{ row.reference_text }}</span>
+{% endif %}
 {% for guidance in row.guidance %}
 <span class="booking-meta">{{ guidance.label }}：{{ guidance.value }}</span>
 {% endfor %}
@@ -230,7 +300,7 @@
 <h2 id="insights-heading">出发前确认</h2>
 </div>
 {% if has_reminders %}
-<div class="note-card">
+<div class="note-card reminder-card">
 <ul>
 {% for reminder in reminders %}
 <li>{{ reminder }}</li>

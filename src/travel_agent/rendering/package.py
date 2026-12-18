@@ -140,7 +140,7 @@ def render_content_files(
         files["trip.json"] = render_trip_json(itinerary)
         files["evidence.json"] = render_evidence_json(evidence)
     if "md" in normalized:
-        files["budget.md"] = render_budget_markdown(itinerary)
+        files["budget.md"] = render_budget_markdown(itinerary, evidence)
         files["booking-checklist.md"] = render_booking_checklist_markdown(
             itinerary,
             evidence,

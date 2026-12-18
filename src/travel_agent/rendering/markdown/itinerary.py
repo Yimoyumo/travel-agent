@@ -1,24 +1,28 @@
-"""Markdown rendering for the concise traveler-facing itinerary."""
+"""Markdown rendering for the rich traveler-facing itinerary."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from travel_agent.core.links import amap_web_url, is_amap_deeplink
 from travel_agent.domain.enums import InformationStatus, ItineraryItemType
 from travel_agent.domain.models import Evidence, Itinerary, ItineraryDay, ItineraryItem
 from travel_agent.rendering.common import (
+    GuideEntry,
     actionable_reminders,
     budget_status_text,
     budget_unconfirmed,
+    build_guide_entries,
+    build_item_insight,
     clean,
+    format_weather_summary,
     hotel_stay_text,
     info_label_for_line,
     item_cost_text,
     money,
     short_time_range,
     unique_clean,
-    weather_display_by_day,
+    weather_details_by_day,
     weather_notice,
 )
 from travel_agent.rendering.labels import (
@@ -30,6 +34,7 @@ from travel_agent.rendering.markdown.sections import (
     render_day_transit_markdown,
 )
 from travel_agent.services.transport import analyze_return_buffer
+from travel_agent.services.weather import is_rainy_weather
 
 
 def _item_links_markdown(item: ItineraryItem) -> list[str]:
@@ -76,19 +81,80 @@ def _day_backup_markdown(day: ItineraryDay) -> list[str]:
     return lines
 
 
+def _weather_detail_fallback(weather_text: str) -> dict[str, str | bool]:
+    """Build a minimal detail mapping for backup-only weather text."""
+
+    raw_summary = clean(weather_text)
+    rainy = is_rainy_weather(raw_summary)
+    snowy = "雪" in raw_summary
+    summary = format_weather_summary(raw_summary)
+    if snowy:
+        icon, css_class = "❄", "is-snow"
+    elif rainy:
+        icon, css_class = "☂", "is-rain"
+    elif any(token in raw_summary for token in ("云", "阴", "雾", "霾")):
+        icon, css_class = "⛅", "is-cloudy"
+    elif "晴" in raw_summary:
+        icon, css_class = "☀", "is-sunny"
+    else:
+        icon, css_class = "◌", "is-cloudy"
+    return {
+        "summary": summary,
+        "temp_text": "",
+        "wind_text": "",
+        "icon": icon,
+        "css_class": css_class,
+        "rainy": rainy,
+        "snowy": snowy,
+    }
+
+
+def _day_weather_line(details: Mapping[str, object] | None) -> str:
+    """Render a visually prominent single-line Markdown weather summary."""
+
+    if not details:
+        return ""
+    summary = clean(details.get("summary", ""))
+    if not summary:
+        return ""
+    icon = clean(details.get("icon", ""))
+    temp = clean(details.get("temp_text", ""))
+    wind = clean(details.get("wind_text", ""))
+    headline = f"{icon} {summary}".strip()
+    parts = [part for part in (headline, temp, wind) if part]
+    return "**天气：" + " · ".join(parts) + "**"
+
+
+def _guide_section(guides: Sequence[GuideEntry]) -> list[str]:
+    """Render linked guide excerpts as a compact Markdown section."""
+
+    if not guides:
+        return []
+    lines = ["## 旅行攻略", ""]
+    for guide in guides:
+        link = markdown_link("查看原文", guide.url)
+        suffix = f" · {link}" if link != "无" else ""
+        lines.append(
+            f"- **{clean(guide.title)}**：{clean(guide.excerpt)}{suffix}"
+        )
+    lines.append("")
+    return lines
+
+
 def render_itinerary_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
 ) -> str:
-    """Render a concise Markdown itinerary card using only model facts.
+    """Render a traveler-friendly Markdown itinerary with practical details.
 
-    The card keeps traveler-facing plans, weather, links and reminders compact.
-    Detailed budget, booking and raw evidence data live in their dedicated
-    package files (``budget.md``, ``booking-checklist.md`` and ``evidence.json``)
-    instead of being repeated in the main itinerary.
+    The card keeps daily plans, weather, attraction descriptions, price or
+    availability references, guide excerpts and deduplicated reminders. Full
+    raw evidence details stay in ``evidence.json``.
     """
 
-    weather_by_day = weather_display_by_day(evidence)
+    evidence_by_id = {item.evidence_id: item for item in evidence}
+    guides = build_guide_entries(evidence, limit=3)
+    weather_details = weather_details_by_day(evidence)
     title = clean(itinerary.title) if itinerary.title else "旅行行程"
     lines: list[str] = [f"# {title}", ""]
 
@@ -120,6 +186,18 @@ def render_itinerary_markdown(
     )
     if unconfirmed_labels:
         lines.append("- 待确认费用：" + "、".join(unconfirmed_labels))
+    weather_overview: list[str] = []
+    for day in itinerary.days:
+        detail = weather_details.get(day.date)
+        if detail is None:
+            continue
+        temp = clean(detail.get("temp_text", ""))
+        overview = f"{day.date.month}/{day.date.day} {detail.get('icon', '')} {detail['summary']}"
+        if temp:
+            overview += f"（{temp}）"
+        weather_overview.append(overview)
+    if weather_overview:
+        lines.append("- 天气预报：" + "；".join(weather_overview))
     if itinerary.personal_map_url:
         web_map = amap_web_url(itinerary.personal_map_url)
         if web_map is not None:
@@ -149,9 +227,9 @@ def render_itinerary_markdown(
     for day in itinerary.days:
         lines.append(f"## {day_heading_text(day)}")
         lines.append("")
-        day_weather = clean(weather_by_day.get(day.date, ""))
-        if not day_weather:
-            day_weather = next(
+        details = weather_details.get(day.date)
+        if details is None:
+            backup_weather = next(
                 (
                     clean(backup.weather)
                     for backup in day.weather_backups
@@ -159,8 +237,11 @@ def render_itinerary_markdown(
                 ),
                 "",
             )
-        if day_weather:
-            lines.append(f"天气：{day_weather}")
+            if backup_weather:
+                details = _weather_detail_fallback(backup_weather)
+        weather_line = _day_weather_line(details)
+        if weather_line:
+            lines.append(weather_line)
             lines.append("")
         for note in unique_clean(day.notes):
             lines.append(f"> 当天提示：{note}")
@@ -183,13 +264,34 @@ def render_itinerary_markdown(
             )
             if place:
                 lines.append(f"- 地点：{place}")
+            insight = build_item_insight(item, evidence_by_id, guides=guides)
+            if insight.description:
+                lines.append(f"- 简介：{clean(insight.description)}")
+            if insight.opening_hours:
+                lines.append(f"- 开放时间：{clean(insight.opening_hours)}")
             lines.append(f"- 费用：{item_cost_text(item)}")
+            if insight.price_reference:
+                lines.append(f"- 价格参考：{clean(insight.price_reference)}")
+            if insight.availability:
+                lines.append(f"- 余票/历时：{clean(insight.availability)}")
             if item.information_status is not InformationStatus.LIVE_VERIFIED:
                 lines.append(
                     f"- 信息状态：{info_label_for_line(item.information_status)}"
                 )
             if item.kind is ItineraryItemType.HOTEL:
                 lines.append(f"- 住宿：{hotel_stay_text(itinerary)}")
+            if insight.guide_excerpt:
+                guide_link = (
+                    markdown_link("查看攻略原文", insight.guide_url)
+                    if insight.guide_url
+                    else "无"
+                )
+                suffix = f"（{clean(insight.guide_title)}）"
+                if guide_link != "无":
+                    suffix += f" · {guide_link}"
+                lines.append(
+                    f"- 攻略摘录：{clean(insight.guide_excerpt)}{suffix}"
+                )
             links = _item_links_markdown(item)
             if links:
                 lines.append("- 链接：" + " · ".join(links))
@@ -211,6 +313,7 @@ def render_itinerary_markdown(
         )
         lines.extend(_day_backup_markdown(day))
 
+    lines.extend(_guide_section(guides))
     reminders = actionable_reminders(itinerary)
     if reminders:
         lines.extend(

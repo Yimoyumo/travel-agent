@@ -8,6 +8,14 @@ from typing import Any
 
 from travel_agent.agents.research.base import ResearchAgentBase
 from travel_agent.agents.research.constants import _ROUTE_MODES
+from travel_agent.agents.research.cost_estimation import (
+    MAX_COST_ESTIMATE_QUERIES,
+    build_cost_estimate_query,
+    can_estimate_item_cost,
+    estimate_price_from_evidence,
+    format_cost_estimate_note,
+    has_estimated_price_note,
+)
 from travel_agent.agents.research.helpers import (
     _add_warning,
     _append_evidence_id,
@@ -37,8 +45,10 @@ from travel_agent.core.links import is_amap_deeplink
 from travel_agent.domain.enums import Capability, ItineraryItemType
 from travel_agent.domain.models import Candidate, Evidence, Itinerary, ItineraryItem, TravelRequest
 from travel_agent.domain.protocols import ItineraryEnrichmentResult, ResearchTask
+from travel_agent.services.budget import rebuild_itinerary_budget
 from travel_agent.services.scheduler import normalize_datetime
 from travel_agent.services.transport import analyze_return_buffer
+from travel_agent.services.user_messages import filter_user_facing_messages
 from travel_agent.tools.base import ToolContext
 from travel_agent.tools.registry import RegisteredTool
 
@@ -148,11 +158,41 @@ class EnrichmentMixin(ResearchAgentBase):
         )
         for warning in react_warnings:
             _add_warning(warnings, warning)
+        await self._estimate_unknown_costs(
+            enriched,
+            destination,
+            evidence_by_id,
+            tool_context,
+            warnings,
+        )
+        travelers = (
+            request.constraints.travelers
+            if request is not None and request.constraints.travelers
+            else task.travelers
+            if task is not None
+            else 1
+        )
+        budget_limit = (
+            request.constraints.budget_range.max_amount
+            if request is not None and request.constraints.budget_range is not None
+            else task.budget_range.max_amount
+            if task is not None and task.budget_range is not None
+            else enriched.budget.limit
+        )
+        enriched = enriched.model_copy(
+            update={
+                "budget": rebuild_itinerary_budget(
+                    enriched,
+                    travelers=travelers,
+                    limit=budget_limit,
+                )
+            }
+        )
         buffer_info = analyze_return_buffer(enriched)
         if buffer_info is not None and buffer_info.is_tight:
             _append_unique(enriched.risks, buffer_info.message)
             _append_unique(enriched.pending_confirmations, buffer_info.message)
-        for warning in warnings:
+        for warning in filter_user_facing_messages(warnings):
             _append_unique(enriched.risks, warning)
             _append_unique(enriched.pending_confirmations, warning)
         return ItineraryEnrichmentResult(
@@ -227,6 +267,80 @@ class EnrichmentMixin(ResearchAgentBase):
             evidence_by_id[item.evidence_id] = item
         for warning in outcome.warnings:
             _add_warning(warnings, warning)
+
+    @staticmethod
+    def _apply_cost_estimate(
+        targets: Sequence[ItineraryItem],
+        price: float,
+        evidence: Evidence | None,
+    ) -> None:
+        """Write a web price estimate onto items without confirming the cost."""
+
+        note = format_cost_estimate_note(price)
+        for item in targets:
+            item.cost = price
+            item.cost_known = False
+            if not has_estimated_price_note(item):
+                item.notes.append(note)
+            if evidence is not None:
+                _append_evidence_id(item, evidence.evidence_id)
+
+    async def _estimate_unknown_costs(
+        self,
+        itinerary: Itinerary,
+        destination: str | None,
+        evidence_by_id: dict[str, Evidence],
+        context: ToolContext,
+        warnings: list[str],
+    ) -> None:
+        """Fill unknown costs with Tavily price hints marked as estimates only."""
+
+        groups: dict[tuple[object, str], list[ItineraryItem]] = {}
+        for day in itinerary.days:
+            for item in day.items:
+                if not can_estimate_item_cost(item):
+                    continue
+                key = (item.kind, item.title)
+                groups.setdefault(key, []).append(item)
+        if not groups:
+            return
+        existing_web = [
+            item for item in evidence_by_id.values() if item.capability is Capability.WEB
+        ]
+        pending: list[tuple[ItineraryItem, list[ItineraryItem]]] = []
+        for targets in groups.values():
+            representative = targets[0]
+            existing = estimate_price_from_evidence(existing_web, representative)
+            if existing is not None:
+                price, evidence = existing
+                self._apply_cost_estimate(targets, price, evidence)
+                continue
+            pending.append((representative, targets))
+        if not pending:
+            return
+        web_tool = self._registered_tool(Capability.WEB)
+        if web_tool is None:
+            return
+        for representative, targets in pending[:MAX_COST_ESTIMATE_QUERIES]:
+            query = build_cost_estimate_query(representative, city=destination)
+            outcome = await self._call_registered(
+                web_tool,
+                Capability.WEB,
+                {"query": query, "max_results": 3},
+                context,
+            )
+            self._absorb_outcome(outcome, evidence_by_id, warnings)
+            if outcome.error is not None:
+                _add_warning(
+                    warnings,
+                    f"费用估算补查失败（{representative.title}）：{outcome.error}",
+                )
+                continue
+            matched = estimate_price_from_evidence(outcome.evidence, representative)
+            if matched is None:
+                continue
+            price, evidence = matched
+            self._apply_cost_estimate(targets, price, evidence)
 
     async def _backfill_poi_details(
         self,
@@ -379,8 +493,7 @@ class EnrichmentMixin(ResearchAgentBase):
                         if last_error is not None:
                             _add_warning(
                                 warnings,
-                                f"交通站点坐标解析失败（{item.title} / {target}）："
-                                f"{last_error}",
+                                f"交通站点坐标解析失败（{item.title} / {target}）：{last_error}",
                             )
                         continue
                     if not item.location:

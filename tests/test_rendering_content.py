@@ -57,14 +57,10 @@ def test_markdown_and_html_distinguish_unknown_and_free_costs() -> None:
     assert "待确认项目: 待确认展馆" in budget_markdown
     assert "当前小计仅统计已知费用与已知免费项目，不含待确认费用" in budget_markdown
     free_row = next(
-        row
-        for row in budget_markdown.splitlines()
-        if row.startswith("| 门票 | 免费博物馆")
+        row for row in budget_markdown.splitlines() if row.startswith("| 门票 | 免费博物馆")
     )
     unknown_row = next(
-        row
-        for row in budget_markdown.splitlines()
-        if row.startswith("| 门票 | 待确认展馆")
+        row for row in budget_markdown.splitlines() if row.startswith("| 门票 | 待确认展馆")
     )
     assert "免费" in free_row and "CNY" not in free_row
     assert "待确认" in unknown_row and "CNY" not in unknown_row
@@ -110,9 +106,7 @@ def test_budget_with_unknown_costs_renders_pending_verdict() -> None:
 
 def test_weather_out_of_range_shows_explicit_warning_in_markdown_and_html() -> None:
     itinerary = make_itinerary()
-    evidence = make_weather_evidence(
-        ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"]
-    )
+    evidence = make_weather_evidence(["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"])
 
     markdown = render_itinerary_markdown(itinerary, evidence)
     html_output = render_itinerary_html(itinerary, evidence)
@@ -152,7 +146,7 @@ def test_weather_matching_range_does_not_warn_and_missing_dates_are_generic() ->
 def test_html_escapes_unknown_cost_labels_and_item_titles() -> None:
     itinerary = make_cost_mixed_itinerary()
     budget = itinerary.budget.model_copy(
-        update={"unconfirmed_labels": ['<script>alert(12)</script>']}
+        update={"unconfirmed_labels": ["<script>alert(12)</script>"]}
     )
     day_one = itinerary.days[0].model_copy(
         update={
@@ -231,9 +225,7 @@ def test_booking_and_html_mark_free_items_and_enrich_hotel_transport_ticket_fiel
 
     # Unknown transport cost still shows confirmation wording and a carrier hint.
     day_one = itinerary.days[0]
-    unknown_transport = day_one.items[0].model_copy(
-        update={"cost": 0.0, "cost_known": False}
-    )
+    unknown_transport = day_one.items[0].model_copy(update={"cost": 0.0, "cost_known": False})
     ticket_item = ItineraryItem(
         item_id="ticket-1",
         kind=ItineraryItemType.TICKET,
@@ -249,9 +241,7 @@ def test_booking_and_html_mark_free_items_and_enrich_hotel_transport_ticket_fiel
     updated_day = day_one.model_copy(
         update={"items": [unknown_transport, *day_one.items[1:], ticket_item]}
     )
-    updated = itinerary.model_copy(
-        update={"days": [updated_day, itinerary.days[1]]}
-    )
+    updated = itinerary.model_copy(update={"days": [updated_day, itinerary.days[1]]})
 
     updated_markdown = render_itinerary_markdown(updated, evidence)
     updated_checklist = render_booking_checklist_markdown(updated, evidence)
@@ -323,10 +313,7 @@ def test_markdown_and_html_render_real_weather_backups() -> None:
     assert "**雨天备选**" in markdown
     assert "浙江省博物馆" in markdown
     assert "杭州市上城区孤山路25号" in markdown
-    assert (
-        "第 1 天有雨，可优先安排室内备选 浙江省博物馆，"
-        "请确认开放时间与预约。" in markdown
-    )
+    assert "第 1 天有雨，可优先安排室内备选 浙江省博物馆，请确认开放时间与预约。" in markdown
     assert "[查看来源](https://example.com/poi/zhejiang-museum)" in markdown
     assert "## 雨天备选" not in markdown
 
@@ -354,9 +341,7 @@ def test_markdown_and_html_render_missing_weather_backup_warning() -> None:
                     date=date(2026, 12, 21),
                     weather="大雨",
                     backup_name="",
-                    reason=(
-                        "第 2 天有雨，但当前证据中暂无合适室内备选，请出行前确认或调整行程。"
-                    ),
+                    reason=("第 2 天有雨，但当前证据中暂无合适室内备选，请出行前确认或调整行程。"),
                     is_fallback_missing=True,
                 )
             ]
@@ -502,9 +487,7 @@ def test_attraction_description_opening_and_guide_excerpt_rendered() -> None:
 def test_price_reference_and_train_availability_are_rendered() -> None:
     itinerary = make_itinerary()
     day_one = itinerary.days[0]
-    train = day_one.items[0].model_copy(
-        update={"evidence_ids": ["ev-train-1", "ev-train-avail"]}
-    )
+    train = day_one.items[0].model_copy(update={"evidence_ids": ["ev-train-1", "ev-train-avail"]})
     day_one = day_one.model_copy(update={"items": [train, *day_one.items[1:]]})
     day_two = itinerary.days[1]
     hotel = day_two.items[0].model_copy(
@@ -638,8 +621,8 @@ def test_weather_overview_hero_and_day_banner() -> None:
     assert "- 天气预报：12/20 ☂ 大雨 / 小雨（4℃ / 0℃）；12/21 ⛅ 多云 / 晴（5℃ / -1℃）" in markdown
     assert "**天气：☂ 大雨 / 小雨 · 4℃ / 0℃ · 西南风 1-3**" in markdown
     assert 'class="hero-weather"' in html_output
-    assert 'weather-card is-rain' in html_output
-    assert 'weather-card is-cloudy' in html_output
+    assert "weather-card is-rain" in html_output
+    assert "weather-card is-cloudy" in html_output
     assert 'class="day-weather is-rain"' in html_output
     assert 'class="day-weather is-cloudy"' in html_output
     assert "大雨 / 小雨" in visible
@@ -694,14 +677,10 @@ def test_html_weather_backups_escape_malicious_fields_and_block_unsafe_links() -
 def test_web_guide_supplements_attraction_excerpt_with_alias_across_all_guides() -> None:
     itinerary = make_itinerary()
     day_one = itinerary.days[0]
-    poi = day_one.items[1].model_copy(
-        update={"title": "南宋德寿宫遗址博物馆", "evidence_ids": []}
-    )
+    poi = day_one.items[1].model_copy(update={"title": "南宋德寿宫遗址博物馆", "evidence_ids": []})
     day_one = day_one.model_copy(update={"items": [day_one.items[0], poi]})
     itinerary = itinerary.model_copy(update={"days": [day_one, itinerary.days[1]]})
-    base_evidence = [
-        item for item in make_evidence() if item.capability is not Capability.WEB
-    ]
+    base_evidence = [item for item in make_evidence() if item.capability is not Capability.WEB]
     guides = [
         Evidence(
             evidence_id=f"ev-guide-{index}",
@@ -751,3 +730,40 @@ def test_web_guide_supplements_attraction_excerpt_with_alias_across_all_guides()
     assert "攻略摘录" in visible
     assert "感受宋韵文化" in visible
     assert "https://example.com/guide/4" in html_output
+
+
+def test_estimated_budget_renders_reference_totals_and_estimates() -> None:
+    base = make_itinerary()
+    lines = [
+        line.model_copy(update={"cost_known": False, "amount": 400.0})
+        if line.label == "西湖酒店"
+        else line
+        for line in base.budget.lines
+    ]
+    budget = base.budget.model_copy(
+        update={
+            "lines": lines,
+            "total": 73.0,
+            "per_person": 36.5,
+            "estimated_total": 400.0,
+            "estimated_per_person": 200.0,
+            "reference_total": 473.0,
+            "reference_per_person": 236.5,
+            "within_budget": None,
+            "unconfirmed_count": 1,
+            "unconfirmed_labels": ["西湖酒店"],
+        }
+    )
+    itinerary = base.model_copy(update={"budget": budget})
+
+    markdown = render_itinerary_markdown(itinerary)
+    html_output = render_itinerary_html(itinerary)
+    visible = visible_html_text(html_output)
+    budget_markdown = render_budget_markdown(itinerary)
+
+    assert "参考费用（含估算） CNY 473.00" in visible
+    assert "人均参考（含估算） CNY 236.50" in visible
+    assert "估算 CNY 400.00" in budget_markdown
+    assert "参考费用合计（含估算）: CNY 473.00" in budget_markdown
+    assert "参考人均（含估算）: CNY 236.50" in budget_markdown
+    assert "参考费用（含估算） CNY 473.00" in markdown

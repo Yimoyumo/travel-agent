@@ -116,10 +116,7 @@ def _candidate_in_itinerary(
     target_name = clean_text(candidate.name) or ""
     for day in days:
         for item in day.items:
-            if (
-                item.provider == candidate.provider
-                and item.external_id == candidate.external_id
-            ):
+            if item.provider == candidate.provider and item.external_id == candidate.external_id:
                 return item.title
             if target_name and (clean_text(item.title) or "") == target_name:
                 return item.title
@@ -159,8 +156,11 @@ def _item_from_candidate(
         candidate.category is CandidateType.HOTEL
         and candidate.data.get("price_basis") == PriceBasis.LOWEST_ROOM_TYPE.value
     )
-    if candidate.price is None or lowest_room_price:
+    if candidate.price is None:
         cost = 0.0
+        cost_known = False
+    elif lowest_room_price:
+        cost = candidate.price
         cost_known = False
     else:
         cost = candidate.price
@@ -239,10 +239,7 @@ def _new_item_id(
     """Create a revision-scoped unique item id for an added/replaced item."""
 
     existing_ids = {
-        item.item_id
-        for day in days
-        for item in day.items
-        if item.item_id != current_item_id
+        item.item_id for day in days for item in day.items if item.item_id != current_item_id
     }
     base = f"repair-{next_revision}-{kind.value}-{candidate.external_id}"
     item_id = base
@@ -284,8 +281,7 @@ def _remap_transit_legs(days: list[ItineraryDay], old_id: str, new_id: str) -> N
 
     for day_index, day in enumerate(days):
         if not any(
-            leg.from_item_id == old_id or leg.to_item_id == old_id
-            for leg in day.transit_legs
+            leg.from_item_id == old_id or leg.to_item_id == old_id for leg in day.transit_legs
         ):
             continue
         legs = [
@@ -356,7 +352,7 @@ def _rebuild_budget(
                 BudgetLine(
                     category=category,
                     label=item.title,
-                    amount=item.cost if item.cost_known else 0.0,
+                    amount=item.cost,
                     quantity=quantity,
                     source_item_id=item.item_id,
                     information_status=item.information_status,
@@ -551,9 +547,7 @@ def _apply_operation(
             end_at=end_at,
             city=candidate.city or day.title or None,
         )
-        days[target_day_index] = day.model_copy(
-            update={"items": _day_items_with(day, item=added)}
-        )
+        days[target_day_index] = day.model_copy(update={"items": _day_items_with(day, item=added)})
         return True
 
     if op.action is RepairOperationType.REMOVE_ITEM:
@@ -598,14 +592,10 @@ def _apply_operation(
             )
             return False
         evidence_ids = [
-            evidence_id
-            for evidence_id in candidate.evidence_ids
-            if evidence_id in evidence_by_id
+            evidence_id for evidence_id in candidate.evidence_ids if evidence_id in evidence_by_id
         ]
         day = days[backup_day_index]
-        forecast_weather = extract_weather_forecasts(list(evidence_by_id.values())).get(
-            day.date
-        )
+        forecast_weather = extract_weather_forecasts(list(evidence_by_id.values())).get(day.date)
         existing_weather = next(
             (backup.weather.strip() for backup in day.weather_backups if backup.weather.strip()),
             "",
@@ -618,8 +608,7 @@ def _apply_operation(
             return False
         if weather_text:
             reason = (
-                f"第 {day.day} 天有雨，可优先安排室内备选 {candidate.name}，"
-                "请确认开放时间与预约。"
+                f"第 {day.day} 天有雨，可优先安排室内备选 {candidate.name}，请确认开放时间与预约。"
             )
         else:
             reason = (
@@ -672,9 +661,7 @@ def _apply_operation(
                 return False
             day = days[note_day_index]
             if note not in day.notes:
-                days[note_day_index] = day.model_copy(
-                    update={"notes": [*day.notes, note]}
-                )
+                days[note_day_index] = day.model_copy(update={"notes": [*day.notes, note]})
             return True
         if note not in pending_notes:
             pending_notes.append(note)

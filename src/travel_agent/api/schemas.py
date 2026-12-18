@@ -261,6 +261,7 @@ class TripSummary(BaseModel):
     trip_days: int | None = None
     budget_limit: float | None = None
     known_cost: float | None = None
+    reference_cost: float | None = None
     currency: str = "CNY"
     package_available: bool = False
     updated_at: datetime | None = None

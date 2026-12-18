@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date, timedelta
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -11,6 +12,7 @@ from travel_agent.agents.planner.itinerary import PlannerItineraryMixin
 from travel_agent.agents.planner.parsing import (
     _CN_DIGITS,
     _CN_TRAVELERS_RE,
+    _DEFAULT_TRIP_DAYS,
     _DESTINATION_RE,
     _INTERESTS_RE,
     _OPTIONAL_CLARIFICATION_FIELDS,
@@ -32,6 +34,7 @@ from travel_agent.agents.planner.parsing import (
     _parse_interests_answer,
     _parse_local_transport_answer,
     _parse_pace_answer,
+    _parse_single_date_answer,
     _parse_travelers_answer,
     _parse_trip_days_answer,
 )
@@ -121,8 +124,7 @@ class PlannerAgent(
             if days_match is not None:
                 parsed_days = _parse_cn_number(days_match.group(1))
                 if parsed_days is not None and (
-                    constraints.date_range is None
-                    or constraints.date_range.days == parsed_days
+                    constraints.date_range is None or constraints.date_range.days == parsed_days
                 ):
                     updates["trip_days"] = parsed_days
                     extracted_fields.append("trip_days")
@@ -162,6 +164,21 @@ class PlannerAgent(
                     field for field in model_updates if field not in extracted_fields
                 )
 
+        resolved_days = updates.get("trip_days", constraints.trip_days)
+        if (
+            constraints.date_range is None
+            and "date_range" not in updates
+            and isinstance(resolved_days, int)
+            and resolved_days >= 1
+        ):
+            departure = _parse_single_date_answer(text)
+            if departure is not None:
+                updates["date_range"] = DateRange(
+                    start_date=departure,
+                    end_date=departure + timedelta(days=resolved_days - 1),
+                )
+                extracted_fields.append("date_range")
+
         if not updates:
             return request
 
@@ -179,21 +196,44 @@ class PlannerAgent(
             # asked again.
             request = self.apply_clarification_answers(
                 request,
-                [
-                    answer.model_dump(mode="json")
-                    for answer in request.clarification_answers
-                ],
+                [answer.model_dump(mode="json") for answer in request.clarification_answers],
             )
         constraints = request.constraints
-        answered_fields = {
-            answer.field for answer in request.clarification_answers
-        }
+
+        destination_text = "、".join(constraints.destinations)
+
         def _question(field: str) -> ClarificationQuestion:
             definition = CLARIFICATION_PROMPTS[field]
+            prompt = definition.prompt
+            if field == "origin" and destination_text:
+                prompt = f"从哪个城市出发去{destination_text}？（请填写出发城市，例如：上海）"
+            elif field == "destinations" and constraints.origin:
+                prompt = (
+                    f"从{constraints.origin}出发，目的地想去哪里？请填写目的地城市（例如：杭州）"
+                )
+            elif field == "date_range":
+                if destination_text and constraints.trip_days:
+                    prompt = (
+                        f"去{destination_text}玩{constraints.trip_days}天，"
+                        "计划哪天出发？请选择出发日期（返程日期按旅游天数自动计算）"
+                    )
+                elif constraints.trip_days:
+                    prompt = (
+                        f"计划玩{constraints.trip_days}天，请选择出发日期"
+                        "（返程日期按旅游天数自动计算）"
+                    )
+                elif destination_text:
+                    prompt = (
+                        f"去{destination_text}计划哪天出发？请选择出发日期（返程按旅游天数计算）"
+                    )
+            elif field == "trip_days" and destination_text:
+                prompt = f"去{destination_text}计划旅游几天？请填写旅游天数（例如：3天）"
+            elif field == "travelers" and destination_text:
+                prompt = f"去{destination_text}一共几个人出行？请填写出行人数（例如：2）"
             return ClarificationQuestion(
                 question_id=definition.question_id,
                 field=definition.field,
-                prompt=definition.prompt,
+                prompt=prompt,
                 options=list(definition.options),
             )
 
@@ -204,33 +244,10 @@ class PlannerAgent(
             questions.append(_question("destinations"))
         if constraints.date_range is None:
             questions.append(_question("date_range"))
+            if constraints.trip_days is None:
+                questions.append(_question("trip_days"))
         if constraints.travelers is None:
             questions.append(_question("travelers"))
-        if (
-            constraints.budget_range is None
-            and "budget_range" not in answered_fields
-        ):
-            questions.append(_question("budget_range"))
-        if (
-            constraints.intercity_transport is None
-            and "intercity_transport" not in answered_fields
-        ):
-            questions.append(_question("intercity_transport"))
-        if (
-            constraints.local_transport is None
-            and "local_transport" not in answered_fields
-        ):
-            questions.append(_question("local_transport"))
-        if (
-            constraints.trip_days is None
-            and constraints.date_range is None
-            and "trip_days" not in answered_fields
-        ):
-            questions.append(_question("trip_days"))
-        if constraints.pace is None and "pace" not in answered_fields:
-            questions.append(_question("pace"))
-        if not constraints.interests and "interests" not in answered_fields:
-            questions.append(_question("interests"))
         if questions:
             return AgentResult(
                 agent=AgentRole.PLANNER,
@@ -242,6 +259,64 @@ class PlannerAgent(
             agent=AgentRole.PLANNER,
             status=AgentStatus.SUCCESS,
             next_node="research",
+        )
+
+    def apply_default_assumptions(self, request: TravelRequest) -> TravelRequest:
+        """Fill unmentioned optional constraints with documented defaults."""
+
+        constraints = request.constraints
+        updates: dict[str, Any] = {}
+        assumptions = list(request.default_assumptions)
+        if constraints.budget_range is None:
+            default = _default_optional_value("budget_range", constraints)
+            if default is not None:
+                updates["budget_range"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        if constraints.intercity_transport is None:
+            default = _default_optional_value("intercity_transport", constraints)
+            if default is not None:
+                updates["intercity_transport"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        if constraints.local_transport is None:
+            default = _default_optional_value("local_transport", constraints)
+            if default is not None:
+                updates["local_transport"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        if constraints.trip_days is None:
+            default = _default_optional_value("trip_days", constraints)
+            if default is not None:
+                updates["trip_days"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        elif (
+            constraints.date_range is not None
+            and constraints.trip_days != constraints.date_range.days
+        ):
+            updates["trip_days"] = constraints.date_range.days
+        if constraints.pace is None:
+            default = _default_optional_value("pace", constraints)
+            if default is not None:
+                updates["pace"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        if not constraints.interests:
+            default = _default_optional_value("interests", constraints)
+            if default is not None:
+                updates["interests"], assumption = default
+                if assumption not in assumptions:
+                    assumptions.append(assumption)
+        if not updates and len(assumptions) == len(request.default_assumptions):
+            return request
+        merged = {**constraints.model_dump(), **updates}
+        new_constraints = Constraints.model_validate(merged)
+        return request.model_copy(
+            update={
+                "constraints": new_constraints,
+                "default_assumptions": assumptions,
+            }
         )
 
     def apply_clarification_answers(
@@ -298,9 +373,7 @@ class PlannerAgent(
 
         constraints_updates: dict[str, Any] = {}
         answers: list[ClarificationAnswer] = list(request.clarification_answers)
-        answer_keys = {
-            (answer.question_id, answer.field, answer.answer) for answer in answers
-        }
+        answer_keys = {(answer.question_id, answer.field, answer.answer) for answer in answers}
 
         def _record_answer(entry: ClarificationAnswer) -> None:
             key = (entry.question_id, entry.field, entry.answer)
@@ -312,19 +385,14 @@ class PlannerAgent(
         default_assumptions: list[str] = list(request.default_assumptions)
         skipped_fields: set[str] = set()
         constraints = request.constraints
+        departure_date: date | None = None
+        departure_question_id = "q-date_range"
 
         for field_name, raw_value in field_answers.items():
             question = by_field.get(field_name) or by_id.get(field_name)
             resolved_field = question.field if question is not None else field_name
-            question_id = (
-                question.question_id
-                if question is not None
-                else f"q-{resolved_field}"
-            )
-            if (
-                resolved_field in _OPTIONAL_CLARIFICATION_FIELDS
-                and _is_skip_answer(raw_value)
-            ):
+            question_id = question.question_id if question is not None else f"q-{resolved_field}"
+            if resolved_field in _OPTIONAL_CLARIFICATION_FIELDS and _is_skip_answer(raw_value):
                 default_result = _default_optional_value(resolved_field, constraints)
                 if default_result is None:
                     continue
@@ -360,6 +428,11 @@ class PlannerAgent(
             elif resolved_field == "date_range":
                 normalized = _parse_date_range_answer(raw_value)
                 if normalized is None:
+                    single_date = _parse_single_date_answer(raw_value)
+                    if single_date is None:
+                        continue
+                    departure_date = single_date
+                    departure_question_id = question_id
                     continue
             elif resolved_field == "travelers":
                 normalized = _parse_travelers_answer(raw_value)
@@ -411,6 +484,30 @@ class PlannerAgent(
                     question_id=question_id,
                     field=resolved_field,
                     answer=answer_text,
+                )
+            )
+
+        if departure_date is not None:
+            resolved_days = constraints_updates.get("trip_days", constraints.trip_days)
+            if not isinstance(resolved_days, int) or resolved_days < 1:
+                resolved_days = _DEFAULT_TRIP_DAYS
+                constraints_updates["trip_days"] = resolved_days
+                days_assumption = f"未明确出行天数，默认按 {resolved_days} 天规划。"
+                if days_assumption not in default_assumptions:
+                    default_assumptions.append(days_assumption)
+            derived_range = DateRange(
+                start_date=departure_date,
+                end_date=departure_date + timedelta(days=resolved_days - 1),
+            )
+            constraints_updates["date_range"] = derived_range
+            _record_answer(
+                ClarificationAnswer(
+                    question_id=departure_question_id,
+                    field="date_range",
+                    answer=(
+                        f"{derived_range.start_date.isoformat()}.."
+                        f"{derived_range.end_date.isoformat()}"
+                    ),
                 )
             )
 

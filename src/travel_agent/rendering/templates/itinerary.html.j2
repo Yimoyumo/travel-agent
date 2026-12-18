@@ -38,8 +38,8 @@
 {% endif %}
 </div>
 <div class="hero-kpis" aria-label="预算概览">
-<div class="hero-stat"><span class="hero-stat-label">已知费用</span><span class="hero-stat-value">{{ budget.total_text }}</span></div>
-<div class="hero-stat"><span class="hero-stat-label">人均</span><span class="hero-stat-value">{{ budget.per_person_text }}</span></div>
+<div class="hero-stat"><span class="hero-stat-label">{{ budget.total_label }}</span><span class="hero-stat-value">{{ budget.total_text }}</span></div>
+<div class="hero-stat"><span class="hero-stat-label">{{ budget.per_person_label }}</span><span class="hero-stat-value">{{ budget.per_person_text }}</span></div>
 <div class="hero-stat"><span class="hero-stat-label">预算上限</span><span class="hero-stat-value">{{ budget.limit_text }}</span></div>
 <div class="hero-stat is-judgment"><span class="hero-stat-label">预算判断</span><span class="hero-stat-value">{{ budget.within_text }}</span><span class="status-pill{{ budget.within_class }}">{{ budget.verdict_pill_text }}</span></div>
 </div>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+import threading
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TypeVar
@@ -20,12 +21,18 @@ from travel_agent.domain.models import (
     ApprovalResponse,
     ApprovalState,
     Itinerary,
+    NodeTrace,
     RuntimeState,
     TravelRequest,
     ValidationReport,
     new_id,
+    utc_now,
 )
 from travel_agent.graph.builder import make_thread_config
+from travel_agent.services.user_messages import (
+    sanitize_itinerary_reminders,
+    sanitize_validation_report,
+)
 from travel_agent.tools.write_itinerary import resolve_output_dir
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
@@ -230,6 +237,9 @@ def build_trip_summary(view: TripView, *, package_available: bool) -> TripSummar
         trip_days=constraints.trip_days if constraints is not None else None,
         budget_limit=budget_limit,
         known_cost=budget.total if budget is not None else None,
+        reference_cost=(
+            budget.reference_total if budget is not None and budget.estimated_total > 0 else None
+        ),
         currency=currency,
         package_available=package_available,
         updated_at=updated_at,
@@ -240,6 +250,55 @@ class ViewsMixin(BootstrapMixin):
     """Build API views from graph results, snapshots and interrupts."""
 
     graph: Any
+    _lock: Any
+    approval_store: Any
+    _trip_locks: dict[str, Any]
+    _trip_locks_guard: Any
+
+    def _thread_id(self, trip_id: str) -> str:
+        stored = self.approval_store.get_thread_id(trip_id)
+        return stored or trip_id
+
+    def _trip_lock(self, trip_id: str) -> Any:
+        with self._trip_locks_guard:
+            lock = self._trip_locks.get(trip_id)
+            if lock is None:
+                lock = threading.RLock()
+                self._trip_locks[trip_id] = lock
+            return lock
+
+    def mark_trip_failed(self, trip_id: str, error: str) -> None:
+        """Persist a failed runtime status after an unexpected background failure."""
+
+        thread_id = self._thread_id(trip_id)
+        with self._trip_lock(trip_id):
+            try:
+                snapshot = self.graph.get_state(make_thread_config(thread_id))
+            except Exception:  # pragma: no cover - best effort failure overlay
+                return
+            values = _snapshot_values(snapshot)
+            if not values:
+                return
+            runtime = _model_or_none(RuntimeState, values.get("runtime")) or RuntimeState()
+            detail = error[:500] if error else None
+            trace = NodeTrace(
+                node=runtime.last_step or "runtime",
+                event="failed",
+                timestamp=utc_now(),
+                detail=detail,
+            )
+            updated = runtime.model_copy(
+                update={
+                    "status": WorkflowStatus.FAILED,
+                    "next_node": None,
+                    "updated_at": utc_now(),
+                    "node_trace": [*runtime.node_trace, trace],
+                }
+            )
+            try:
+                self.graph.update_state(make_thread_config(thread_id), {"runtime": updated})
+            except Exception:  # pragma: no cover - best effort failure overlay
+                return
 
     def _build_view(
         self,
@@ -272,6 +331,10 @@ class ViewsMixin(BootstrapMixin):
         request = _model_or_none(TravelRequest, values.get("request"))
         itinerary = _model_or_none(Itinerary, values.get("itinerary"))
         validation = _model_or_none(ValidationReport, values.get("validation"))
+        if itinerary is not None:
+            itinerary = sanitize_itinerary_reminders(itinerary)
+        if validation is not None:
+            validation = sanitize_validation_report(validation)
         raw_evidence = values.get("evidence")
         raw_candidates = values.get("candidates")
         evidence_count = len(raw_evidence) if isinstance(raw_evidence, list) else 0

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Any
 
 from pydantic import ConfigDict, Field, model_validator
@@ -29,6 +29,8 @@ _CN_RANGE_RE = re.compile(
     r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?\s*(?:至|到|~|—|–|-)\s*"
     r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?"
 )
+_SINGLE_ISO_DATE_RE = re.compile(r"(?<!\d)(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?!\d)")
+_SINGLE_CN_DATE_RE = re.compile(r"(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日?")
 _ORIGIN_RE = re.compile(
     r"(?:从|出发地[:：]?|出发自)\s*([\u4e00-\u9fa5A-Za-z]{2,10}?)(?=出发|到|去|飞|乘|，|,|。|\s|$)"
 )
@@ -190,7 +192,6 @@ class ExtractedConstraints(DomainModel):
         return value
 
 
-
 def _parse_date_range_from_text(text: str) -> DateRange | None:
     iso_match = _ISO_RANGE_RE.search(text)
     if iso_match is not None:
@@ -216,6 +217,34 @@ def _parse_date_range_from_text(text: str) -> DateRange | None:
         except ValueError:
             return None
     return None
+
+
+def _parse_single_date_answer(value: Any) -> date | None:
+    """Parse a single departure date answer."""
+
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    iso_match = _SINGLE_ISO_DATE_RE.search(text)
+    if iso_match is not None:
+        year, month, day = (int(part) for part in iso_match.groups())
+    else:
+        cn_match = _SINGLE_CN_DATE_RE.search(text)
+        if cn_match is None:
+            return None
+        year_raw, cn_month, cn_day = cn_match.groups()
+        year = int(year_raw) if year_raw else utc_now().year
+        month, day = int(cn_month), int(cn_day)
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
 
 
 def _parse_budget_range_from_text(text: str) -> BudgetRange | None:
@@ -393,9 +422,7 @@ def _parse_date_range_answer(value: Any) -> DateRange | None:
             return parsed
         text = value.strip()
         parts = [
-            part.strip()
-            for part in re.split(r"(?:至|到|~|—|–|\.\.|,|，|/)", text)
-            if part.strip()
+            part.strip() for part in re.split(r"(?:至|到|~|—|–|\.\.|,|，|/)", text) if part.strip()
         ]
         if len(parts) == 2:
             return _parse_date_range_from_text(f"{parts[0]} 至 {parts[1]}")
@@ -446,9 +473,7 @@ def _parse_destinations_answer(value: Any) -> list[str]:
 def _parse_interests_answer(value: Any) -> list[str]:
     if isinstance(value, str):
         parts = [
-            part.strip()
-            for part in re.split(r"[,，、;/；\s]+|和|及|与", value)
-            if part.strip()
+            part.strip() for part in re.split(r"[,，、;/；\s]+|和|及|与", value) if part.strip()
         ]
         return list(dict.fromkeys(parts))
     return _parse_destinations_answer(value)

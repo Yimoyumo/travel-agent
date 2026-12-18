@@ -12,13 +12,14 @@ import {
   Image,
   Package,
   Shield,
+  Users,
 } from '@lucide/vue';
 import { computed, nextTick, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import { api } from '@/api/client';
 import TripSubnav from '@/components/TripSubnav.vue';
 import { useTripsStore } from '@/stores/trips';
-import { formatDateTime, formatMoney } from '@/utils/labels';
+import { budgetDisplay, formatDateTime, formatMoney } from '@/utils/labels';
 import { enhanceMotion } from '@/utils/motion';
 
 const route = useRoute();
@@ -119,6 +120,14 @@ const tripTitle = computed(() => {
   if (title) return title;
   return trip.value?.request?.raw_input?.slice(0, 26) || '未命名行程';
 });
+
+const budgetState = computed(() => budgetDisplay(trip.value?.itinerary?.budget));
+
+function budgetValueText(value: number | null | undefined): string {
+  if (value === null) return '待确认';
+  if (value === undefined) return '—';
+  return formatMoney(value, trip.value?.itinerary?.budget.currency ?? 'CNY');
+}
 
 function previewUrl(filename: string): string {
   return api.packageFileUrl(tripId.value, filename);
@@ -284,9 +293,13 @@ watch(tripId, loadData, { immediate: true });
                   {{ shortHash }}
                 </b>
               </div>
-              <div v-if="trip?.itinerary" class="fact">
-                <span><shield :size="13" />已知费用</span>
-                <b>{{ formatMoney(trip.itinerary.budget.total, trip.itinerary.budget.currency) }}</b>
+              <div v-if="budgetState" class="fact">
+                <span><shield :size="13" />{{ budgetState.totalLabel }}</span>
+                <b>{{ budgetValueText(budgetState.total) }}</b>
+              </div>
+              <div v-if="budgetState" class="fact">
+                <span><users :size="13" />{{ budgetState.perPersonLabel }}</span>
+                <b>{{ budgetValueText(budgetState.perPerson) }}</b>
               </div>
             </div>
           </section>

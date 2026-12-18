@@ -96,9 +96,7 @@ def _route_response(params: dict[str, Any], context: ToolContext) -> Any:
     raw_origin = params.get("origin")
     raw_destination = params.get("destination")
     origin: dict[str, Any] = raw_origin if isinstance(raw_origin, dict) else {}
-    destination: dict[str, Any] = (
-        raw_destination if isinstance(raw_destination, dict) else {}
-    )
+    destination: dict[str, Any] = raw_destination if isinstance(raw_destination, dict) else {}
     origin_name = str(origin.get("name") or "起点")
     destination_name = str(destination.get("name") or "终点")
     return [
@@ -139,10 +137,7 @@ def _nav_link_response(params: dict[str, Any], context: ToolContext) -> Any:
     return [
         {
             "title": "高德导航",
-            "action_url": (
-                "amapuri://navi?sourceApplication=travel-agent"
-                f"&lat={lat}&lon={lon}"
-            ),
+            "action_url": (f"amapuri://navi?sourceApplication=travel-agent&lat={lat}&lon={lon}"),
         }
     ]
 
@@ -266,6 +261,7 @@ def make_fake_tools(
     hotel_responses: list[Any] | None = None,
     poi_cache_ttl: int = 0,
     weather_response: Any = None,
+    web_response: Any = None,
 ) -> dict[str, FakeTool]:
     """Build deterministic fake tools for all capabilities used by the graph."""
 
@@ -339,8 +335,7 @@ def make_fake_tools(
             "days": {"type": "integer"},
         },
         required=["city"],
-        default_response=weather_response
-        or {"city": "杭州", "condition": "晴", "temperature": 18},
+        default_response=weather_response or {"city": "杭州", "condition": "晴", "temperature": 18},
         max_retries=0,
     )
     hotel = make_fake_tool(
@@ -403,7 +398,7 @@ def make_fake_tools(
             "max_results": {"type": "integer", "minimum": 1},
         },
         required=["query"],
-        default_response=[],
+        default_response=web_response if web_response is not None else [],
         max_retries=0,
     )
     geocode = make_fake_tool(

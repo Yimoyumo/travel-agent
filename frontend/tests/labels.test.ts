@@ -1,8 +1,10 @@
 import { mount } from '@vue/test-utils';
 import { describe, expect, it } from 'vitest';
-import type { TripSummary } from '@/api/types';
+import type { Budget, TripSummary } from '@/api/types';
 import TripCard from '@/components/TripCard.vue';
 import {
+  budgetDisplay,
+  budgetLineAmountText,
   budgetVerdict,
   filterCategory,
   formatDateRange,
@@ -42,6 +44,54 @@ describe('labels utilities', () => {
     expect(budgetVerdict({ within_budget: true })).toBe(true);
     expect(budgetVerdict({ within_budget: false })).toBe(false);
     expect(budgetVerdict(null)).toBeNull();
+  });
+
+  it('uses reference totals for budgets with estimated costs', () => {
+    const budget: Budget = {
+      currency: 'CNY',
+      lines: [],
+      total: 0,
+      per_person: 0,
+      estimated_total: 1600,
+      estimated_per_person: 800,
+      reference_total: 1600,
+      reference_per_person: 800,
+      unconfirmed_count: 2,
+    };
+    const display = budgetDisplay(budget);
+    expect(display?.total).toBe(1600);
+    expect(display?.perPerson).toBe(800);
+    expect(display?.totalLabel).toContain('估算');
+    expect(budgetDisplay({ ...budget, estimated_total: 0, unconfirmed_count: 2 })?.total).toBeNull();
+    expect(budgetDisplay({ ...budget, total: 473, estimated_total: 0 })?.totalLabel).toBe('已知费用');
+  });
+
+  it('marks estimated budget lines distinctly from pending costs', () => {
+    expect(
+      budgetLineAmountText({
+        category: 'tickets',
+        label: 'museum',
+        amount: 400,
+        quantity: 2,
+        cost_known: false,
+      }),
+    ).toContain('800');
+    expect(
+      budgetLineAmountText({
+        category: 'tickets',
+        label: 'museum',
+        amount: 0,
+        cost_known: false,
+      }),
+    ).toBe('待确认');
+    expect(
+      budgetLineAmountText({
+        category: 'tickets',
+        label: 'museum',
+        amount: 0,
+        cost_known: true,
+      }),
+    ).toBe('免费');
   });
 });
 

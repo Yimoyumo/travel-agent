@@ -73,20 +73,16 @@ class TravelService(TripsMixin):
         metrics: MetricsRecorder | None = None,
     ) -> None:
         self.settings = settings if settings is not None else default_settings
-        self.output_dir = str(
-            output_dir
-            if output_dir is not None
-            else self.settings.output_dir
-        )
+        self.output_dir = str(output_dir if output_dir is not None else self.settings.output_dir)
         self._lock = threading.RLock()
+        self._trip_locks: dict[str, threading.RLock] = {}
+        self._trip_locks_guard = threading.Lock()
         self._owns_approval_store = approval_store is None
         self.approval_store = (
             approval_store
             if approval_store is not None
             else ApprovalStore(
-                approval_db_path
-                if approval_db_path is not None
-                else self.settings.approval_db_path
+                approval_db_path if approval_db_path is not None else self.settings.approval_db_path
             )
         )
         self._owns_gateway = gateway is None
@@ -124,9 +120,7 @@ class TravelService(TripsMixin):
                 audit_logger
                 if audit_logger is not None
                 else AuditLogger(
-                    audit_log_path
-                    if audit_log_path is not None
-                    else self.settings.audit_log_path
+                    audit_log_path if audit_log_path is not None else self.settings.audit_log_path
                 )
             )
             self.gateway = ToolGateway(

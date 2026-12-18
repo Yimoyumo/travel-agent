@@ -8,6 +8,10 @@ from typing import Any
 from graph_support import make_fake_tools, register_tools
 
 from travel_agent.agents.research import ResearchAgent
+from travel_agent.agents.research.cost_estimation import (
+    build_cost_estimate_query,
+    extract_estimated_price,
+)
 from travel_agent.agents.research.helpers import _find_geocode_evidence
 from travel_agent.domain import (
     Budget,
@@ -206,6 +210,105 @@ def _gateway_with_tools(tools: dict[str, Any]) -> ToolGateway:
     return ToolGateway(register_tools(tools), max_retries=0)
 
 
+async def test_enrich_itinerary_writes_tavily_price_estimate_only() -> None:
+    itinerary = _itinerary()
+    target = next(
+        item for day in itinerary.days for item in day.items if item.item_id == "attraction-2"
+    )
+    target.cost = 0.0
+    target.cost_known = False
+    tools = make_fake_tools(
+        web_response=[
+            {
+                "title": "灵隐寺门票价格",
+                "url": "https://example.com/lingyin-price",
+                "content": "灵隐寺门票价格 45元，飞来峰景区联票另计，请以景区官方为准。",
+            }
+        ],
+    )
+    gateway = _gateway_with_tools(tools)
+    agent = ResearchAgent(gateway)
+
+    result = await agent.enrich_itinerary(itinerary, _task())
+
+    enriched_target = next(
+        item
+        for day in result.itinerary.days
+        for item in day.items
+        if item.item_id == "attraction-2"
+    )
+    assert enriched_target.cost == 45.0
+    assert enriched_target.cost_known is False
+    assert any("费用估算" in note and "45" in note for note in enriched_target.notes)
+    estimated_budget = result.itinerary.budget
+    assert estimated_budget.estimated_total > 0
+    assert estimated_budget.reference_total >= estimated_budget.estimated_total
+    assert enriched_target.evidence_ids
+    estimate_evidence = next(
+        item
+        for item in result.evidence
+        if item.evidence_id in enriched_target.evidence_ids and item.capability is Capability.WEB
+    )
+    assert estimate_evidence.source_url == "https://example.com/lingyin-price"
+    assert tools["search-web"].call_count == 1
+
+
+async def test_enrich_itinerary_reuses_existing_web_price_evidence() -> None:
+    itinerary = _itinerary()
+    target = next(
+        item for day in itinerary.days for item in day.items if item.item_id == "attraction-1"
+    )
+    target.cost = 0.0
+    target.cost_known = False
+    existing = Evidence(
+        evidence_id="ev-web-xihu-price",
+        provider="tavily",
+        capability=Capability.WEB,
+        query="西湖 门票价格",
+        fetched_at=datetime(2026, 12, 18, tzinfo=UTC),
+        status=EvidenceStatus.LIVE,
+        data={
+            "title": "西湖门票",
+            "content": "西湖景区免费开放，雷峰塔门票价格 40元。",
+        },
+        title="西湖门票",
+        source_url="https://example.com/xihu-price",
+    )
+    tools = make_fake_tools(web_response=[])
+    gateway = _gateway_with_tools(tools)
+    agent = ResearchAgent(gateway)
+
+    result = await agent.enrich_itinerary(itinerary, _task(), evidence=[existing])
+
+    enriched_target = next(
+        item
+        for day in result.itinerary.days
+        for item in day.items
+        if item.item_id == "attraction-1"
+    )
+    assert enriched_target.cost_known is False
+    assert enriched_target.cost == 40.0
+    assert "ev-web-xihu-price" in enriched_target.evidence_ids
+    assert tools["search-web"].call_count == 0
+
+
+def test_cost_estimation_price_extraction_and_query() -> None:
+    assert extract_estimated_price("灵隐寺门票价格 45元") == 45.0
+    assert extract_estimated_price("二等座参考价 ¥73") == 73.0
+    assert extract_estimated_price("2026年12月20日开放，无价格信息") is None
+    item = ItineraryItem(
+        item_id="attraction-1",
+        kind=ItineraryItemType.ATTRACTION,
+        title="灵隐寺",
+        start_at=datetime(2026, 12, 20, 10, 0, tzinfo=CST),
+        city="杭州",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        cost_known=False,
+    )
+    assert "灵隐寺" in build_cost_estimate_query(item, city="杭州")
+    assert "门票价格" in build_cost_estimate_query(item, city="杭州")
+
+
 async def test_enrich_itinerary_binds_final_items_and_builds_transit_legs() -> None:
     tools = make_fake_tools(poi_responses=_poi_responses())
     gateway = _gateway_with_tools(tools)
@@ -214,9 +317,7 @@ async def test_enrich_itinerary_binds_final_items_and_builds_transit_legs() -> N
     result = await agent.enrich_itinerary(_itinerary(), _task(interests=["美食", "博物馆"]))
 
     enriched = result.itinerary
-    items_by_id = {
-        item.item_id: item for day in enriched.days for item in day.items
-    }
+    items_by_id = {item.item_id: item for day in enriched.days for item in day.items}
     xihu = items_by_id["attraction-1"]
     assert xihu.longitude == 120.13
     assert xihu.latitude == 30.25
@@ -227,9 +328,7 @@ async def test_enrich_itinerary_binds_final_items_and_builds_transit_legs() -> N
 
     evidence_by_id = {item.evidence_id: item for item in result.evidence}
     linked_capabilities = {
-        evidence_by_id[eid].capability
-        for eid in xihu.evidence_ids
-        if eid in evidence_by_id
+        evidence_by_id[eid].capability for eid in xihu.evidence_ids if eid in evidence_by_id
     }
     assert Capability.POI_DETAIL in linked_capabilities
     assert Capability.NAV_LINK in linked_capabilities
@@ -244,15 +343,11 @@ async def test_enrich_itinerary_binds_final_items_and_builds_transit_legs() -> N
     assert any(item.capability is Capability.NEARBY for item in result.evidence)
     assert any(item.capability is Capability.PERSONAL_MAP for item in result.evidence)
 
-    detail_ids = [
-        params["poi_id"] for params, _context in tools["get-poi-detail"].calls
-    ]
+    detail_ids = [params["poi_id"] for params, _context in tools["get-poi-detail"].calls]
     assert set(detail_ids) == {"B0XIHU", "B0LOUWAI", "B0LINGYIN"}
     assert "B0UNUSED" not in detail_ids
 
-    geocode_addresses = [
-        params["address"] for params, _context in tools["geocode-address"].calls
-    ]
+    geocode_addresses = [params["address"] for params, _context in tools["geocode-address"].calls]
     assert "杭州东" in geocode_addresses
     assert "杭州市西湖区北山街1号" in geocode_addresses
 
@@ -282,19 +377,14 @@ async def test_enrich_itinerary_binds_final_items_and_builds_transit_legs() -> N
     )
 
     nav_calls = [params for params, _context in tools["create-nav-link"].calls]
-    assert any(
-        params["lon"] == 120.13 and params["lat"] == 30.25
-        for params in nav_calls
-    )
+    assert any(params["lon"] == 120.13 and params["lat"] == 30.25 for params in nav_calls)
 
     assert enriched.personal_map_url is not None
     assert enriched.personal_map_url.startswith("amapuri://workInAmap")
     personal_params = tools["create-personal-map"].calls[0][0]
     assert personal_params["org_name"] == "杭州 2 日行程"
     point_ids = {
-        point["poiId"]
-        for line in personal_params["line_list"]
-        for point in line["pointInfoList"]
+        point["poiId"] for line in personal_params["line_list"] for point in line["pointInfoList"]
     }
     assert point_ids == {"B0XIHU", "B0LOUWAI", "B0LINGYIN"}
     assert len(personal_params["line_list"]) == 2
@@ -312,15 +402,19 @@ async def test_enrich_reuses_existing_detail_evidence_without_duplicate_call() -
     tools = make_fake_tools(poi_responses=_poi_responses())
     gateway = _gateway_with_tools(tools)
     itinerary = _itinerary()
-    selected = itinerary.days[0].items[1].model_copy(
-        update={
-            "item_id": "selected-poi",
-            "title": "灵隐寺",
-            "location": None,
-            "external_id": "B0LINGYIN",
-            "latitude": None,
-            "longitude": None,
-        }
+    selected = (
+        itinerary.days[0]
+        .items[1]
+        .model_copy(
+            update={
+                "item_id": "selected-poi",
+                "title": "灵隐寺",
+                "location": None,
+                "external_id": "B0LINGYIN",
+                "latitude": None,
+                "longitude": None,
+            }
+        )
     )
     single_day = Itinerary(
         trip_id="trip-single",
@@ -368,9 +462,7 @@ async def test_enrich_reuses_existing_detail_evidence_without_duplicate_call() -
     assert item.longitude == 120.10
     assert item.latitude == 30.24
     assert "ev-existing-detail" in item.evidence_ids
-    assert any(
-        evidence.evidence_id == "ev-existing-detail" for evidence in result.evidence
-    )
+    assert any(evidence.evidence_id == "ev-existing-detail" for evidence in result.evidence)
 
 
 async def test_enrich_binds_actual_itinerary_item_regardless_of_candidate_order() -> None:
@@ -428,9 +520,7 @@ async def test_enrich_binds_actual_itinerary_item_regardless_of_candidate_order(
         candidates=list(reversed(candidates)),
     )
 
-    detail_ids = [
-        params["poi_id"] for params, _context in tools["get-poi-detail"].calls
-    ]
+    detail_ids = [params["poi_id"] for params, _context in tools["get-poi-detail"].calls]
     assert detail_ids == ["B0LINGYIN"]
     enriched_item = result.itinerary.days[0].items[0]
     assert enriched_item.longitude == 120.10
@@ -460,13 +550,8 @@ async def test_enrich_flags_tight_return_buffer_and_adds_risks() -> None:
     assert last_day.transit_legs
     assert last_day.transit_legs[-1].duration_minutes == 60.0
     assert any("返程前时间偏紧" in risk for risk in enriched.risks)
-    assert any(
-        "返程前时间偏紧" in pending
-        for pending in enriched.pending_confirmations
-    )
-    reminder = next(
-        risk for risk in enriched.risks if "返程前时间偏紧" in risk
-    )
+    assert any("返程前时间偏紧" in pending for pending in enriched.pending_confirmations)
+    reminder = next(risk for risk in enriched.risks if "返程前时间偏紧" in risk)
     assert "13:30" in reminder
     assert "14:39" in reminder
     assert "69" in reminder
@@ -549,12 +634,16 @@ async def test_enrich_tool_failures_record_warnings_and_continue() -> None:
     tools["search-route"].default_response = failure
     gateway = _gateway_with_tools(tools)
     itinerary = _itinerary()
-    item = itinerary.days[0].items[1].model_copy(
-        update={
-            "location": None,
-            "latitude": 30.25,
-            "longitude": 120.13,
-        }
+    item = (
+        itinerary.days[0]
+        .items[1]
+        .model_copy(
+            update={
+                "location": None,
+                "latitude": 30.25,
+                "longitude": 120.13,
+            }
+        )
     )
     itinerary.days[0].items[1] = item
 
@@ -563,13 +652,8 @@ async def test_enrich_tool_failures_record_warnings_and_continue() -> None:
     enriched = result.itinerary
     assert any("高德 POI 详情获取失败" in warning for warning in result.warnings)
     assert any("路线查询失败" in warning for warning in result.warnings)
-    assert any(
-        "高德 POI 详情获取失败" in risk for risk in enriched.risks
-    )
-    assert any(
-        "路线查询失败" in pending
-        for pending in enriched.pending_confirmations
-    )
+    assert any("高德 POI 详情获取失败" in risk for risk in enriched.risks)
+    assert any("路线查询失败" in pending for pending in enriched.pending_confirmations)
     assert all(not day.transit_legs for day in enriched.days)
     enriched_item = enriched.days[0].items[1]
     assert enriched_item.item_id == "attraction-1"
@@ -657,12 +741,16 @@ async def test_enrich_retries_coarse_station_geocode_with_suffix_and_builds_retu
 
     tools["geocode-address"].default_response = geocode_response
     itinerary = _itinerary()
-    return_item = itinerary.days[1].items[-1].model_copy(
-        update={
-            "location": "杭州西 14:39 → 上海南 15:50",
-            "longitude": None,
-            "latitude": None,
-        }
+    return_item = (
+        itinerary.days[1]
+        .items[-1]
+        .model_copy(
+            update={
+                "location": "杭州西 14:39 → 上海南 15:50",
+                "longitude": None,
+                "latitude": None,
+            }
+        )
     )
     itinerary.days[1].items[-1] = return_item
 
@@ -674,14 +762,11 @@ async def test_enrich_retries_coarse_station_geocode_with_suffix_and_builds_retu
     enriched_return = result.itinerary.days[1].items[-1]
     assert enriched_return.longitude == 119.986781
     assert enriched_return.latitude == 30.297932
-    geocode_addresses = [
-        params["address"] for params, _context in tools["geocode-address"].calls
-    ]
+    geocode_addresses = [params["address"] for params, _context in tools["geocode-address"].calls]
     assert "杭州西" in geocode_addresses
     assert "杭州西站" in geocode_addresses
     assert any(
-        leg.to_item_id == enriched_return.item_id
-        for leg in result.itinerary.days[1].transit_legs
+        leg.to_item_id == enriched_return.item_id for leg in result.itinerary.days[1].transit_legs
     )
     assert not any("坐标解析失败" in warning for warning in result.warnings)
     assert not any("缺少可验证的市内交通段" in warning for warning in result.warnings)
@@ -690,13 +775,17 @@ async def test_enrich_retries_coarse_station_geocode_with_suffix_and_builds_retu
 async def test_enrich_uses_destination_city_for_return_station_geocode_reuse() -> None:
     tools = make_fake_tools(poi_responses=_poi_responses())
     itinerary = _itinerary()
-    return_item = itinerary.days[1].items[-1].model_copy(
-        update={
-            "location": "杭州西 14:39 → 上海南 15:50",
-            "city": "上海",
-            "longitude": None,
-            "latitude": None,
-        }
+    return_item = (
+        itinerary.days[1]
+        .items[-1]
+        .model_copy(
+            update={
+                "location": "杭州西 14:39 → 上海南 15:50",
+                "city": "上海",
+                "longitude": None,
+                "latitude": None,
+            }
+        )
     )
     itinerary.days[1].items[-1] = return_item
     west_station = Evidence(
@@ -724,8 +813,7 @@ async def test_enrich_uses_destination_city_for_return_station_geocode_reuse() -
     assert enriched_return.longitude == 119.986781
     assert enriched_return.latitude == 30.297932
     assert any(
-        leg.to_item_id == enriched_return.item_id
-        for leg in result.itinerary.days[1].transit_legs
+        leg.to_item_id == enriched_return.item_id for leg in result.itinerary.days[1].transit_legs
     )
     assert not any("坐标解析失败" in warning for warning in result.warnings)
     assert not any("缺少可验证的市内交通段" in warning for warning in result.warnings)

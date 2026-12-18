@@ -134,9 +134,7 @@ def _guide_section(guides: Sequence[GuideEntry]) -> list[str]:
     for guide in guides:
         link = markdown_link("查看原文", guide.url)
         suffix = f" · {link}" if link != "无" else ""
-        lines.append(
-            f"- **{clean(guide.title)}**：{clean(guide.excerpt)}{suffix}"
-        )
+        lines.append(f"- **{clean(guide.title)}**：{clean(guide.excerpt)}{suffix}")
     lines.append("")
     return lines
 
@@ -175,15 +173,28 @@ def render_itinerary_markdown(
 
     budget = itinerary.budget
     unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
-    limit_text = (
-        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
+    limit_text = money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     within_text = budget_status_text(budget, unconfirmed_count)
-    lines.append(
-        f"- 预算：已知费用 {money(budget.total, budget.currency)}"
-        f"（人均 {money(budget.per_person, budget.currency)}） / 上限 {limit_text}"
-        f" · {within_text}"
-    )
+    if budget.estimated_total > 0 and budget.total == 0:
+        lines.append(
+            f"- 预算：参考费用（含估算） {money(budget.reference_total, budget.currency)}"
+            f"（人均 {money(budget.reference_per_person, budget.currency)}） / 上限 {limit_text}"
+            f" · {within_text}"
+        )
+    elif budget.estimated_total > 0:
+        lines.append(
+            f"- 预算：已知费用 {money(budget.total, budget.currency)}"
+            f"（人均 {money(budget.per_person, budget.currency)}）；"
+            f"参考费用（含估算） {money(budget.reference_total, budget.currency)}"
+            f"（人均 {money(budget.reference_per_person, budget.currency)}） / 上限 {limit_text}"
+            f" · {within_text}"
+        )
+    else:
+        lines.append(
+            f"- 预算：已知费用 {money(budget.total, budget.currency)}"
+            f"（人均 {money(budget.per_person, budget.currency)}） / 上限 {limit_text}"
+            f" · {within_text}"
+        )
     if unconfirmed_labels:
         lines.append("- 待确认费用：" + "、".join(unconfirmed_labels))
     weather_overview: list[str] = []
@@ -219,9 +230,7 @@ def render_itinerary_markdown(
         lines.append("- 无每日行程安排")
         lines.append("")
     last_day = (
-        max(itinerary.days, key=lambda value: (value.day, value.date))
-        if itinerary.days
-        else None
+        max(itinerary.days, key=lambda value: (value.day, value.date)) if itinerary.days else None
     )
     buffer_info = analyze_return_buffer(itinerary)
     for day in itinerary.days:
@@ -230,11 +239,7 @@ def render_itinerary_markdown(
         details = weather_details.get(day.date)
         if details is None:
             backup_weather = next(
-                (
-                    clean(backup.weather)
-                    for backup in day.weather_backups
-                    if backup.weather.strip()
-                ),
+                (clean(backup.weather) for backup in day.weather_backups if backup.weather.strip()),
                 "",
             )
             if backup_weather:
@@ -252,16 +257,9 @@ def render_itinerary_markdown(
             lines.append("")
         for item in day.items:
             lines.append(
-                f"### {short_time_range(item)} · {item_kind_label(item.kind)} · "
-                f"{clean(item.title)}"
+                f"### {short_time_range(item)} · {item_kind_label(item.kind)} · {clean(item.title)}"
             )
-            place = (
-                clean(item.location)
-                if item.location
-                else clean(item.city)
-                if item.city
-                else ""
-            )
+            place = clean(item.location) if item.location else clean(item.city) if item.city else ""
             if place:
                 lines.append(f"- 地点：{place}")
             insight = build_item_insight(item, evidence_by_id, guides=guides)
@@ -275,23 +273,17 @@ def render_itinerary_markdown(
             if insight.availability:
                 lines.append(f"- 余票/历时：{clean(insight.availability)}")
             if item.information_status is not InformationStatus.LIVE_VERIFIED:
-                lines.append(
-                    f"- 信息状态：{info_label_for_line(item.information_status)}"
-                )
+                lines.append(f"- 信息状态：{info_label_for_line(item.information_status)}")
             if item.kind is ItineraryItemType.HOTEL:
                 lines.append(f"- 住宿：{hotel_stay_text(itinerary)}")
             if insight.guide_excerpt:
                 guide_link = (
-                    markdown_link("查看攻略原文", insight.guide_url)
-                    if insight.guide_url
-                    else "无"
+                    markdown_link("查看攻略原文", insight.guide_url) if insight.guide_url else "无"
                 )
                 suffix = f"（{clean(insight.guide_title)}）"
                 if guide_link != "无":
                     suffix += f" · {guide_link}"
-                lines.append(
-                    f"- 攻略摘录：{clean(insight.guide_excerpt)}{suffix}"
-                )
+                lines.append(f"- 攻略摘录：{clean(insight.guide_excerpt)}{suffix}")
             links = _item_links_markdown(item)
             if links:
                 lines.append("- 链接：" + " · ".join(links))
@@ -299,11 +291,7 @@ def render_itinerary_markdown(
             if notes:
                 lines.append("- 提示：" + "；".join(notes))
             lines.append("")
-        is_last_day = (
-            last_day is not None
-            and day.day == last_day.day
-            and day.date == last_day.date
-        )
+        is_last_day = last_day is not None and day.day == last_day.day and day.date == last_day.date
         lines.extend(
             render_day_transit_markdown(
                 day,

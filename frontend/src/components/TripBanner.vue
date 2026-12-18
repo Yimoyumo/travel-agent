@@ -30,6 +30,12 @@ const liveState = computed(() => tripsStore.liveTrips[props.trip.trip_id] ?? nul
 const effectiveStatus = computed(() => {
   const live = liveState.value;
   if (live?.active && live.status) return live.status;
+  if (
+    live?.run_status === 'failed' &&
+    (props.trip.status === 'planning' || props.trip.status === 'clarifying')
+  ) {
+    return 'failed';
+  }
   return props.trip.status;
 });
 const liveNode = computed(() => {

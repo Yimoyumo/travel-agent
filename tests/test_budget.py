@@ -179,6 +179,39 @@ def test_budget_excludes_unconfirmed_cost_lines_and_tracks_labels() -> None:
     assert over_limit.unconfirmed_count == 3
 
 
+def test_budget_tracks_estimated_and_reference_totals_without_confirming() -> None:
+    lines = [
+        _line(100.0, quantity=2),
+        BudgetLine(
+            category=BudgetCategory.TICKETS,
+            label="待确认博物馆",
+            amount=400.0,
+            quantity=2,
+            information_status=InformationStatus.ESTIMATED,
+            cost_known=False,
+        ),
+        BudgetLine(
+            category=BudgetCategory.FOOD,
+            label="待确认餐厅",
+            amount=0.0,
+            quantity=2,
+            information_status=InformationStatus.ESTIMATED,
+            cost_known=False,
+        ),
+    ]
+
+    budget = calculate_budget(lines, travelers=2, limit=1000.0)
+
+    assert budget.total == 200.0
+    assert budget.per_person == 100.0
+    assert budget.estimated_total == 800.0
+    assert budget.estimated_per_person == 400.0
+    assert budget.reference_total == 1000.0
+    assert budget.reference_per_person == 500.0
+    assert budget.within_budget is None
+    assert budget.unconfirmed_count == 2
+
+
 def test_budget_keeps_known_free_lines_without_counting_them_as_unconfirmed() -> None:
     budget = calculate_budget(
         [

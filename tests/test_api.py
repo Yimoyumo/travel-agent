@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -52,6 +54,99 @@ def _make_client(tmp_path: Path) -> tuple[TestClient, TravelService]:
     return TestClient(app), service
 
 
+def test_trip_reads_do_not_block_while_another_trip_lock_is_held(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": "我想去杭州玩"})
+    assert created.status_code == 200, created.text
+    trip_id = created.json()["trip_id"]
+    lock = service._trip_lock(trip_id)
+    started = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        with lock:
+            started.set()
+            release.wait(5)
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert started.wait(1)
+    try:
+        begin = time.monotonic()
+        detail = client.get(f"/trips/{trip_id}")
+        listing = client.get("/trips")
+        elapsed = time.monotonic() - begin
+        assert detail.status_code == 200
+        assert listing.status_code == 200
+        assert elapsed < 2.0
+    finally:
+        release.set()
+        thread.join(2)
+
+
+def test_request_context_middleware_adds_headers_and_echoes_request_id(
+    tmp_path: Path,
+) -> None:
+    client, _ = _make_client(tmp_path)
+
+    echoed = client.get("/health", headers={"X-Request-ID": "req-test-123"})
+    generated = client.get("/health")
+
+    assert echoed.status_code == 200
+    assert echoed.headers["x-request-id"] == "req-test-123"
+    assert float(echoed.headers["x-process-time-ms"]) >= 0
+    assert generated.headers["x-request-id"]
+
+
+def test_trip_view_hides_internal_tool_and_model_diagnostics(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT})
+    assert created.status_code == 200, created.text
+    body = created.json()
+    trip_id = body["trip_id"]
+    snapshot = service.graph.get_state(make_thread_config(body["thread_id"]))
+    itinerary = snapshot.values["itinerary"]
+    technical = "search_poi 调用失败 [mcp_execution_error]: unhandled errors in a TaskGroup"
+    updated = itinerary.model_copy(
+        update={
+            "risks": [*itinerary.risks, "正常风险提示", technical],
+            "pending_confirmations": [
+                *itinerary.pending_confirmations,
+                "正常待确认提示",
+                "MCP 工具 amap/maps_direction_driving 不支持参数 "
+                "origin_city, destination_city，已忽略",
+            ],
+        }
+    )
+    service.graph.update_state(
+        make_thread_config(body["thread_id"]),
+        {"itinerary": updated},
+    )
+
+    fetched = client.get(f"/trips/{trip_id}")
+
+    assert fetched.status_code == 200
+    payload = fetched.json()["itinerary"]
+    assert "正常风险提示" in payload["risks"]
+    assert "正常待确认提示" in payload["pending_confirmations"]
+    assert all("MCP 工具" not in item for item in payload["pending_confirmations"])
+    assert all("TaskGroup" not in item for item in payload["risks"])
+
+
+def test_mark_trip_failed_updates_runtime_status(tmp_path: Path) -> None:
+    client, service = _make_client(tmp_path)
+    created = client.post("/trips", json={"raw_input": COMPLETE_INPUT})
+    assert created.status_code == 200, created.text
+    trip_id = created.json()["trip_id"]
+
+    service.mark_trip_failed(trip_id, "RuntimeError: boom")
+    updated = client.get(f"/trips/{trip_id}")
+
+    assert updated.status_code == 200
+    assert updated.json()["status"] == "failed"
+    assert updated.json()["runtime"]["node_trace"][-1]["event"] == "failed"
+
+
 def test_create_trip_returns_approval_interrupt_and_persists_pending(
     tmp_path: Path,
 ) -> None:
@@ -71,6 +166,7 @@ def test_create_trip_returns_approval_interrupt_and_persists_pending(
     assert params["revision"] == 1
     assert params["content_hash"].startswith("sha256:")
     assert body["itinerary"]["trip_id"] == trip_id
+    assert body["runtime"]["metrics"]["tool_calls"] > 0
 
     record = service.approval_store.get(interrupt["approval_id"])
     assert record is not None
@@ -98,13 +194,8 @@ def test_clarification_interrupt_and_resume(tmp_path: Path) -> None:
     assert {q["field"] for q in clar["questions"]} == {
         "origin",
         "date_range",
-        "travelers",
-        "budget_range",
-        "intercity_transport",
-        "local_transport",
         "trip_days",
-        "pace",
-        "interests",
+        "travelers",
     }
 
     resumed = client.post(
@@ -112,14 +203,9 @@ def test_clarification_interrupt_and_resume(tmp_path: Path) -> None:
         json={
             "answers": {
                 "origin": "上海",
-                "date_range": "2026-12-20 至 2026-12-24",
+                "date_range": "2026-12-20",
+                "trip_days": "5",
                 "travelers": "2",
-                "budget_range": "跳过",
-                "intercity_transport": "都可以",
-                "local_transport": "都可以",
-                "trip_days": "跳过",
-                "pace": "跳过",
-                "interests": "跳过",
             }
         },
     )
@@ -129,6 +215,11 @@ def test_clarification_interrupt_and_resume(tmp_path: Path) -> None:
     assert resumed_body["interrupts"][0]["type"] == "approval"
     assert resumed_body["request"]["constraints"]["origin"] == "上海"
     assert resumed_body["request"]["constraints"]["travelers"] == 2
+    assert resumed_body["request"]["constraints"]["trip_days"] == 5
+    assert resumed_body["request"]["constraints"]["date_range"]["start_date"] == "2026-12-20"
+    assert resumed_body["request"]["constraints"]["date_range"]["end_date"] == "2026-12-24"
+    assert resumed_body["request"]["constraints"]["budget_range"]["max_amount"] == 5000
+    assert resumed_body["request"]["default_assumptions"]
     assert service.approval_store.list_for_trip(trip_id)
 
 
@@ -298,9 +389,7 @@ def test_unapproved_write_tool_is_blocked_fail_closed(tmp_path: Path) -> None:
     )
     import asyncio
 
-    blocked_pending = asyncio.run(
-        service.gateway.execute("save-itinerary", params, context)
-    )
+    blocked_pending = asyncio.run(service.gateway.execute("save-itinerary", params, context))
     assert blocked_pending.success is False
     assert blocked_pending.error is not None
     assert blocked_pending.error.code == "approval_required"
@@ -325,9 +414,7 @@ def test_unapproved_write_tool_is_blocked_fail_closed(tmp_path: Path) -> None:
     assert service.verify_approval(approval_id, "save-itinerary", params) is True
     changed = dict(params, revision=99)
     assert service.verify_approval(approval_id, "save-itinerary", changed) is False
-    blocked_mismatch = asyncio.run(
-        service.gateway.execute("save-itinerary", changed, context)
-    )
+    blocked_mismatch = asyncio.run(service.gateway.execute("save-itinerary", changed, context))
     assert blocked_mismatch.success is False
     assert blocked_mismatch.error is not None
     assert blocked_mismatch.error.code == "approval_required"
@@ -596,9 +683,7 @@ def test_delete_trip_removes_state_approvals_and_package(tmp_path: Path) -> None
 
     assert deleted.status_code == 204, deleted.text
     assert client.get(f"/trips/{trip_id}").status_code == 404
-    assert all(
-        trip["trip_id"] != trip_id for trip in client.get("/trips").json()
-    )
+    assert all(trip["trip_id"] != trip_id for trip in client.get("/trips").json())
     assert not package_dir.exists()
     assert service.approval_store.list_for_trip(trip_id) == []
     assert service.approval_store.get_thread_id(trip_id) is None

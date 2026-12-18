@@ -6,14 +6,40 @@ import {
   Plus,
   Sparkles,
 } from '@lucide/vue';
-import { onBeforeUnmount, onMounted } from 'vue';
+import { useMessage } from 'naive-ui';
+import { onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useAppStore } from '@/stores/app';
+import { useTripsStore } from '@/stores/trips';
 import { enhanceMotion, installRipple } from '@/utils/motion';
 
 const route = useRoute();
 const router = useRouter();
 const appStore = useAppStore();
+const tripsStore = useTripsStore();
+const message = useMessage();
+const shownFailures = new Set<string>();
+
+watch(
+  () => tripsStore.liveTrips,
+  (states) => {
+    for (const [tripId, state] of Object.entries(states)) {
+      if (state.run_status !== 'failed') continue;
+      const error = state.error || '后台任务执行失败';
+      const key = `${state.run_id ?? tripId}:${error}`;
+      if (shownFailures.has(key)) continue;
+      shownFailures.add(key);
+      const trip = tripsStore.trips.find((item) => item.trip_id === tripId);
+      const label = trip?.title || tripId;
+      const detail = error.length > 180 ? `${error.slice(0, 180)}…` : error;
+      message.error(`行程任务失败：${label}\n${detail}`, {
+        duration: 10_000,
+        closable: true,
+      });
+    }
+  },
+  { deep: true, immediate: true },
+);
 
 function refreshMotion(): void {
   void Promise.resolve().then(() => {

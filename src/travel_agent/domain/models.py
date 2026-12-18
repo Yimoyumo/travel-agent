@@ -127,9 +127,7 @@ class Constraints(DomainModel):
             and self.date_range is not None
             and self.trip_days != self.date_range.days
         ):
-            raise ValueError(
-                "trip_days must match date_range.days when both are provided"
-            )
+            raise ValueError("trip_days must match date_range.days when both are provided")
         return self
 
     @property
@@ -213,6 +211,10 @@ class Budget(DomainModel):
     lines: list[BudgetLine] = Field(default_factory=list)
     total: float = Field(default=0.0, ge=0)
     per_person: float = Field(default=0.0, ge=0)
+    estimated_total: float = Field(default=0.0, ge=0)
+    estimated_per_person: float = Field(default=0.0, ge=0)
+    reference_total: float = Field(default=0.0, ge=0)
+    reference_per_person: float = Field(default=0.0, ge=0)
     limit: float | None = Field(default=None, ge=0)
     within_budget: bool | None = None
     notes: list[str] = Field(default_factory=list)

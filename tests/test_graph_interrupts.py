@@ -61,13 +61,8 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
         assert {question["field"] for question in questions} == {
             "origin",
             "date_range",
-            "travelers",
-            "budget_range",
-            "intercity_transport",
-            "local_transport",
             "trip_days",
-            "pace",
-            "interests",
+            "travelers",
         }
         assert all(question["prompt"] for question in questions)
 
@@ -84,14 +79,9 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
             questions,
             {
                 "origin": "上海",
-                "date_range": "2026-12-20 至 2026-12-24",
+                "date_range": "2026-12-20",
+                "trip_days": "5",
                 "travelers": "2",
-                "budget_range": "跳过",
-                "intercity_transport": "都可以",
-                "local_transport": "跳过",
-                "trip_days": "跳过",
-                "pace": "跳过",
-                "interests": "跳过",
             },
         )
         second_pause = graph.invoke(Command(resume=answer_payload), config)
@@ -111,20 +101,18 @@ def test_clarification_interrupt_and_resume_reaches_approval(tmp_path: Path) -> 
         assert constraints.date_range is not None
         assert constraints.date_range.start_date.isoformat() == "2026-12-20"
         assert constraints.date_range.end_date.isoformat() == "2026-12-24"
-        answered_fields = {
-            answer.field for answer in values["request"].clarification_answers
-        }
+        answered_fields = {answer.field for answer in values["request"].clarification_answers}
         assert answered_fields == {
             "origin",
             "date_range",
-            "travelers",
-            "budget_range",
-            "intercity_transport",
-            "local_transport",
             "trip_days",
-            "pace",
-            "interests",
+            "travelers",
         }
+        assert constraints.budget_range is not None
+        assert constraints.budget_range.max_amount == 5000
+        assert constraints.trip_days == 5
+        assert constraints.interests == ["景点"]
+        assert values["request"].default_assumptions
         assert values["validation"].status is ValidationStatus.PASS
         assert values["approval"].status is ApprovalStatus.PENDING
         assert values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
@@ -167,13 +155,8 @@ def test_clarification_can_pause_more_than_once_until_complete(tmp_path: Path) -
         remaining_questions = second_clarification["questions"]
         assert {question["field"] for question in remaining_questions} == {
             "date_range",
-            "travelers",
-            "budget_range",
-            "intercity_transport",
-            "local_transport",
             "trip_days",
-            "pace",
-            "interests",
+            "travelers",
         }
         paused_values = graph.get_state(config).values
         assert paused_values["request"].constraints.origin == "上海"
@@ -184,14 +167,9 @@ def test_clarification_can_pause_more_than_once_until_complete(tmp_path: Path) -
         remaining_payload = _answer_by_question_id(
             remaining_questions,
             {
-                "date_range": "2026-12-20..2026-12-24",
+                "date_range": "2026-12-20",
+                "trip_days": "5",
                 "travelers": "2",
-                "budget_range": "5000",
-                "intercity_transport": "火车",
-                "local_transport": "公交",
-                "trip_days": "5天",
-                "pace": "轻松",
-                "interests": "美食、博物馆",
             },
         )
         third_pause = graph.invoke(Command(resume=remaining_payload), config)

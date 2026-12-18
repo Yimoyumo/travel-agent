@@ -78,6 +78,7 @@ export const useTripsStore = defineStore('trips', () => {
   const currentTrip = ref<TripView | null>(null);
   const currentLoading = ref(false);
   const currentError = ref<string | null>(null);
+  const trackedTripId = ref<string | null>(null);
 
   const packages = ref<Record<string, PackageView | null>>({});
   const packageLoading = ref<Record<string, boolean>>({});
@@ -297,18 +298,29 @@ export const useTripsStore = defineStore('trips', () => {
     tripId: string,
     options: { silent?: boolean } = {},
   ): Promise<TripView | null> {
-    if (!options.silent) {
+    const silent = options.silent === true;
+    if (!silent) {
+      trackedTripId.value = tripId;
       currentLoading.value = true;
       currentError.value = null;
-    }
-    try {
-      const trip = await api.getTrip(tripId);
       if (currentTrip.value && currentTrip.value.trip_id !== tripId) {
         currentTrip.value = null;
       }
+    }
+    try {
+      const trip = await api.getTrip(tripId);
+      if (silent) {
+        if (trackedTripId.value === tripId && currentTrip.value?.trip_id === tripId) {
+          currentTrip.value = trip;
+        }
+        return trip;
+      }
+      if (trackedTripId.value !== tripId) return trip;
       currentTrip.value = trip;
       return trip;
     } catch (error) {
+      if (silent) return null;
+      if (trackedTripId.value !== tripId) return null;
       const liveActive =
         liveTrips.value[tripId]?.active === true &&
         currentTrip.value?.trip_id === tripId;
@@ -317,10 +329,10 @@ export const useTripsStore = defineStore('trips', () => {
         return null;
       }
       currentError.value = errorMessage(error);
-      if (!options.silent) currentTrip.value = null;
+      currentTrip.value = null;
       return null;
     } finally {
-      if (!options.silent) currentLoading.value = false;
+      if (!silent && trackedTripId.value === tripId) currentLoading.value = false;
     }
   }
 
@@ -329,6 +341,7 @@ export const useTripsStore = defineStore('trips', () => {
     actionError.value = null;
     try {
       const trip = await api.createTrip(payload, true);
+      trackedTripId.value = trip.trip_id;
       currentTrip.value = trip;
       connectTripEvents(trip.trip_id, { reset: true });
       void fetchTrips();
@@ -346,6 +359,7 @@ export const useTripsStore = defineStore('trips', () => {
     actionError.value = null;
     try {
       const trip = await api.resumeTrip(tripId, payload, true);
+      trackedTripId.value = tripId;
       currentTrip.value = trip;
       connectTripEvents(tripId, { reset: true });
       return trip;
@@ -362,6 +376,7 @@ export const useTripsStore = defineStore('trips', () => {
     actionError.value = null;
     try {
       const trip = await api.replanTrip(tripId, payload, true);
+      trackedTripId.value = tripId;
       currentTrip.value = trip;
       connectTripEvents(tripId, { reset: true });
       return trip;
@@ -380,6 +395,7 @@ export const useTripsStore = defineStore('trips', () => {
       await api.deleteTrip(tripId);
       trips.value = trips.value.filter((trip) => trip.trip_id !== tripId);
       if (currentTrip.value?.trip_id === tripId) currentTrip.value = null;
+      if (trackedTripId.value === tripId) trackedTripId.value = null;
       closeTripEvents(tripId);
       delete liveTrips.value[tripId];
       delete packages.value[tripId];

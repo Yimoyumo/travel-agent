@@ -19,6 +19,10 @@ from travel_agent.agents.react.models import (
     ReactPolicy,
     ReactStep,
 )
+from travel_agent.agents.research.cost_estimation import (
+    cost_estimate_gap_text,
+    unknown_cost_items,
+)
 from travel_agent.agents.research.models import _PlannedCall
 from travel_agent.agents.research.normalization import _adapt_params, normalize_result
 from travel_agent.agents.structured import invoke_structured_output
@@ -138,12 +142,7 @@ def _weather_evidence_detail(item: Evidence) -> str:
     """Format concise forecast dates and conditions for weather evidence."""
 
     data = item.data
-    date_text = (
-        data.get("date")
-        or data.get("forecast_date")
-        or data.get("start_date")
-        or ""
-    )
+    date_text = data.get("date") or data.get("forecast_date") or data.get("start_date") or ""
     day_weather = (
         data.get("dayweather")
         or data.get("day_weather")
@@ -171,11 +170,7 @@ def _weather_evidence_detail(item: Evidence) -> str:
         )
         if part
     )
-    return " ".join(
-        part
-        for part in (str(date_text).strip(), description, temp_text, wind)
-        if part
-    )
+    return " ".join(part for part in (str(date_text).strip(), description, temp_text, wind) if part)
 
 
 def _non_weather_evidence_detail(data: Mapping[str, Any]) -> str:
@@ -228,17 +223,12 @@ def _non_weather_evidence_detail(data: Mapping[str, Any]) -> str:
 def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str:
     """Serialize evidence ids, titles and key facts, prioritizing weather."""
 
-    weather_items = [
-        item for item in evidence if item.capability is Capability.WEATHER
-    ][:12]
+    weather_items = [item for item in evidence if item.capability is Capability.WEATHER][:12]
     weather_ids = {item.evidence_id for item in weather_items}
     other_items = [
         item
         for item in evidence
-        if not (
-            item.capability is Capability.WEATHER
-            and item.evidence_id in weather_ids
-        )
+        if not (item.capability is Capability.WEATHER and item.evidence_id in weather_ids)
     ]
     selected = [*weather_items, *other_items[: max(0, limit - len(weather_items))]]
     lines: list[str] = []
@@ -246,9 +236,7 @@ def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str
         title = item.title or _first_data_text(item.data, ("name", "title"))
         if item.capability is Capability.WEATHER:
             detail = _weather_evidence_detail(item)
-            lines.append(
-                f"{item.evidence_id} | {item.capability.value} | {title} | {detail}"
-            )
+            lines.append(f"{item.evidence_id} | {item.capability.value} | {title} | {detail}")
         else:
             detail = _non_weather_evidence_detail(item.data)
             base = f"{item.evidence_id} | {item.capability.value} | {title}"
@@ -314,14 +302,10 @@ def _repair_context_text(
     if validation is not None:
         for issue in [*validation.hard_errors, *validation.warnings]:
             codes.add(issue.code)
-            parts.extend(
-                [issue.code, issue.message, issue.suggested_fix or ""]
-            )
+            parts.extend([issue.code, issue.message, issue.suggested_fix or ""])
         for gap in validation.evidence_gaps:
             codes.add(gap.code)
-            parts.extend(
-                [gap.code, gap.description, gap.suggested_action or ""]
-            )
+            parts.extend([gap.code, gap.description, gap.suggested_action or ""])
     if feedback:
         parts.append(feedback)
     return " ".join(parts).casefold(), codes
@@ -400,11 +384,7 @@ class RepairAgent:
         """Choose deterministic read-only queries for common validation gaps."""
 
         text, codes = _repair_context_text(validation, feedback)
-        date_range = (
-            request.constraints.date_range
-            or task.date_range
-            or previous.date_range
-        )
+        date_range = request.constraints.date_range or task.date_range or previous.date_range
         destinations = list(
             dict.fromkeys(
                 [
@@ -419,13 +399,10 @@ class RepairAgent:
             return []
         travelers = request.constraints.travelers or task.travelers or 1
         has_hotel_item = any(
-            item.kind is ItineraryItemType.HOTEL
-            for day in previous.days
-            for item in day.items
+            item.kind is ItineraryItemType.HOTEL for day in previous.days for item in day.items
         )
         has_hotel_candidate = any(
-            candidate.category is CandidateType.HOTEL
-            for candidate in candidates
+            candidate.category is CandidateType.HOTEL for candidate in candidates
         )
         queries: list[tuple[Capability, dict[str, Any]]] = []
         wants_hotel = (
@@ -458,11 +435,7 @@ class RepairAgent:
                 and item.title.strip()
             ]
             nearby_attraction = next(
-                (
-                    title
-                    for title in attraction_titles
-                    if title.casefold() in text
-                ),
+                (title for title in attraction_titles if title.casefold() in text),
                 attraction_titles[0] if attraction_titles else None,
             )
             if nearby_attraction:
@@ -481,10 +454,7 @@ class RepairAgent:
                 "backup",
                 "攻略",
             )
-        ) or any(
-            "weather" in code or "outdoor" in code or "rain" in code
-            for code in codes
-        )
+        ) or any("weather" in code or "outdoor" in code or "rain" in code for code in codes)
         if wants_indoor:
             queries.append(
                 (
@@ -589,6 +559,9 @@ class RepairAgent:
         gaps = _repair_gaps(validation, approval, feedback)
         if not gaps:
             return None
+        unpriced_items = unknown_cost_items(previous)
+        if unpriced_items:
+            gaps.append(cost_estimate_gap_text(unpriced_items))
         context = ToolContext(
             trip_id=previous.trip_id,
             node="repair",
@@ -598,9 +571,7 @@ class RepairAgent:
         )
         original_evidence_ids = {item.evidence_id for item in evidence}
         original_candidate_keys = {item.key for item in candidates}
-        effective_feedback = feedback or (
-            approval.feedback if approval is not None else None
-        )
+        effective_feedback = feedback or (approval.feedback if approval is not None else None)
         pre_evidence, pre_candidates, pre_warnings = await self._pre_query_facts(
             request=request,
             task=task,
@@ -649,9 +620,7 @@ class RepairAgent:
             loop_outcome.candidates,
         )
         new_evidence = [
-            item
-            for item in merged_evidence
-            if item.evidence_id not in original_evidence_ids
+            item for item in merged_evidence if item.evidence_id not in original_evidence_ids
         ]
         new_candidates = [
             candidate
@@ -661,21 +630,13 @@ class RepairAgent:
         new_keys = {candidate.key for candidate in new_candidates}
         ordered_candidates = [
             *new_candidates,
-            *[
-                candidate
-                for candidate in merged_candidates
-                if candidate.key not in new_keys
-            ],
+            *[candidate for candidate in merged_candidates if candidate.key not in new_keys],
         ]
         validation_text = validation.model_dump_json() if validation is not None else "无"
         new_evidence_ids = {item.evidence_id for item in new_evidence}
         ordered_evidence = [
             *new_evidence,
-            *[
-                item
-                for item in merged_evidence
-                if item.evidence_id not in new_evidence_ids
-            ],
+            *[item for item in merged_evidence if item.evidence_id not in new_evidence_ids],
         ]
         prompt = PLANNER_REPAIR_PROPOSAL.render(
             request=request.model_dump_json(),

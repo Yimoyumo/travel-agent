@@ -12,7 +12,7 @@ import {
   Users,
   Wallet,
 } from '@lucide/vue';
-import { NButton, NInput, useMessage } from 'naive-ui';
+import { NButton, NDatePicker, NInput, useMessage } from 'naive-ui';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import type { ClarificationQuestion } from '@/api/types';
@@ -22,6 +22,8 @@ import TripSubnav from '@/components/TripSubnav.vue';
 import { useTripsStore } from '@/stores/trips';
 import {
   budgetCategoryLabel,
+  budgetDisplay,
+  budgetLineAmountText,
   budgetVerdict,
   formatMoney,
   statusCategory,
@@ -42,7 +44,31 @@ const clarification = computed(() => {
 });
 const questions = computed<ClarificationQuestion[]>(() => clarification.value?.questions ?? []);
 const answers = reactive<Record<string, string>>({});
+const departureDateValue = ref<string | null>(null);
 const submitting = ref(false);
+const fieldLabels: Record<string, string> = {
+  origin: '出发城市',
+  destinations: '目的地城市',
+  date_range: '出发日期',
+  trip_days: '旅游天数',
+  travelers: '出行人数',
+};
+
+function resetAnswers(): void {
+  for (const key of Object.keys(answers)) delete answers[key];
+  departureDateValue.value = null;
+  for (const question of questions.value) answers[question.field] = '';
+}
+
+function onDepartureDateChange(value: string | [string, string] | null): void {
+  if (typeof value === 'string' && value.trim()) {
+    departureDateValue.value = value;
+    answers.date_range = value;
+    return;
+  }
+  departureDateValue.value = null;
+  answers.date_range = '';
+}
 
 async function loadTrip(): Promise<void> {
   const id = tripId.value;
@@ -76,7 +102,7 @@ async function submitClarification(): Promise<void> {
     const result = await tripsStore.waitForTripSettled(id);
     await tripsStore.fetchTrip(id);
     if (result.ok) {
-      for (const key of Object.keys(answers)) answers[key] = '';
+      resetAnswers();
       message.success('已提交澄清回答，继续为你规划');
     } else {
       message.error(result.error ?? '提交澄清回答失败');
@@ -94,8 +120,16 @@ const liveState = computed(() => tripsStore.liveTrips[tripId.value] ?? null);
 const liveActive = computed(() => Boolean(liveState.value?.active));
 const effectiveStatus = computed(() => {
   if (liveActive.value && liveState.value?.status) return liveState.value.status;
-  return trip.value?.status ?? 'clarifying';
+  const status = trip.value?.status ?? 'clarifying';
+  if (
+    liveState.value?.run_status === 'failed' &&
+    (status === 'planning' || status === 'clarifying')
+  ) {
+    return 'failed';
+  }
+  return status;
 });
+const failureMessage = computed(() => liveState.value?.error ?? null);
 const effectiveProgress = computed(() => {
   if (liveActive.value && liveState.value) return liveState.value.progress;
   return trip.value?.progress ?? 0;
@@ -103,6 +137,7 @@ const effectiveProgress = computed(() => {
 
 const itinerary = computed(() => trip.value?.itinerary ?? null);
 const budget = computed(() => itinerary.value?.budget ?? null);
+const budgetState = computed(() => budgetDisplay(budget.value));
 const constraints = computed(() => trip.value?.request?.constraints);
 const dayCount = computed(() => {
   if (!trip.value) return null;
@@ -113,8 +148,9 @@ const dayCount = computed(() => {
   });
 });
 const budgetPercent = computed(() => {
-  if (!budget.value || !budget.value.limit) return null;
-  return Math.min(100, Math.round((budget.value.total / budget.value.limit) * 100));
+  if (!budget.value || !budget.value.limit || !budgetState.value) return null;
+  if (budgetState.value.total === null) return null;
+  return Math.min(100, Math.round((budgetState.value.total / budget.value.limit) * 100));
 });
 const withinBudget = computed(() => budgetVerdict(budget.value));
 
@@ -142,7 +178,7 @@ const planningSteps = computed(() => {
 
 const cta = computed(() => {
   if (!trip.value) return null;
-  const status = trip.value.status;
+  const status = effectiveStatus.value;
   if (clarification.value) {
     return {
       title: '请先补充旅行需求',
@@ -211,19 +247,31 @@ const cta = computed(() => {
           <!-- 澄清问卷 -->
           <section v-if="clarification" class="panel-card clarification-card">
             <div class="panel-title">
-              <h2><sparkles :size="20" />还需要你补充一些信息</h2>
+              <h2><sparkles :size="20" />还需要你补充缺失的关键信息</h2>
               <span class="pill pill-orange">{{ questions.length }} 个问题</span>
             </div>
             <p class="panel-sub" style="margin-bottom: 16px">
-              这些信息会直接影响查数结果与行程排程，可以按需填写。
+              这里只列出当前行程规划还缺少的必填信息；预算、交通偏好、节奏和兴趣等可选信息未提供时将使用默认假设。
             </p>
             <form class="clarification-form" @submit.prevent="submitClarification">
               <div v-for="question in questions" :key="question.question_id" class="question-field">
                 <label :for="`q-${question.question_id}`">{{ question.prompt }}</label>
+                <n-date-picker
+                  v-if="question.field === 'date_range'"
+                  :id="`q-${question.question_id}`"
+                  type="date"
+                  value-format="yyyy-MM-dd"
+                  :formatted-value="departureDateValue"
+                  placeholder="请选择出发日期"
+                  clearable
+                  style="width: 100%"
+                  @update:formatted-value="onDepartureDateChange"
+                />
                 <n-input
+                  v-else
                   :id="`q-${question.question_id}`"
                   v-model:value="answers[question.field]"
-                  :placeholder="`请填写${question.field}`"
+                  :placeholder="`请填写${fieldLabels[question.field] ?? '补充信息'}`"
                   clearable
                 />
                 <div v-if="question.options?.length" class="question-options">
@@ -274,7 +322,9 @@ const cta = computed(() => {
           </template>
 
           <section v-else-if="!clarification" class="panel-card waiting-card">
-            <span class="tile tile-teal"><loader-circle class="spin" :size="22" /></span>
+            <span class="tile tile-teal">
+              <loader-circle :class="{ spin: effectiveStatus !== 'failed' }" :size="22" />
+            </span>
             <div>
               <h2>
                 {{ workflowStatusLabel(effectiveStatus) }}
@@ -282,7 +332,10 @@ const cta = computed(() => {
                   · {{ liveState.current_node }}
                 </template>
               </h2>
-              <p>
+              <p v-if="effectiveStatus === 'failed'">
+                {{ failureMessage || '行程规划任务执行失败，请返回我的行程重新提交。' }}
+              </p>
+              <p v-else>
                 当前进度 {{ Math.round(effectiveProgress * 100) }}%。行程生成后会在这里展示每日安排、预算与校验结果。
               </p>
             </div>
@@ -315,8 +368,16 @@ const cta = computed(() => {
                 <b>{{ constraints?.travelers ? `${constraints.travelers} 人` : '待确定' }}</b>
               </div>
               <div class="fact">
-                <span><wallet :size="13" />已知费用</span>
-                <b class="num">{{ budget ? formatMoney(budget.total, budget.currency) : '—' }}</b>
+                <span><wallet :size="13" />{{ budgetState?.totalLabel ?? '已知费用' }}</span>
+                <b class="num">
+                  {{ budgetState ? (budgetState.total === null ? '待确认' : formatMoney(budgetState.total, budget?.currency)) : '—' }}
+                </b>
+              </div>
+              <div class="fact">
+                <span><users :size="13" />{{ budgetState?.perPersonLabel ?? '人均' }}</span>
+                <b class="num">
+                  {{ budgetState ? (budgetState.perPerson === null ? '待确认' : formatMoney(budgetState.perPerson, budget?.currency)) : '—' }}
+                </b>
               </div>
               <div class="fact">
                 <span><wallet :size="13" />预算上限</span>
@@ -333,9 +394,13 @@ const cta = computed(() => {
             <ul v-if="budget?.lines?.length" class="budget-lines">
               <li v-for="(line, index) in budget.lines" :key="index" class="budget-line-row">
                 <span>{{ budgetCategoryLabel(line.category) }} · {{ line.label }}</span>
-                <b>{{ line.cost_known === false ? '待确认' : formatMoney(line.amount, budget.currency) }}</b>
+                <b>{{ budgetLineAmountText(line, budget.currency) }}</b>
               </li>
             </ul>
+            <p v-if="budget && (budget.estimated_total ?? 0) > 0" class="budget-unconfirmed">
+              其中估算参考 {{ formatMoney(budget.estimated_total ?? 0, budget.currency) }}
+              （人均 {{ formatMoney(budget.estimated_per_person ?? 0, budget.currency) }}），非确认价
+            </p>
             <p v-if="budget?.unconfirmed_count" class="budget-unconfirmed">
               {{ budget.unconfirmed_count }} 项待确认
               <template v-if="budget.unconfirmed_labels?.length">

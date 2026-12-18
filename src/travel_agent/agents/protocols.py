@@ -35,6 +35,10 @@ class PlannerLike(Protocol):
         """Ask structured clarification questions for an incomplete request."""
         ...
 
+    def apply_default_assumptions(self, request: TravelRequest) -> TravelRequest:
+        """Fill unmentioned optional constraints with documented defaults."""
+        ...
+
     def apply_clarification_answers(
         self,
         request: TravelRequest,

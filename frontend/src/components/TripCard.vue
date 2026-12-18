@@ -118,8 +118,15 @@ const statusBadge = computed(() => {
         <li v-if="category === 'completed' && trip.package_available">
           <package :size="15" />交付包已生成 · 第 {{ trip.revision }} 版
         </li>
-        <li v-else-if="category === 'completed' && trip.known_cost !== null && trip.known_cost !== undefined">
-          <wallet :size="15" />已知费用 {{ formatMoney(trip.known_cost, trip.currency) }}
+        <li
+          v-else-if="
+            category === 'completed' &&
+            (trip.reference_cost ?? trip.known_cost) !== null &&
+            (trip.reference_cost ?? trip.known_cost) !== undefined
+          "
+        >
+          <wallet :size="15" />{{ trip.reference_cost ? '参考费用' : '已知费用' }}
+          {{ formatMoney(trip.reference_cost ?? trip.known_cost ?? 0, trip.currency) }}
         </li>
         <li v-else>
           <clock :size="15" />{{ relativeTime(trip.updated_at) }} · 第 {{ trip.revision }} 版

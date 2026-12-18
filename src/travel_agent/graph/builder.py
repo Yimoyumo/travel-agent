@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.graph._node import StateNode
 from langgraph.graph.state import CompiledStateGraph
 
 from travel_agent.agents.planner import PlannerAgent
@@ -32,6 +34,11 @@ from travel_agent.graph.nodes.approval import _parse_approval_response as _parse
 from travel_agent.graph.runtime import make_thread_config as make_thread_config
 from travel_agent.graph.runtime import run_coroutine_sync as run_coroutine_sync
 from travel_agent.services.checkpoint import open_sqlite_checkpointer
+from travel_agent.services.metrics import (
+    MetricsRecorder,
+    bind_metrics_scope,
+    reset_metrics_scope,
+)
 from travel_agent.tools.gateway import ToolGateway
 
 
@@ -62,9 +69,7 @@ class TravelGraphBuilder(
     ) -> None:
         self.gateway = gateway
         self.planner: PlannerLike = planner if planner is not None else PlannerAgent()
-        self.research: ResearchLike = (
-            research if research is not None else ResearchAgent(gateway)
-        )
+        self.research: ResearchLike = research if research is not None else ResearchAgent(gateway)
         self.validator: ValidatorLike = validator if validator is not None else ValidatorAgent()
         self.write_tool_name = write_tool_name
         self.settings = settings if settings is not None else default_settings
@@ -74,9 +79,7 @@ class TravelGraphBuilder(
             self.checkpointer: BaseCheckpointSaver[Any] = checkpointer
         else:
             path = (
-                checkpoint_path
-                if checkpoint_path is not None
-                else self.settings.checkpoint_db_path
+                checkpoint_path if checkpoint_path is not None else self.settings.checkpoint_db_path
             )
             saver, connection = open_sqlite_checkpointer(path)
             self.checkpointer = saver
@@ -91,16 +94,16 @@ class TravelGraphBuilder(
         if self._compiled is not None:
             return self._compiled
         graph: StateGraph[ParentState] = StateGraph(ParentState)
-        graph.add_node("clarify", self._clarify_node)
-        graph.add_node("ask_clarification", self._ask_clarification_node)
-        graph.add_node("research", self._research_node)
-        graph.add_node("plan", self._plan_node)
-        graph.add_node("enrich", self._enrich_node)
-        graph.add_node("validate", self._validate_node)
-        graph.add_node("repair", self._repair_node)
-        graph.add_node("request_approval", self._request_approval_node)
-        graph.add_node("approval", self._approval_node)
-        graph.add_node("save", self._save_node)
+        graph.add_node("clarify", self._node_with_metrics(self._clarify_node))
+        graph.add_node("ask_clarification", self._node_with_metrics(self._ask_clarification_node))
+        graph.add_node("research", self._node_with_metrics(self._research_node))
+        graph.add_node("plan", self._node_with_metrics(self._plan_node))
+        graph.add_node("enrich", self._node_with_metrics(self._enrich_node))
+        graph.add_node("validate", self._node_with_metrics(self._validate_node))
+        graph.add_node("repair", self._node_with_metrics(self._repair_node))
+        graph.add_node("request_approval", self._node_with_metrics(self._request_approval_node))
+        graph.add_node("approval", self._node_with_metrics(self._approval_node))
+        graph.add_node("save", self._node_with_metrics(self._save_node))
 
         graph.add_edge(START, "clarify")
         graph.add_conditional_edges(
@@ -143,6 +146,21 @@ class TravelGraphBuilder(
         graph.add_edge("save", END)
         self._compiled = graph.compile(checkpointer=self.checkpointer)
         return self._compiled
+
+    def _node_with_metrics(
+        self,
+        node: Callable[[ParentState], ParentState],
+    ) -> StateNode[ParentState, None]:
+        """Wrap one node in a fresh metrics scope drained by ``_runtime``."""
+
+        def wrapped(state: ParentState) -> ParentState:
+            token = bind_metrics_scope(MetricsRecorder())
+            try:
+                return node(state)
+            finally:
+                reset_metrics_scope(token)
+
+        return wrapped
 
     # Convenience alias used by callers that use build().
     def build(self) -> CompiledStateGraph[ParentState, None, ParentState, ParentState]:

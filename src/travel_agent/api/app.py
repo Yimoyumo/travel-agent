@@ -12,6 +12,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
+from travel_agent.api.middleware import RequestContextMiddleware
 from travel_agent.api.schemas import (
     CreateTripRequest,
     PackageView,
@@ -128,6 +129,7 @@ def create_app(
             allow_methods=["*"],
             allow_headers=["*"],
         )
+    app.add_middleware(RequestContextMiddleware)
 
     @app.exception_handler(TravelServiceError)
     async def _handle_service_error(

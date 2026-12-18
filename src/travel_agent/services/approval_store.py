@@ -1,4 +1,4 @@
-"""SQLite-backed persistent approval records for ``save-itinerary`` writes."""
+"""SQLAlchemy-backed persistent approval records for ``save-itinerary`` writes."""
 
 from __future__ import annotations
 
@@ -12,9 +12,12 @@ from types import TracebackType
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from travel_agent.domain.enums import ApprovalStatus
 from travel_agent.domain.models import DomainModel, utc_now
+from travel_agent.services.database import create_sqlite_engine
 
 _UNSET: Any = object()
 
@@ -64,37 +67,44 @@ class ApprovalStore:
 
     def __init__(self, path: str | Path = "data/approvals.sqlite") -> None:
         self.path = str(path)
-        if self.path != ":memory:":
-            Path(self.path).parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
-        self._conn = sqlite3.connect(self.path, check_same_thread=False)
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS approvals (
-                    approval_id TEXT PRIMARY KEY,
-                    trip_id TEXT NOT NULL,
-                    thread_id TEXT NOT NULL,
-                    tool_name TEXT NOT NULL,
-                    params_hash TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    response_json TEXT,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+        self._closed = False
+        self._engine = create_sqlite_engine(self.path)
+        with self._lock, self._engine.begin() as conn:
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS approvals (
+                        approval_id TEXT PRIMARY KEY,
+                        trip_id TEXT NOT NULL,
+                        thread_id TEXT NOT NULL,
+                        tool_name TEXT NOT NULL,
+                        params_hash TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        response_json TEXT,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    )
+                    """
                 )
-                """
             )
-            self._conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_approvals_trip_id ON approvals(trip_id)"
+            conn.execute(
+                text("CREATE INDEX IF NOT EXISTS idx_approvals_trip_id ON approvals(trip_id)")
             )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS trip_threads (
-                    trip_id TEXT PRIMARY KEY,
-                    thread_id TEXT NOT NULL
+            conn.execute(
+                text(
+                    """
+                    CREATE TABLE IF NOT EXISTS trip_threads (
+                        trip_id TEXT PRIMARY KEY,
+                        thread_id TEXT NOT NULL
+                    )
+                    """
                 )
-                """
             )
+
+    def _ensure_open(self) -> None:
+        if self._closed:
+            raise sqlite3.ProgrammingError("Cannot operate on a closed database.")
 
     def create(
         self,
@@ -116,30 +126,43 @@ class ApprovalStore:
         if "response" in payload:
             payload["response"] = _normalize_response(payload["response"])
         parsed = ApprovalRecord.model_validate(payload)
-        with self._lock, self._conn:
+        with self._lock:
+            self._ensure_open()
             try:
-                self._conn.execute(
-                    """
-                    INSERT INTO approvals (
-                        approval_id, trip_id, thread_id, tool_name, params_hash,
-                        status, response_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        parsed.approval_id,
-                        parsed.trip_id,
-                        parsed.thread_id,
-                        parsed.tool_name,
-                        parsed.params_hash,
-                        parsed.status.value,
-                        json.dumps(parsed.response, ensure_ascii=False, sort_keys=True)
-                        if parsed.response is not None
-                        else None,
-                        parsed.created_at.isoformat(),
-                        parsed.updated_at.isoformat(),
-                    ),
-                )
-            except sqlite3.IntegrityError as exc:
+                with self._engine.begin() as conn:
+                    conn.execute(
+                        text(
+                            """
+                            INSERT INTO approvals (
+                                approval_id, trip_id, thread_id, tool_name, params_hash,
+                                status, response_json, created_at, updated_at
+                            ) VALUES (
+                                :approval_id, :trip_id, :thread_id, :tool_name, :params_hash,
+                                :status, :response_json, :created_at, :updated_at
+                            )
+                            """
+                        ),
+                        {
+                            "approval_id": parsed.approval_id,
+                            "trip_id": parsed.trip_id,
+                            "thread_id": parsed.thread_id,
+                            "tool_name": parsed.tool_name,
+                            "params_hash": parsed.params_hash,
+                            "status": parsed.status.value,
+                            "response_json": (
+                                json.dumps(
+                                    parsed.response,
+                                    ensure_ascii=False,
+                                    sort_keys=True,
+                                )
+                                if parsed.response is not None
+                                else None
+                            ),
+                            "created_at": parsed.created_at.isoformat(),
+                            "updated_at": parsed.updated_at.isoformat(),
+                        },
+                    )
+            except IntegrityError as exc:
                 raise ValueError(f"approval already exists: {parsed.approval_id}") from exc
         return parsed
 
@@ -147,14 +170,22 @@ class ApprovalStore:
         """Fetch one approval record by id, or ``None`` when not stored."""
 
         with self._lock:
-            row = self._conn.execute(
-                """
-                SELECT approval_id, trip_id, thread_id, tool_name, params_hash,
-                       status, response_json, created_at, updated_at
-                FROM approvals WHERE approval_id = ?
-                """,
-                (approval_id,),
-            ).fetchone()
+            self._ensure_open()
+            with self._engine.connect() as conn:
+                row = (
+                    conn.execute(
+                        text(
+                            """
+                            SELECT approval_id, trip_id, thread_id, tool_name, params_hash,
+                                   status, response_json, created_at, updated_at
+                            FROM approvals WHERE approval_id = :approval_id
+                            """
+                        ),
+                        {"approval_id": approval_id},
+                    )
+                    .mappings()
+                    .first()
+                )
         if row is None:
             return None
         return self._row_to_record(row)
@@ -209,49 +240,68 @@ class ApprovalStore:
                 merged[key] = value
         merged["updated_at"] = utc_now()
         updated = ApprovalRecord.model_validate(merged)
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                UPDATE approvals SET
-                    trip_id = ?, thread_id = ?, tool_name = ?, params_hash = ?,
-                    status = ?, response_json = ?, updated_at = ?
-                WHERE approval_id = ?
-                """,
-                (
-                    updated.trip_id,
-                    updated.thread_id,
-                    updated.tool_name,
-                    updated.params_hash,
-                    updated.status.value,
-                    json.dumps(updated.response, ensure_ascii=False, sort_keys=True)
-                    if updated.response is not None
-                    else None,
-                    updated.updated_at.isoformat(),
-                    updated.approval_id,
-                ),
-            )
+        with self._lock:
+            self._ensure_open()
+            with self._engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        UPDATE approvals SET
+                            trip_id = :trip_id, thread_id = :thread_id,
+                            tool_name = :tool_name, params_hash = :params_hash,
+                            status = :status, response_json = :response_json,
+                            updated_at = :updated_at
+                        WHERE approval_id = :approval_id
+                        """
+                    ),
+                    {
+                        "trip_id": updated.trip_id,
+                        "thread_id": updated.thread_id,
+                        "tool_name": updated.tool_name,
+                        "params_hash": updated.params_hash,
+                        "status": updated.status.value,
+                        "response_json": (
+                            json.dumps(
+                                updated.response,
+                                ensure_ascii=False,
+                                sort_keys=True,
+                            )
+                            if updated.response is not None
+                            else None
+                        ),
+                        "updated_at": updated.updated_at.isoformat(),
+                        "approval_id": updated.approval_id,
+                    },
+                )
         return updated
 
     def register_trip_thread(self, trip_id: str, thread_id: str) -> None:
         """Persist the thread id used for a trip so restarts can recover it."""
 
-        with self._lock, self._conn:
-            self._conn.execute(
-                """
-                INSERT INTO trip_threads (trip_id, thread_id) VALUES (?, ?)
-                ON CONFLICT(trip_id) DO UPDATE SET thread_id = excluded.thread_id
-                """,
-                (trip_id, thread_id),
-            )
+        with self._lock:
+            self._ensure_open()
+            with self._engine.begin() as conn:
+                conn.execute(
+                    text(
+                        """
+                        INSERT INTO trip_threads (trip_id, thread_id)
+                        VALUES (:trip_id, :thread_id)
+                        ON CONFLICT(trip_id) DO UPDATE SET thread_id = excluded.thread_id
+                        """
+                    ),
+                    {"trip_id": trip_id, "thread_id": thread_id},
+                )
 
     def get_thread_id(self, trip_id: str) -> str | None:
         """Return the persisted thread id for a trip, defaulting to trip id."""
 
         with self._lock:
-            row = self._conn.execute(
-                "SELECT thread_id FROM trip_threads WHERE trip_id = ?",
-                (trip_id,),
-            ).fetchone()
+            self._ensure_open()
+            with self._engine.connect() as conn:
+                row = conn.execute(
+                    text("SELECT thread_id FROM trip_threads WHERE trip_id = :trip_id"),
+                    {"trip_id": trip_id},
+                ).first()
         if row is None:
             return None
         return str(row[0])
@@ -260,36 +310,54 @@ class ApprovalStore:
         """Return all registered ``(trip_id, thread_id)`` pairs, newest first."""
 
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT trip_id, thread_id FROM trip_threads ORDER BY rowid DESC"
-            ).fetchall()
+            self._ensure_open()
+            with self._engine.connect() as conn:
+                rows = conn.execute(
+                    text("SELECT trip_id, thread_id FROM trip_threads ORDER BY rowid DESC")
+                ).all()
         return [(str(row[0]), str(row[1])) for row in rows]
 
     def delete_trip(self, trip_id: str) -> str | None:
         """Delete a trip registration and all its approvals; return its thread id."""
 
-        with self._lock, self._conn:
-            row = self._conn.execute(
-                "SELECT thread_id FROM trip_threads WHERE trip_id = ?",
-                (trip_id,),
-            ).fetchone()
-            self._conn.execute("DELETE FROM approvals WHERE trip_id = ?", (trip_id,))
-            self._conn.execute("DELETE FROM trip_threads WHERE trip_id = ?", (trip_id,))
+        with self._lock:
+            self._ensure_open()
+            with self._engine.begin() as conn:
+                row = conn.execute(
+                    text("SELECT thread_id FROM trip_threads WHERE trip_id = :trip_id"),
+                    {"trip_id": trip_id},
+                ).first()
+                conn.execute(
+                    text("DELETE FROM approvals WHERE trip_id = :trip_id"),
+                    {"trip_id": trip_id},
+                )
+                conn.execute(
+                    text("DELETE FROM trip_threads WHERE trip_id = :trip_id"),
+                    {"trip_id": trip_id},
+                )
         return str(row[0]) if row is not None else None
 
     def list_for_trip(self, trip_id: str) -> list[ApprovalRecord]:
         """Return all approvals for one trip in creation order."""
 
         with self._lock:
-            rows = self._conn.execute(
-                """
-                SELECT approval_id, trip_id, thread_id, tool_name, params_hash,
-                       status, response_json, created_at, updated_at
-                FROM approvals WHERE trip_id = ?
-                ORDER BY created_at ASC, approval_id ASC
-                """,
-                (trip_id,),
-            ).fetchall()
+            self._ensure_open()
+            with self._engine.connect() as conn:
+                rows = (
+                    conn.execute(
+                        text(
+                            """
+                            SELECT approval_id, trip_id, thread_id, tool_name, params_hash,
+                                   status, response_json, created_at, updated_at
+                            FROM approvals WHERE trip_id = :trip_id
+                            ORDER BY created_at ASC, approval_id ASC
+                            """
+                        ),
+                        {"trip_id": trip_id},
+                    )
+                    .mappings()
+                    .all()
+                )
         return [self._row_to_record(row) for row in rows]
 
     def is_approved(self, approval_id: str) -> bool:
@@ -298,27 +366,30 @@ class ApprovalStore:
         record = self.get(approval_id)
         return record is not None and record.status is ApprovalStatus.APPROVED
 
-    def _row_to_record(self, row: tuple[Any, ...]) -> ApprovalRecord:
-        response_raw = row[6]
+    def _row_to_record(self, row: Mapping[Any, Any]) -> ApprovalRecord:
+        response_raw = row["response_json"]
         response = json.loads(str(response_raw)) if response_raw else None
         return ApprovalRecord.model_validate(
             {
-                "approval_id": row[0],
-                "trip_id": row[1],
-                "thread_id": row[2],
-                "tool_name": row[3],
-                "params_hash": row[4],
-                "status": row[5],
+                "approval_id": row["approval_id"],
+                "trip_id": row["trip_id"],
+                "thread_id": row["thread_id"],
+                "tool_name": row["tool_name"],
+                "params_hash": row["params_hash"],
+                "status": row["status"],
                 "response": response,
-                "created_at": row[7],
-                "updated_at": row[8],
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
             }
         )
 
     def close(self) -> None:
-        """Close the underlying SQLite connection."""
+        """Close the underlying database engine."""
         with self._lock:
-            self._conn.close()
+            if self._closed:
+                return
+            self._closed = True
+            self._engine.dispose()
 
     def __enter__(self) -> ApprovalStore:
         return self

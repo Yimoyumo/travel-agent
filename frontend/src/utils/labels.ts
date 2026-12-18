@@ -1,5 +1,7 @@
 import type {
   BookingStatus,
+  Budget,
+  BudgetLine,
   InformationStatus,
   TripSummary,
   WorkflowStatus,
@@ -142,6 +144,47 @@ export function budgetVerdict(
 ): boolean | null {
   if (!budget) return null;
   return typeof budget.within_budget === 'boolean' ? budget.within_budget : null;
+}
+
+export interface BudgetDisplay {
+  total: number | null;
+  perPerson: number | null;
+  totalLabel: string;
+  perPersonLabel: string;
+}
+
+export function budgetDisplay(budget: Budget | null | undefined): BudgetDisplay | null {
+  if (!budget) return null;
+  if ((budget.estimated_total ?? 0) > 0) {
+    return {
+      total: budget.reference_total ?? budget.total,
+      perPerson: budget.reference_per_person ?? budget.per_person,
+      totalLabel: '参考费用（含估算）',
+      perPersonLabel: '人均参考（含估算）',
+    };
+  }
+  if (budget.total === 0 && (budget.unconfirmed_count ?? 0) > 0) {
+    return {
+      total: null,
+      perPerson: null,
+      totalLabel: '已知费用',
+      perPersonLabel: '人均',
+    };
+  }
+  return {
+    total: budget.total,
+    perPerson: budget.per_person,
+    totalLabel: '已知费用',
+    perPersonLabel: '人均',
+  };
+}
+
+export function budgetLineAmountText(line: BudgetLine, currency = 'CNY'): string {
+  const subtotal = line.amount * (line.quantity ?? 1);
+  if (line.cost_known === false) {
+    return subtotal > 0 ? `估算 ${formatMoney(subtotal, currency)}` : '待确认';
+  }
+  return subtotal > 0 ? formatMoney(subtotal, currency) : '免费';
 }
 
 export function statusCategory(status: WorkflowStatus): 'planning' | 'reviewing' | 'completed' | 'closed' {

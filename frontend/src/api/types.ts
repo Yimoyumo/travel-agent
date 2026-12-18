@@ -98,6 +98,10 @@ export interface Budget {
   lines: BudgetLine[];
   total: number;
   per_person: number;
+  estimated_total?: number;
+  estimated_per_person?: number;
+  reference_total?: number;
+  reference_per_person?: number;
   limit?: number | null;
   within_budget?: boolean | null;
   notes?: string[];
@@ -316,6 +320,7 @@ export interface TripSummary {
   trip_days?: number | null;
   budget_limit?: number | null;
   known_cost?: number | null;
+  reference_cost?: number | null;
   currency: string;
   package_available: boolean;
   updated_at?: string | null;

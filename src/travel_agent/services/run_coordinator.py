@@ -291,7 +291,9 @@ class RunCoordinator:
             self._complete_run(run, view)
         except Exception as exc:  # noqa: BLE001 - background boundary persists failures
             error = str(exc) or type(exc).__name__
-            self._finish_failed(run, f"{type(exc).__name__}: {error}", emit_event=True)
+            formatted = f"{type(exc).__name__}: {error}"
+            self._mark_trip_failed(run.trip_id, formatted)
+            self._finish_failed(run, formatted, emit_event=True)
         finally:
             reset_tool_event_sink(token)
             heartbeat_stop.set()
@@ -447,6 +449,17 @@ class RunCoordinator:
             error=error,
         )
         self._emit(run, event_type, event_payload)
+
+    def _mark_trip_failed(self, trip_id: str, error: str) -> None:
+        """Best-effort checkpoint status overlay when a background run crashes."""
+
+        marker = getattr(self.service, "mark_trip_failed", None)
+        if not callable(marker):
+            return
+        try:
+            marker(trip_id, error)
+        except Exception:  # pragma: no cover - status persistence must not mask failure
+            return
 
     def _finish_failed(self, run: TripRun, error: str, *, emit_event: bool) -> None:
         self.store.finish_run(

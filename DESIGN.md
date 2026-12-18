@@ -214,8 +214,8 @@ flowchart TB
 - 对酒店/到达站/返程站按需地理编码，基于实际行程项构建每日交通衔接（`search-route`）和打车唤端链接（`create-taxi-link`）；
 - 为有坐标的行程项生成高德导航链接（`create-nav-link`）与打车唤端链接，并按天生成专属地图（`create-personal-map`）；这些原始 `amapuri://` 深链保存在结构化数据中，交付包渲染时转换为浏览器可用的 `https://uri.amap.com/...` 地图/路线链接，无法网页化的专属地图链接不渲染；
 - 按真实坐标做周边搜索（`search-nearby`），融合结果证据；任何失败/缺坐标均写入去重警告，不中断主流程。
-- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选、景点介绍缺失等缺口（Tavily 可用时查询网页资料），Enrich 只补可执行的雨天备选并重新附加；无模型或失败时回退确定性流程。
-- 提示词统一位于 `prompts.py`（当前 `travel-agent-prompts-v5`）：搜索缺口与事实补查提示词要求先补硬缺口、每轮单工具、严格遵循工具 Schema、失败最多重试一次；修复提案提示词给出规划注意事项（硬约束、景点/酒店联动、节奏缓冲、兴趣与雨天取舍、价格口径、最小改动）和按问题类型的操作规则；语义审查提示词接收精简证据摘要并校准 hard/warning 级别。
+- 配置真实模型且启用 `REACT_AGENTS_ENABLED` 时，确定性查数/增强后运行有界 ReAct 循环（`agents/react/`）：工具目录与参数 Schema 直接取 MCP discovery 结果（`tools/mcp/native.py`），只暴露只读工具并过滤疑似写操作/预订类 MCP 工具；步数/工具次数/超时上限与重复调用/无进展停止；Research 补能力失败、缺坐标、雨天室内备选、景点介绍与费用待确认等缺口（Tavily 可用时查询网页资料，费用只写估算参考），Enrich 只补可执行的雨天备选并重新附加，并用 Tavily 为未知费用项写回估算参考价（不计入确认总额）；无模型或失败时回退确定性流程。
+- 提示词统一位于 `prompts.py`（当前 `travel-agent-prompts-v6`）：搜索缺口与事实补查提示词要求先补硬缺口、每轮单工具、严格遵循工具 Schema、失败最多重试一次；修复提案提示词给出规划注意事项（硬约束、景点/酒店联动、节奏缓冲、兴趣与雨天取舍、价格口径、最小改动）和按问题类型的操作规则；语义审查提示词接收精简证据摘要并校准 hard/warning 级别。
 
 模块划分（Research 已拆分为包，旧 `agents/research.py` 导入路径由包 `__init__.py` 保持）：
 
@@ -319,12 +319,13 @@ flowchart TD
 
 需求澄清字段与默认策略：
 
-- 必填字段：`origin`、`destinations`、`date_range`、`travelers`。
-- 可选澄清字段：`budget_range`、`intercity_transport`（`train` / `flight` / `car` / `bus` / `flexible`）、`local_transport`（`public_transit` / `walking` / `cycling` / `driving` / `flexible`）、`trip_days`、`pace`（`relaxed` / `balanced` / `packed`）、`interests`。
+- 必填字段：`origin`、`destinations`、`date_range`、`travelers`；澄清阶段只追问这些真正缺失的必填信息，根据用户输入与历次回答动态计算缺口，可多轮暂停直到必填项齐全。
+- 日期只询问单个出发日期；若 `trip_days` 也缺失则同时询问旅游天数，`date_range` 由出发日期和 `trip_days` 自动推导（`end_date = start_date + trip_days - 1`）；未回答旅游天数时沿用默认 3 天并记录默认假设。
+- 可选字段：`budget_range`、`intercity_transport`（`train` / `flight` / `car` / `bus` / `flexible`）、`local_transport`（`public_transit` / `walking` / `cycling` / `driving` / `flexible`）、`trip_days`、`pace`（`relaxed` / `balanced` / `packed`）、`interests`；不在澄清阶段固定逐项提问，用户原始输入或澄清回答中明确提到时仍会被抽取。
 - `DateRange.days` 按含首尾日期计算；`constraints.trip_days` 与 `constraints.date_range.days` 同时存在时必须一致，否则触发模型校验错误。
-- 日期范围已完整时不再重复询问 `trip_days`；用户已明确回答（包括回答“跳过/不确定/都可以”）的可选字段不重复询问。
-- 跳过可选字段时使用合理默认值并记录到 `clarification_answers`，同时写入 `default_assumptions`：预算默认 5000 CNY 以内，城际与市内交通默认 `flexible`，节奏默认 `balanced`，兴趣默认 `["景点"]`，天数优先取日期范围天数，否则默认 3 天。
-- `runtime.next_node=ask_clarification` 必须优先于 `constraints.is_complete` 决定图路由，避免可选澄清问题被跳过并直接结束流程。
+- 必填字段齐全后，未提供的可选字段自动应用默认值并写入 `default_assumptions`：预算默认 5000 CNY 以内，城际与市内交通默认 `flexible`，节奏默认 `balanced`，兴趣默认 `["景点"]`，天数优先取日期范围天数，否则默认 3 天。
+- 兼容历史检查点/API 直接提交的“跳过/不确定/都可以”回答：可选字段仍会解析为默认值并记录到 `clarification_answers`。
+- `runtime.next_node=ask_clarification` 在仍有缺失必填字段时决定图路由；必填字段完整后进入查数阶段。
 
 ## 7. Agent 通信协议
 
@@ -455,7 +456,7 @@ Evidence
 - 每次调整生成新的 `revision`，保留历史版本和修改原因。
 - 用户批准代表同意保存文件，不代表已订票、已预订或已支付。
 - 第一版最多进行两轮审批，避免无限调整。
-- 进入审批前必须完成需求澄清；澄清阶段对预算、交通偏好、天数、节奏和兴趣的跳过默认值写入 `clarification_answers` 与 `request.default_assumptions`，并在行程预览和交付包中显式保留，审批过程中不得隐式更改。
+- 进入审批前必须完成需求澄清；澄清阶段只追问缺失的必填信息，未提供的可选偏好默认值写入 `request.default_assumptions`（兼容历史“跳过”回答仍记录到 `clarification_answers`），并在行程预览和交付包中显式保留，审批过程中不得隐式更改。
 
 ## 11. 输出交付包
 

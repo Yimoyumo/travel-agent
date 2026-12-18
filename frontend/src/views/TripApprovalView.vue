@@ -27,6 +27,7 @@ import {
 } from '@/utils/approval';
 import {
   approvalStatusLabel,
+  budgetDisplay,
   formatDateRange,
   formatMoney,
   workflowStatusLabel,
@@ -43,6 +44,15 @@ const tripId = computed(() => String(route.params.tripId ?? ''));
 const trip = computed(() => tripsStore.currentTrip);
 const validation = computed(() => trip.value?.validation ?? null);
 const itinerary = computed(() => trip.value?.itinerary ?? null);
+const budgetSummary = computed(() => {
+  const data = budgetDisplay(itinerary.value?.budget);
+  if (!data) return '费用待确认';
+  const currency = itinerary.value?.budget?.currency ?? 'CNY';
+  const totalText = data.total === null ? '待确认' : formatMoney(data.total, currency);
+  const perPersonText =
+    data.perPerson === null ? '待确认' : formatMoney(data.perPerson, currency);
+  return `${data.totalLabel} ${totalText}（${data.perPersonLabel} ${perPersonText}）`;
+});
 
 const approvalInterrupt = computed(
   () => trip.value?.interrupts.find((item) => item.type === 'approval') ?? null,
@@ -351,8 +361,7 @@ function tripTitle(state: TripView): string {
               <div>
                 <strong>确定性硬约束校验通过</strong>
                 <p>
-                  预算、排程、时间冲突、来源状态与链接检查全部通过；当前已知费用
-                  {{ itinerary?.budget ? formatMoney(itinerary.budget.total, itinerary.budget.currency) : '待确认' }}。
+                  预算、排程、时间冲突、来源状态与链接检查全部通过；{{ budgetSummary }}。
                 </p>
               </div>
             </article>

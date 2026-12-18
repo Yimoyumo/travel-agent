@@ -39,12 +39,25 @@ class PlannerResearchPlanMixin(ABC):
     def clarify(self, request: TravelRequest) -> AgentResult:
         """Clarify incomplete requests before planning research."""
 
+    @abstractmethod
+    def apply_default_assumptions(self, request: TravelRequest) -> TravelRequest:
+        """Fill unmentioned optional constraints with documented defaults."""
+
     def plan_research(self, request: TravelRequest) -> AgentResult:
         """Build the structured ResearchTask for the current request."""
 
         request = self.enrich_request(request)
         constraints = request.constraints
         if not constraints.is_complete or constraints.date_range is None:
+            return AgentResult(
+                agent=AgentRole.PLANNER,
+                status=AgentStatus.NEEDS_INPUT,
+                clarification_questions=self.clarify(request).clarification_questions,
+                next_node="clarify",
+            )
+        request = self.apply_default_assumptions(request)
+        constraints = request.constraints
+        if constraints.date_range is None:  # pragma: no cover - guarded above
             return AgentResult(
                 agent=AgentRole.PLANNER,
                 status=AgentStatus.NEEDS_INPUT,
@@ -95,14 +108,11 @@ class PlannerResearchPlanMixin(ABC):
             budget_range=constraints.budget_range,
             intercity_transport=constraints.intercity_transport
             or IntercityTransportPreference.FLEXIBLE,
-            local_transport=constraints.local_transport
-            or LocalTransportPreference.FLEXIBLE,
+            local_transport=constraints.local_transport or LocalTransportPreference.FLEXIBLE,
             interests=list(constraints.interests),
             required_capabilities=capabilities,
             tool_budget=max(30, len(constraints.destinations) * 12 + 10),
-            freshness_requirements=[
-                item for item in freshness if item.capability in capabilities
-            ],
+            freshness_requirements=[item for item in freshness if item.capability in capabilities],
         )
         return AgentResult(
             agent=AgentRole.PLANNER,
@@ -158,9 +168,7 @@ class PlannerResearchPlanMixin(ABC):
                 if capability not in missing_capabilities:
                     missing_capabilities.append(capability)
 
-        repair_task = base_task.model_copy(
-            update={"required_capabilities": missing_capabilities}
-        )
+        repair_task = base_task.model_copy(update={"required_capabilities": missing_capabilities})
         warnings: list[str] = []
         if rejection and approval is not None and approval.feedback:
             warnings.append(approval.feedback)

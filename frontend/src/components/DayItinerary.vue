@@ -73,7 +73,11 @@ function itemTile(item: ItineraryItem): string {
 }
 
 function itemCostText(item: ItineraryItem): string {
-  if (item.cost_known === false) return '待确认';
+  if (item.cost_known === false) {
+    return item.cost > 0
+      ? `估算 ${formatMoney(item.cost, item.currency || 'CNY')}`
+      : '待确认';
+  }
   if (!item.cost) return '免费';
   return formatMoney(item.cost, item.currency || 'CNY');
 }

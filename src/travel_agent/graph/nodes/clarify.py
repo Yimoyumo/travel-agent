@@ -39,12 +39,11 @@ class ClarifyNodes(GraphNodeContext):
                 next_node="ask_clarification",
                 progress=0.05,
                 event="needs_input",
-                detail="; ".join(
-                    question.field for question in result.clarification_questions
-                ),
+                detail="; ".join(question.field for question in result.clarification_questions),
             )
             return ParentState(request=enriched, runtime=runtime)
 
+        enriched = self.planner.apply_default_assumptions(enriched)
         task_result = self.planner.plan_research(enriched)
         if task_result.research_task is None:
             runtime = self._runtime(
@@ -89,8 +88,7 @@ class ClarifyNodes(GraphNodeContext):
                 "type": "clarification",
                 "request_id": request.request_id,
                 "questions": [
-                    question.model_dump(mode="json")
-                    for question in result.clarification_questions
+                    question.model_dump(mode="json") for question in result.clarification_questions
                 ],
             }
         )

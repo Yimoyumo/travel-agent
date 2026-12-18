@@ -72,9 +72,7 @@ def render_budget_markdown(
     budget = itinerary.budget
     evidence_by_id = {item.evidence_id: item for item in evidence}
     items_by_id = {item.item_id: item for day in itinerary.days for item in day.items}
-    limit_text = (
-        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
+    limit_text = money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
     within_text = budget_status_text(budget, unconfirmed_count)
     title = clean(itinerary.title) if itinerary.title else "未命名行程"
@@ -83,10 +81,22 @@ def render_budget_markdown(
         "",
         f"- 已知费用小计: {money(budget.total, budget.currency)}",
         f"- 人均（已知费用）: {money(budget.per_person, budget.currency)}",
-        f"- 预算上限: {limit_text}",
-        f"- 预算判断: {within_text}",
-        f"- 待确认项目数: {unconfirmed_count}",
     ]
+    if budget.estimated_total > 0:
+        lines.extend(
+            [
+                f"- 估算费用小计（未确认）: {money(budget.estimated_total, budget.currency)}",
+                f"- 参考费用合计（含估算）: {money(budget.reference_total, budget.currency)}",
+                f"- 参考人均（含估算）: {money(budget.reference_per_person, budget.currency)}",
+            ]
+        )
+    lines.extend(
+        [
+            f"- 预算上限: {limit_text}",
+            f"- 预算判断: {within_text}",
+            f"- 待确认项目数: {unconfirmed_count}",
+        ]
+    )
     if unconfirmed_labels:
         lines.append("- 待确认项目: " + "、".join(unconfirmed_labels))
     lines.extend(["", "## 预算明细", ""])
@@ -129,6 +139,8 @@ def render_budget_markdown(
         notes.append(
             "当前小计仅统计已知费用与已知免费项目，不含待确认费用；参考信息来自查询结果，最终价格以预订时为准。"
         )
+    if budget.estimated_total > 0:
+        notes.append("参考费用合计包含未确认的估算参考价，仅用于预算参考，不视为已确认价格。")
     if notes:
         lines.extend(["", "## 说明", "", *[f"- {note}" for note in notes]])
     return "\n".join(lines).rstrip() + "\n"
@@ -164,8 +176,7 @@ def render_booking_checklist_markdown(
         item_is_free = is_free_item(item) and item.kind in BOOKABLE_KINDS
         if item_is_free:
             meta = (
-                f"费用：{item_cost_text(item)} · "
-                "免费项目（无需购票；如需场馆预约请以官方要求为准）"
+                f"费用：{item_cost_text(item)} · 免费项目（无需购票；如需场馆预约请以官方要求为准）"
             )
         else:
             meta = f"费用：{item_cost_text(item)} · {booking_label(item.booking_status)}"

@@ -178,15 +178,10 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
         assert paused_values["candidates"]
         itinerary = paused_values["itinerary"]
         amap_items = [
-            item
-            for day in itinerary.days
-            for item in day.items
-            if item.provider == "amap"
+            item for day in itinerary.days for item in day.items if item.provider == "amap"
         ]
         assert amap_items
-        evidence_by_id = {
-            item.evidence_id: item for item in paused_values["evidence"]
-        }
+        evidence_by_id = {item.evidence_id: item for item in paused_values["evidence"]}
         for item in amap_items:
             assert item.latitude is not None
             assert item.longitude is not None
@@ -203,15 +198,12 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
         assert itinerary.personal_map_url.startswith("amapuri://workInAmap")
         assert any(day.transit_legs for day in itinerary.days)
         selected_ids = {item.external_id for item in amap_items}
-        detail_ids = {
-            params["poi_id"] for params, _context in tools["get-poi-detail"].calls
-        }
+        detail_ids = {params["poi_id"] for params, _context in tools["get-poi-detail"].calls}
         assert detail_ids == selected_ids
         nav_calls = [params for params, _context in tools["create-nav-link"].calls]
         for item in amap_items[:1]:
             assert any(
-                params["lon"] == item.longitude
-                and params["lat"] == item.latitude
+                params["lon"] == item.longitude and params["lat"] == item.latitude
                 for params in nav_calls
             )
         personal_params = tools["create-personal-map"].calls[0][0]
@@ -221,9 +213,10 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
             for point in line["pointInfoList"]
         }
         assert personal_ids == selected_ids
-        assert "enrich" in [
-            entry.node for entry in paused_values["runtime"].node_trace
-        ]
+        assert "enrich" in [entry.node for entry in paused_values["runtime"].node_trace]
+        paused_metrics = paused_values["runtime"].metrics
+        assert paused_metrics.tool_calls > 0
+        assert paused_metrics.tool_calls == gateway.metrics.summary().tool_calls
 
         final = graph.invoke(Command(resume={"decision": "approve"}), config)
 
@@ -251,6 +244,9 @@ def test_normal_flow_clarify_research_plan_validate_approve_save(tmp_path: Path)
     ):
         assert expected_node in trace_nodes
     assert tools["save-itinerary"].call_count == 1
+    final_metrics = final["runtime"].metrics
+    assert final_metrics.tool_calls == paused_metrics.tool_calls + 1
+    assert final_metrics.tool_calls == gateway.metrics.summary().tool_calls
     assert not hasattr(tools["search-pois"], "private_state")
     audited = [event.event for event in gateway.audit.events]
     assert "approval" in audited
@@ -322,9 +318,7 @@ def test_validation_failure_repairs_once_then_passes(tmp_path: Path) -> None:
         idempotency_path=tmp_path / "idem.sqlite",
         approval_verifier=approval_verifier_for(expected),
     )
-    validator = _ScriptedValidator(
-        [ValidationStatus.NEEDS_REPAIR, ValidationStatus.PASS]
-    )
+    validator = _ScriptedValidator([ValidationStatus.NEEDS_REPAIR, ValidationStatus.PASS])
     with make_builder(
         gateway,
         checkpoint_path=tmp_path / "checkpoints.sqlite",
@@ -383,13 +377,8 @@ def test_validation_failure_at_repair_limit_releases_to_approval(tmp_path: Path)
     assert values["runtime"].next_node == "approval"
     assert values["validation"].status is ValidationStatus.NEEDS_REPAIR
     assert values["approval"] is not None
-    assert any(
-        "已达到自动修复上限" in risk for risk in values["itinerary"].risks
-    )
-    assert any(
-        "已达到自动修复上限" in item
-        for item in values["itinerary"].pending_confirmations
-    )
+    assert any("已达到自动修复上限" in risk for risk in values["itinerary"].risks)
+    assert any("已达到自动修复上限" in item for item in values["itinerary"].pending_confirmations)
     assert tools["save-itinerary"].call_count == 0
 
 
@@ -422,9 +411,7 @@ def test_result_layer_hard_error_also_releases_to_approval(tmp_path: Path) -> No
     assert values["runtime"].repair_count == 1
     assert values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
     assert values["approval"] is not None
-    assert any(
-        "已达到自动修复上限" in risk for risk in values["itinerary"].risks
-    )
+    assert any("已达到自动修复上限" in risk for risk in values["itinerary"].risks)
     assert tools["save-itinerary"].call_count == 0
 
 
@@ -449,11 +436,7 @@ def test_approval_rejection_writes_feedback_and_revises_itinerary(tmp_path: Path
         first_params = first_interrupt["params"]
         assert first_params["revision"] == 1
         first_itinerary = graph.get_state(config).values["itinerary"]
-        assert any(
-            item.title == "西湖酒店"
-            for day in first_itinerary.days
-            for item in day.items
-        )
+        assert any(item.title == "西湖酒店" for day in first_itinerary.days for item in day.items)
 
         feedback = "酒店太贵，换一家"
         second_paused = graph.invoke(
@@ -474,9 +457,7 @@ def test_approval_rejection_writes_feedback_and_revises_itinerary(tmp_path: Path
         assert second_state["itinerary"].revision == 2
         assert feedback in (second_state["itinerary"].change_reason or "")
         assert any(
-            item.title == "湖滨酒店"
-            for day in second_state["itinerary"].days
-            for item in day.items
+            item.title == "湖滨酒店" for day in second_state["itinerary"].days for item in day.items
         )
         assert second_state["runtime"].approval_rounds == 2
         assert tools["save-itinerary"].call_count == 0

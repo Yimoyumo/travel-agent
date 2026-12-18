@@ -367,9 +367,7 @@ def test_repair_weather_backup_uses_forecast_and_skips_non_rainy_day() -> None:
     assert sunny_application.itinerary.days[0].weather_backups == []
     assert any("非雨天" in warning for warning in sunny_application.warnings)
     assert not any("有雨" in risk for risk in sunny_application.itinerary.risks)
-    assert not any(
-        "天气尚未确认" in risk for risk in sunny_application.itinerary.risks
-    )
+    assert not any("天气尚未确认" in risk for risk in sunny_application.itinerary.risks)
 
     rainy_evidence = Evidence(
         evidence_id="ev-weather-rainy",
@@ -393,10 +391,7 @@ def test_repair_weather_backup_uses_forecast_and_skips_non_rainy_day() -> None:
     assert rainy_backup.weather == "大雨"
     assert "第 1 天有雨" in rainy_backup.reason
     assert "无天气信息" not in rainy_backup.reason
-    assert any(
-        "第 1 天有雨，已提供室内备选" in risk
-        for risk in rainy_application.itinerary.risks
-    )
+    assert any("第 1 天有雨，已提供室内备选" in risk for risk in rainy_application.itinerary.risks)
 
 
 def test_apply_repair_proposal_replaces_transport_identity_times_and_reminders() -> None:
@@ -415,9 +410,7 @@ def test_apply_repair_proposal_replaces_transport_identity_times_and_reminders()
         evidence_ids=["ev-old-attraction"],
         information_status=InformationStatus.LIVE_VERIFIED,
     )
-    day1 = itinerary.days[0].model_copy(
-        update={"items": [old_transport, *itinerary.days[0].items]}
-    )
+    day1 = itinerary.days[0].model_copy(update={"items": [old_transport, *itinerary.days[0].items]})
     old_risk = "城际交通票价、余票及座席信息待确认，请以 12306 或承运方为准：C2403"
     itinerary = itinerary.model_copy(
         update={
@@ -578,7 +571,8 @@ def test_apply_repair_proposal_sanitizes_internal_refs_and_clips_long_notes() ->
     long_note = (
         "返程建议：可考虑候选 12306:return:G688-杭州西-上海虹桥-14:12 "
         "或 12306:return:C3228-杭州东-上海虹桥-14:34。"
-        + "请提前确认车站与到站缓冲，避免临时改签造成延误。" * 12
+        + "请提前确认车站与到站缓冲，避免临时改签造成延误。"
+        * 12
     )
     proposal = RepairProposal(
         operations=[
@@ -793,14 +787,12 @@ async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
     poi_tool_params = poi_tool.calls[0][0]
     assert poi_tool_params == {"city": "杭州", "keyword": "博物馆"}
     hotel_items = [
-        item
-        for item in outcome.itinerary.days[0].items
-        if item.kind is ItineraryItemType.HOTEL
+        item for item in outcome.itinerary.days[0].items if item.kind is ItineraryItemType.HOTEL
     ]
     assert hotel_items and hotel_items[0].title == "湖畔酒店"
     assert hotel_items[0].evidence_ids
     assert hotel_items[0].cost_known is False
-    assert hotel_items[0].cost == 0.0
+    assert hotel_items[0].cost == 600.0
     assert any("最低价房型起价" in note for note in hotel_items[0].notes)
     backup = outcome.itinerary.days[0].weather_backups[0]
     assert backup.backup_name == "杭州博物馆"

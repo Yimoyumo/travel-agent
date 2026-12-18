@@ -60,9 +60,7 @@ def build_budget_context(
     budget = itinerary.budget
     evidence_by_id = {item.evidence_id: item for item in evidence}
     items_by_id = {item.item_id: item for day in itinerary.days for item in day.items}
-    limit_text = (
-        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
+    limit_text = money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
     unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
     within_text = budget_status_text(budget, unconfirmed_count)
     within_class = " is-over" if budget.within_budget is False else ""
@@ -86,17 +84,33 @@ def build_budget_context(
                 "label": clean(line.label),
                 "quantity": line.quantity,
                 "show_quantity": line.quantity > 1,
-                "subtotal_text": clean(
-                    budget_line_cost_text(line, budget.currency, subtotal=True)
-                ),
+                "subtotal_text": clean(budget_line_cost_text(line, budget.currency, subtotal=True)),
                 "reference_text": reference,
                 "has_reference": bool(reference),
             }
         )
 
+    if budget.estimated_total > 0:
+        total_label = "参考费用（含估算）"
+        per_person_label = "人均参考（含估算）"
+        total_text = money(budget.reference_total, budget.currency)
+        per_person_text = money(budget.reference_per_person, budget.currency)
+    elif budget.total == 0 and unconfirmed_count > 0:
+        total_label = "已知费用"
+        per_person_label = "人均"
+        total_text = "待确认"
+        per_person_text = "待确认"
+    else:
+        total_label = "已知费用"
+        per_person_label = "人均"
+        total_text = money(budget.total, budget.currency)
+        per_person_text = money(budget.per_person, budget.currency)
+
     return {
-        "total_text": clean(money(budget.total, budget.currency)),
-        "per_person_text": clean(money(budget.per_person, budget.currency)),
+        "total_label": clean(total_label),
+        "per_person_label": clean(per_person_label),
+        "total_text": clean(total_text),
+        "per_person_text": clean(per_person_text),
         "limit_text": clean(limit_text),
         "unconfirmed_count": unconfirmed_count,
         "unconfirmed_labels": [clean(label) for label in unconfirmed_labels],
@@ -119,9 +133,7 @@ def build_booking_context(
 
     evidence_by_id = {entry.evidence_id: entry for entry in evidence}
     rows: list[dict[str, Any]] = []
-    for index, (day_number, day_date, item) in enumerate(
-        booking_relevant_items(itinerary)
-    ):
+    for index, (day_number, day_date, item) in enumerate(booking_relevant_items(itinerary)):
         checkbox_id = f"booking-check-{index}"
         item_key = _booking_item_token(itinerary.trip_id, item.item_id)
         item_is_free = is_free_item(item) and item.kind in BOOKABLE_KINDS
@@ -148,9 +160,7 @@ def build_booking_context(
                 "checkbox_id": checkbox_id,
                 "item_key": item_key,
                 "item_class": (
-                    "booking-item is-free"
-                    if item_is_free
-                    else "booking-item is-bookable"
+                    "booking-item is-free" if item_is_free else "booking-item is-bookable"
                 ),
                 "day_number": day_number,
                 "day_date": clean(day_date),

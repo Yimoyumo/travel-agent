@@ -32,6 +32,7 @@ from travel_agent.rendering.labels import (
     TICKET_NOTE,
     TRANSPORT_NOTE,
 )
+from travel_agent.services.user_messages import is_internal_diagnostic
 from travel_agent.services.weather import (
     extract_weather_forecasts,
     is_rainy_weather,
@@ -61,6 +62,7 @@ class ItemInsight:
     guide_excerpt: str = ""
     guide_title: str = ""
     guide_url: str = ""
+
 
 BOOKABLE_KINDS: frozenset[ItineraryItemType] = frozenset(
     {
@@ -148,9 +150,11 @@ def money(amount: float, currency: str) -> str:
 
 
 def item_cost_text(item: ItineraryItem) -> str:
-    """Format one item's cost or an explicit confirmation/free label."""
+    """Format one item's known cost, estimate hint or confirmation label."""
 
     if not item.cost_known:
+        if item.cost > 0:
+            return f"估算 {money(item.cost, item.currency)}"
         return "费用待确认"
     if item.cost <= 0:
         return "免费"
@@ -163,10 +167,13 @@ def budget_line_cost_text(
     *,
     subtotal: bool = False,
 ) -> str:
-    """Format one budget line's unit price or subtotal with status fallbacks."""
+    """Format one budget line's known, estimated or pending cost text."""
 
     if not line.cost_known:
-        return "待确认"
+        if line.amount <= 0:
+            return "待确认"
+        amount = line.amount * line.quantity if subtotal else line.amount
+        return f"估算 {money(amount, currency)}"
     if line.amount <= 0:
         return "免费"
     amount = line.amount * line.quantity if subtotal else line.amount
@@ -182,9 +189,7 @@ def dedupe_labels(labels: Iterable[str]) -> list[str]:
 def budget_unconfirmed(budget: Budget) -> tuple[int, list[str]]:
     """Return the unconfirmed-item count and display labels for a budget."""
 
-    line_labels = dedupe_labels(
-        line.label for line in budget.lines if not line.cost_known
-    )
+    line_labels = dedupe_labels(line.label for line in budget.lines if not line.cost_known)
     line_count = sum(1 for line in budget.lines if not line.cost_known)
     labels = dedupe_labels(budget.unconfirmed_labels)
     if not labels:
@@ -458,9 +463,7 @@ def build_guide_entries(
             continue
         if cleaned.startswith(title):
             cleaned = cleaned[len(title) :].lstrip(" ：:|-")
-        url = sanitize_public_url(
-            item.source_url or item.action_url or data.get("url") or ""
-        )
+        url = sanitize_public_url(item.source_url or item.action_url or data.get("url") or "")
         if url is None or not url.casefold().startswith(("https://", "http://")):
             continue
         if url in seen_urls:
@@ -533,9 +536,7 @@ def _item_title_aliases(title: str, *, city: str | None = None) -> list[str]:
     for separator in ("-", "—", "·"):
         if separator in cleaned:
             aliases.extend(
-                part.strip()
-                for part in cleaned.split(separator)
-                if len(part.strip()) >= 2
+                part.strip() for part in cleaned.split(separator) if len(part.strip()) >= 2
             )
     for base in list(aliases):
         for suffix in _ITEM_TITLE_SUFFIXES:
@@ -677,22 +678,10 @@ def build_item_insight(
         }
         price_caps = description_caps
     description_data = list(
-        reversed(
-            [
-                entry.data
-                for entry in linked_entries
-                if entry.capability in description_caps
-            ]
-        )
+        reversed([entry.data for entry in linked_entries if entry.capability in description_caps])
     )
     price_data = list(
-        reversed(
-            [
-                entry.data
-                for entry in linked_entries
-                if entry.capability in price_caps
-            ]
-        )
+        reversed([entry.data for entry in linked_entries if entry.capability in price_caps])
     )
     transport_data = list(
         reversed(
@@ -753,28 +742,30 @@ def build_item_insight(
 
     price_reference = ""
     if not item.cost_known:
-        for data in price_data:
-            raw_price = data.get("price")
-            if raw_price not in (None, ""):
-                price_text = _format_price_value(raw_price)
-                if price_text:
-                    basis = clean(data.get("price_basis") or "")
-                    if basis == "lowest_room_type_price":
-                        price_reference = f"{price_text} 起（最低价房型起价）"
-                    elif basis:
-                        price_reference = f"{price_text}（{basis}）"
-                    else:
-                        price_reference = f"{price_text}（待确认）"
-                    break
-            raw_cost = data.get("cost")
-            if raw_cost not in (None, ""):
-                cost_text = _format_price_value(raw_cost)
-                if cost_text and (
-                    "免费" in cost_text
-                    or any(char.isdigit() for char in cost_text)
-                ):
-                    price_reference = cost_text
-                    break
+        if item.cost > 0:
+            price_reference = f"¥{item.cost:g}（估算）"
+        else:
+            for data in price_data:
+                raw_price = data.get("price")
+                if raw_price not in (None, ""):
+                    price_text = _format_price_value(raw_price)
+                    if price_text:
+                        basis = clean(data.get("price_basis") or "")
+                        if basis == "lowest_room_type_price":
+                            price_reference = f"{price_text} 起（最低价房型起价）"
+                        elif basis:
+                            price_reference = f"{price_text}（{basis}）"
+                        else:
+                            price_reference = f"{price_text}（待确认）"
+                        break
+                raw_cost = data.get("cost")
+                if raw_cost not in (None, ""):
+                    cost_text = _format_price_value(raw_cost)
+                    if cost_text and (
+                        "免费" in cost_text or any(char.isdigit() for char in cost_text)
+                    ):
+                        price_reference = cost_text
+                        break
 
     availability = ""
     if item.kind is ItineraryItemType.TRANSPORT:
@@ -862,7 +853,7 @@ def actionable_reminders(itinerary: Itinerary) -> list[str]:
     reminders: list[str] = []
     for raw in [*itinerary.risks, *itinerary.pending_confirmations]:
         text = humanize_text(raw)
-        if not text or text in seen:
+        if not text or text in seen or is_internal_diagnostic(text):
             continue
         if _GENERIC_BUDGET_REMINDER_RE.match(text):
             continue
@@ -888,9 +879,7 @@ def short_time_range(item: ItineraryItem) -> str:
 def weather_notice(itinerary: Itinerary, evidence: Sequence[Evidence]) -> str | None:
     """Return a weather-coverage warning when forecast dates miss the trip."""
 
-    weather_items = [
-        item for item in evidence if item.capability is Capability.WEATHER
-    ]
+    weather_items = [item for item in evidence if item.capability is Capability.WEATHER]
     if not weather_items:
         return None
     coverage = summarize_weather_dates(weather_items)

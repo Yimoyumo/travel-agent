@@ -121,9 +121,7 @@ class BootstrapMixin:
 
         cfg = self.settings
         reasons: dict[str, str | None] = {}
-        reasons[SERVER_TRAIN] = (
-            None if cfg.train_mcp_url.strip() else "TRAIN_MCP_URL 未配置"
-        )
+        reasons[SERVER_TRAIN] = None if cfg.train_mcp_url.strip() else "TRAIN_MCP_URL 未配置"
         reasons[SERVER_AMAP] = (
             None
             if cfg.amap_api_key.strip() and cfg.amap_mcp_url.strip()
@@ -154,9 +152,7 @@ class BootstrapMixin:
         mcp_client: Any | None,
     ) -> None:
         server_reasons = self._server_availability()
-        available_servers = [
-            name for name, reason in server_reasons.items() if reason is None
-        ]
+        available_servers = [name for name, reason in server_reasons.items() if reason is None]
         self._mcp_server_reasons = dict(server_reasons)
 
         if mcp_client is not None:
@@ -204,15 +200,12 @@ class BootstrapMixin:
             if capability_available[capability]:
                 self.tool_availability[capability.value] = {
                     "available": True,
-                    "servers": [
-                        server for server in servers if server_reasons.get(server) is None
-                    ],
+                    "servers": [server for server in servers if server_reasons.get(server) is None],
                     "reason": None,
                 }
             else:
                 reasons = [
-                    f"{server}: {server_reasons.get(server) or '未连接'}"
-                    for server in servers
+                    f"{server}: {server_reasons.get(server) or '未连接'}" for server in servers
                 ]
                 reason_text = "; ".join(reasons)
                 self.tool_availability[capability.value] = {
@@ -256,9 +249,7 @@ class BootstrapMixin:
             if bindings:
                 self.tool_availability[capability.value] = {
                     "available": True,
-                    "servers": list(
-                        dict.fromkeys(binding.server_name for binding in bindings)
-                    ),
+                    "servers": list(dict.fromkeys(binding.server_name for binding in bindings)),
                     "reason": None,
                 }
                 continue
@@ -271,8 +262,7 @@ class BootstrapMixin:
                 )
             else:
                 parts.extend(
-                    f"{server}: {server_reasons.get(server) or '未连接'}"
-                    for server in servers
+                    f"{server}: {server_reasons.get(server) or '未连接'}" for server in servers
                 )
             for server in servers:
                 failed = discovery.failed_servers.get(server)
@@ -297,8 +287,15 @@ class BootstrapMixin:
     def ensure_mcp_discovery(self) -> None:
         """Warm MCP discovery before a graph run that may call read tools."""
 
-        if self.mcp_adapter is not None and self.mcp_adapter.discovery is None:
+        if self.mcp_adapter is None or self.mcp_adapter.discovery is not None:
+            return
+        lock = getattr(self, "_lock", None)
+        if lock is None:
             run_coroutine_sync(self.discover_mcp_tools())
+            return
+        with lock:
+            if self.mcp_adapter is not None and self.mcp_adapter.discovery is None:
+                run_coroutine_sync(self.discover_mcp_tools())
 
     def _make_mcp_handler(
         self,

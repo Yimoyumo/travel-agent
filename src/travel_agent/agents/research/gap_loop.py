@@ -20,6 +20,10 @@ from travel_agent.agents.react.models import (
     ReactStep,
 )
 from travel_agent.agents.research.base import ResearchAgentBase
+from travel_agent.agents.research.cost_estimation import (
+    cost_estimate_gap_text,
+    unknown_cost_items,
+)
 from travel_agent.agents.research.helpers import _add_warning, _candidate_coordinates
 from travel_agent.agents.research.models import _PlannedCall
 from travel_agent.agents.research.normalization import normalize_result
@@ -68,9 +72,7 @@ def _candidate_name_tokens(name: str) -> tuple[str, ...]:
     for separator in ("-", "—", "·"):
         if separator in cleaned:
             tokens.extend(
-                part.strip()
-                for part in cleaned.split(separator)
-                if len(part.strip()) >= 2
+                part.strip() for part in cleaned.split(separator) if len(part.strip()) >= 2
             )
     return tuple(dict.fromkeys(tokens))
 
@@ -118,11 +120,7 @@ def _candidate_has_intro(candidate: Candidate, evidence: Sequence[Evidence]) -> 
             value = linked.data.get(key)
             if isinstance(value, str) and value.strip():
                 text = value.strip()
-                if (
-                    text != linked_address
-                    and text != candidate.name.strip()
-                    and len(text) >= 8
-                ):
+                if text != linked_address and text != candidate.name.strip() and len(text) >= 8:
                     return True
     return False
 
@@ -230,14 +228,9 @@ def _research_gaps(task: ResearchTask, result: ResearchResult) -> list[str]:
     if (
         Capability.HOTEL in task.required_capabilities
         and task.date_range.nights > 0
-        and not any(
-            candidate.category is CandidateType.HOTEL
-            for candidate in result.candidates
-        )
+        and not any(candidate.category is CandidateType.HOTEL for candidate in result.candidates)
     ):
-        gaps.append(
-            "跨夜行程缺少酒店候选，请用 search-hotels 重试或调整查询条件后补齐住宿"
-        )
+        gaps.append("跨夜行程缺少酒店候选，请用 search-hotels 重试或调整查询条件后补齐住宿")
     located = {
         (candidate.provider, candidate.external_id)
         for candidate in result.candidates
@@ -249,10 +242,7 @@ def _research_gaps(task: ResearchTask, result: ResearchResult) -> list[str]:
         if (candidate.provider, candidate.external_id) not in located
     ][:5]
     if missing_coords:
-        gaps.append(
-            "以下候选缺少坐标，必要时用 geocode-address 补查："
-            + "、".join(missing_coords)
-        )
+        gaps.append("以下候选缺少坐标，必要时用 geocode-address 补查：" + "、".join(missing_coords))
     forecasts = extract_weather_forecasts(result.evidence)
     rainy = [
         day
@@ -272,6 +262,25 @@ def _research_gaps(task: ResearchTask, result: ResearchResult) -> list[str]:
             "按“目的地 + 景点名 + 介绍/攻略/开放时间”查询并保留来源链接；"
             "攻略网页只用于补充景点介绍与参考，不能作为天气备选："
             + "、".join(candidate.name for candidate in missing_intros)
+        )
+    unpriced = [
+        candidate
+        for candidate in result.candidates
+        if candidate.price is None
+        and candidate.category
+        in {
+            CandidateType.ATTRACTION,
+            CandidateType.TICKET,
+            CandidateType.HOTEL,
+            CandidateType.INTERCITY_TRANSPORT,
+            CandidateType.LOCAL_TRANSPORT,
+        }
+    ]
+    if unpriced:
+        gaps.append(
+            "以下候选缺少价格，可用 Tavily 网页搜索（search-web/tavily_search）"
+            "查询公开参考价，只写估算参考并保留来源链接，不得当作已确认价格："
+            + "、".join(candidate.name for candidate in unpriced[:5])
         )
     return gaps
 
@@ -344,12 +353,8 @@ class GapLoopMixin(ResearchAgentBase):
                 goal=state.goal,
                 request=task_summary,
                 gaps=json.dumps(state.gaps, ensure_ascii=False),
-                candidates=_summarize_candidates(
-                    [*existing_candidates, *state.candidates]
-                ),
-                evidence=_summarize_evidence(
-                    [*existing_evidence, *state.evidence]
-                ),
+                candidates=_summarize_candidates([*existing_candidates, *state.candidates]),
+                evidence=_summarize_evidence([*existing_evidence, *state.evidence]),
                 observations=_summarize_steps(state.steps),
                 tools=format_tools_for_prompt(state.available_tools),
                 remaining_steps=state.remaining_steps,
@@ -505,6 +510,9 @@ class GapLoopMixin(ResearchAgentBase):
         if task is None:
             return itinerary, []
         gaps = _weather_backup_gaps(itinerary, list(evidence_by_id.values()))
+        unpriced_items = unknown_cost_items(itinerary)
+        if unpriced_items:
+            gaps.append(cost_estimate_gap_text(unpriced_items))
         if not gaps:
             return itinerary, []
         warnings: list[str] = []
@@ -543,11 +551,7 @@ class GapLoopMixin(ResearchAgentBase):
         if remaining:
             poi_tool = self._registered_tool(Capability.POI)
             if poi_tool is not None:
-                cities = list(
-                    dict.fromkeys(
-                        [*task.destinations, *itinerary.destinations]
-                    )
-                )[:2]
+                cities = list(dict.fromkeys([*task.destinations, *itinerary.destinations]))[:2]
                 for city in cities:
                     call_outcome = await self._call_registered(
                         poi_tool,

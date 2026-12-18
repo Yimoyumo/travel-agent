@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import threading
 from collections.abc import Coroutine, Sequence
+from contextvars import copy_context
 from typing import Any, TypeVar
 
 from langchain_core.runnables import RunnableConfig
@@ -14,6 +15,7 @@ from travel_agent.config import Settings
 from travel_agent.domain.enums import ErrorLayer, WorkflowStatus
 from travel_agent.domain.models import NodeTrace, RuntimeState, utc_now
 from travel_agent.domain.state import ParentState
+from travel_agent.services.metrics import drain_active_metrics, merge_metrics
 from travel_agent.tools.gateway import ToolGateway
 
 T = TypeVar("T")
@@ -36,7 +38,7 @@ def run_coroutine_sync(coro: Coroutine[Any, Any, T]) -> T:
         except BaseException as exc:  # pragma: no cover - propagated below
             error_box.append(exc)
 
-    thread = threading.Thread(target=_runner, daemon=True)
+    thread = threading.Thread(target=copy_context().run, args=(_runner,), daemon=True)
     thread.start()
     thread.join()
     if error_box:
@@ -95,6 +97,7 @@ class GraphNodeContext:
             "progress": progress,
             "updated_at": utc_now(),
             "node_trace": [*current.node_trace, trace],
+            "metrics": merge_metrics(current.metrics, drain_active_metrics()),
         }
         if repair_count is not None:
             updates["repair_count"] = repair_count

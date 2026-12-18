@@ -88,27 +88,15 @@ def test_date_range_days_is_inclusive_and_trip_days_must_match() -> None:
         )
 
 
-def test_clarify_covers_budget_transport_pace_and_interests() -> None:
+def test_clarify_skips_optional_fields_when_required_complete() -> None:
     planner = PlannerAgent()
     result = planner.clarify(_required_request())
 
-    assert result.status is AgentStatus.NEEDS_INPUT
-    fields = {question.field for question in result.clarification_questions}
-    assert {
-        "budget_range",
-        "intercity_transport",
-        "local_transport",
-        "pace",
-        "interests",
-    } <= fields
-    assert "trip_days" not in fields
-    assert "origin" not in fields
-    assert "destinations" not in fields
-    assert "date_range" not in fields
-    assert "travelers" not in fields
+    assert result.status is AgentStatus.SUCCESS
+    assert result.clarification_questions == []
 
 
-def test_clarify_asks_trip_days_when_dates_missing() -> None:
+def test_clarify_only_asks_missing_required_fields() -> None:
     planner = PlannerAgent()
     request = TravelRequest(
         request_id="req-no-dates",
@@ -123,8 +111,93 @@ def test_clarify_asks_trip_days_when_dates_missing() -> None:
 
     fields = {question.field for question in result.clarification_questions}
     assert result.status is AgentStatus.NEEDS_INPUT
-    assert "date_range" in fields
-    assert "trip_days" in fields
+    assert fields == {"date_range", "trip_days"}
+
+
+def test_apply_clarification_answers_derives_date_range_from_departure() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-single-departure",
+        raw_input="去杭州玩4天，3个人",
+        constraints=Constraints(
+            destinations=["杭州"],
+            travelers=3,
+            trip_days=4,
+        ),
+    )
+    questions = planner.clarify(request).clarification_questions
+    assert {question.field for question in questions} == {"origin", "date_range"}
+
+    updated = planner.apply_clarification_answers(
+        request,
+        {"origin": "上海", "date_range": "2026-12-20"},
+        questions,
+    )
+
+    assert updated.constraints.date_range == DateRange(
+        start_date=date(2026, 12, 20),
+        end_date=date(2026, 12, 23),
+    )
+    assert updated.constraints.trip_days == 4
+    assert planner.clarify(updated).status is AgentStatus.SUCCESS
+
+
+def test_clarify_prompts_are_contextual_for_missing_required_fields() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-contextual-clarify",
+        raw_input="寒假带孩子去厦门玩4天，3个人",
+        constraints=Constraints(
+            destinations=["厦门"],
+            travelers=3,
+            trip_days=4,
+        ),
+    )
+    result = planner.clarify(request)
+
+    questions = {question.field: question.prompt for question in result.clarification_questions}
+    assert set(questions) == {"origin", "date_range"}
+    assert "厦门" in questions["origin"]
+    assert "出发" in questions["origin"]
+    assert "4天" in questions["date_range"]
+
+
+def test_complete_single_departure_input_skips_clarification() -> None:
+    planner = PlannerAgent()
+    request = TravelRequest(
+        request_id="req-complete-single-date",
+        raw_input="2026年12月20日从上海去杭州玩5天，2个人",
+    )
+
+    enriched = planner.enrich_request(request)
+    assert enriched.constraints.date_range == DateRange(
+        start_date=date(2026, 12, 20),
+        end_date=date(2026, 12, 24),
+    )
+    assert enriched.constraints.is_complete
+
+    result = planner.clarify(enriched)
+    assert result.status is AgentStatus.SUCCESS
+    assert result.clarification_questions == []
+
+
+def test_apply_default_assumptions_fills_unmentioned_optional_fields() -> None:
+    planner = PlannerAgent()
+    updated = planner.apply_default_assumptions(_required_request())
+
+    constraints = updated.constraints
+    assert constraints.budget_range == BudgetRange(
+        currency="CNY",
+        min_amount=0,
+        max_amount=5000,
+    )
+    assert constraints.intercity_transport is IntercityTransportPreference.FLEXIBLE
+    assert constraints.local_transport is LocalTransportPreference.FLEXIBLE
+    assert constraints.trip_days == 5
+    assert constraints.pace is Pace.BALANCED
+    assert constraints.interests == ["景点"]
+    assert updated.default_assumptions
+    assert planner.apply_default_assumptions(updated) == updated
 
 
 def test_apply_clarification_answers_parses_new_fields() -> None:
@@ -259,6 +332,15 @@ def test_after_clarify_enters_interrupt_when_runtime_requests_it(
         idempotency_path=tmp_path / "idem.sqlite",
         approval_verifier=approval_verifier_for({}),
     )
+    request = TravelRequest(
+        request_id="req-required-clarify",
+        raw_input="从上海去杭州，2个人",
+        constraints=Constraints(
+            origin="上海",
+            destinations=["杭州"],
+            travelers=2,
+        ),
+    )
     with make_builder(
         gateway,
         checkpoint_path=tmp_path / "checkpoints.sqlite",
@@ -266,31 +348,41 @@ def test_after_clarify_enters_interrupt_when_runtime_requests_it(
     ) as builder:
         graph = builder.compile()
         config = make_thread_config("thread-optional-clarify")
-        paused = graph.invoke(create_initial_state(_required_request()), config)
+        paused = graph.invoke(create_initial_state(request), config)
 
         clarification = extract_interrupt(paused)
         assert clarification["type"] == "clarification"
-        assert {
-            question["field"] for question in clarification["questions"]
-        } == {
-            "budget_range",
-            "intercity_transport",
-            "local_transport",
-            "pace",
-            "interests",
+        assert {question["field"] for question in clarification["questions"]} == {
+            "date_range",
+            "trip_days",
         }
         paused_state = graph.get_state(config)
         assert list(paused_state.next) == ["ask_clarification"]
         assert paused_state.values["runtime"].next_node == "ask_clarification"
         assert paused_state.values["runtime"].status is WorkflowStatus.CLARIFYING
 
-        skip_payload = {
-            question["question_id"]: "跳过"
+        answer_values = {"date_range": "2026-12-20", "trip_days": "5"}
+        answer_payload = {
+            question["question_id"]: answer_values[question["field"]]
             for question in clarification["questions"]
         }
-        approval_pause = graph.invoke(Command(resume=skip_payload), config)
+        approval_pause = graph.invoke(Command(resume=answer_payload), config)
         approval = extract_interrupt(approval_pause)
         assert approval["type"] == "approval"
+        approval_state = graph.get_state(config).values
+        defaults = approval_state["request"].constraints
+        assert defaults.date_range == DateRange(
+            start_date=date(2026, 12, 20),
+            end_date=date(2026, 12, 24),
+        )
+        assert defaults.trip_days == 5
+        assert defaults.budget_range == BudgetRange(
+            currency="CNY",
+            min_amount=0,
+            max_amount=5000,
+        )
+        assert defaults.interests == ["景点"]
+        assert approval_state["request"].default_assumptions
         final = graph.invoke(Command(resume={"decision": "cancel"}), config)
         assert final["runtime"].status is WorkflowStatus.CANCELLED
 
@@ -419,8 +511,7 @@ async def test_research_warns_when_non_rail_intercity_preference_is_used(
     result = await ResearchAgent(gateway).run(task)
 
     assert (
-        "当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认"
-        in result.warnings
+        "当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认" in result.warnings
     )
     assert task.intercity_transport is preference
 
@@ -449,10 +540,7 @@ async def test_research_does_not_warn_for_rail_or_flexible_preference(
     )
     result = await ResearchAgent(gateway).run(task)
 
-    assert not any(
-        "12306" in warning or "城际实时工具" in warning
-        for warning in result.warnings
-    )
+    assert not any("12306" in warning or "城际实时工具" in warning for warning in result.warnings)
 
 
 def test_evaluation_parser_fills_new_defaults_and_skips_clarification() -> None:
@@ -504,9 +592,7 @@ def test_apply_clarification_answers_reconciles_trip_days_with_date_range() -> N
     )
     assert constraints.trip_days == 5
     assert any("已按日期范围 5 天规划" in item for item in updated.default_assumptions)
-    remaining = {
-        question.field for question in planner.clarify(updated).clarification_questions
-    }
+    remaining = {question.field for question in planner.clarify(updated).clarification_questions}
     assert "origin" not in remaining
     assert "date_range" not in remaining
 
@@ -528,9 +614,9 @@ def test_apply_clarification_answers_keeps_applicable_fields_on_conflict() -> No
 
     assert updated.constraints.origin == "上海"
     assert updated.constraints.date_range is None
-    assert {
-        question.field for question in planner.clarify(updated).clarification_questions
-    } >= {"date_range"}
+    assert {question.field for question in planner.clarify(updated).clarification_questions} >= {
+        "date_range"
+    }
 
 
 def test_apply_clarification_answers_is_idempotent() -> None:
@@ -610,8 +696,8 @@ def test_graph_persists_reapplied_stored_answers(tmp_path: Path) -> None:
             start_date=date(2026, 12, 20),
             end_date=date(2026, 12, 21),
         )
-        clarification = extract_interrupt(paused)
-        assert clarification["type"] == "clarification"
-        fields = {question["field"] for question in clarification["questions"]}
-        assert "origin" not in fields
-        assert "date_range" not in fields
+        approval = extract_interrupt(paused)
+        assert approval["type"] == "approval"
+        assert values.constraints.budget_range is not None
+        assert values.constraints.trip_days == 2
+        assert values.default_assumptions

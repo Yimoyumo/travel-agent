@@ -52,6 +52,19 @@ from travel_agent.services.evidence import is_stale
 from travel_agent.services.scheduler import CHINA_TZ, repair_schedule
 
 
+def _transport_datetimes(
+    day_date: date,
+    departure: time,
+    arrival: time,
+) -> tuple[datetime, datetime]:
+    """Combine transport clock times with a date, rolling overnight arrivals."""
+
+    start_at = datetime.combine(day_date, departure, tzinfo=CHINA_TZ)
+    arrival_date = day_date + timedelta(days=1) if arrival < departure else day_date
+    end_at = datetime.combine(arrival_date, arrival, tzinfo=CHINA_TZ)
+    return start_at, end_at
+
+
 class PlannerItineraryMixin(ABC):
     """Itinerary assembly, repair planning and candidate selection for PlannerAgent."""
 
@@ -146,8 +159,10 @@ class PlannerItineraryMixin(ABC):
         return_transports = sorted(
             (item for item in transports if item.data.get("direction") == "return"),
             key=lambda item: (
+                0 if (_candidate_clock(item, "departure_time") or time(0, 0)).hour >= 14 else 1,
                 0
-                if (_candidate_clock(item, "departure_time") or time(0, 0)).hour >= 14
+                if (_candidate_clock(item, "arrival_time") or time(0, 0))
+                >= (_candidate_clock(item, "departure_time") or time(0, 0))
                 else 1,
                 *_price_key(item),
             ),
@@ -202,14 +217,15 @@ class PlannerItineraryMixin(ABC):
             if day_number == 1 and transport is not None:
                 departure = _candidate_clock(transport, "departure_time") or time(7, 30)
                 arrival = _candidate_clock(transport, "arrival_time") or time(9, 30)
+                start_at, end_at = _transport_datetimes(day_date, departure, arrival)
                 items.append(
                     self._item_from_candidate(
                         transport,
                         item_id=f"transport-{revision}-{transport.external_id}",
                         kind=ItineraryItemType.TRANSPORT,
                         title=transport.name,
-                        start_at=datetime.combine(day_date, departure, tzinfo=CHINA_TZ),
-                        end_at=datetime.combine(day_date, arrival, tzinfo=CHINA_TZ),
+                        start_at=start_at,
+                        end_at=end_at,
                         city=transport.city or city,
                     )
                 )
@@ -290,14 +306,15 @@ class PlannerItineraryMixin(ABC):
             if day_number == len(day_dates) and return_transport is not None:
                 departure = _candidate_clock(return_transport, "departure_time") or time(16, 0)
                 arrival = _candidate_clock(return_transport, "arrival_time") or time(18, 0)
+                start_at, end_at = _transport_datetimes(day_date, departure, arrival)
                 items.append(
                     self._item_from_candidate(
                         return_transport,
                         item_id=f"return-transport-{revision}-{return_transport.external_id}",
                         kind=ItineraryItemType.TRANSPORT,
                         title=f"返程 {return_transport.name}",
-                        start_at=datetime.combine(day_date, departure, tzinfo=CHINA_TZ),
-                        end_at=datetime.combine(day_date, arrival, tzinfo=CHINA_TZ),
+                        start_at=start_at,
+                        end_at=end_at,
                         city=city or return_transport.city,
                     )
                 )
@@ -312,7 +329,6 @@ class PlannerItineraryMixin(ABC):
                     notes=[],
                 )
             )
-
 
         days = attach_weather_backups(
             days,
@@ -352,7 +368,7 @@ class PlannerItineraryMixin(ABC):
                     BudgetLine(
                         category=category,
                         label=item.title,
-                        amount=item.cost if item.cost_known else 0.0,
+                        amount=item.cost,
                         quantity=quantity,
                         source_item_id=item.item_id,
                         information_status=item.information_status,
@@ -368,9 +384,7 @@ class PlannerItineraryMixin(ABC):
             else None
         )
         currency = (
-            constraints.budget_range.currency
-            if constraints.budget_range is not None
-            else "CNY"
+            constraints.budget_range.currency if constraints.budget_range is not None else "CNY"
         )
         budget = calculate_budget(
             budget_lines,
@@ -441,7 +455,6 @@ class PlannerItineraryMixin(ABC):
             warnings=list(private.repair_notes),
         )
 
-
     def _usable_candidates(
         self,
         candidates: Sequence[Candidate],
@@ -507,8 +520,11 @@ class PlannerItineraryMixin(ABC):
             candidate.category is CandidateType.HOTEL
             and candidate.data.get("price_basis") == PriceBasis.LOWEST_ROOM_TYPE.value
         )
-        if candidate.price is None or lowest_room_price:
+        if candidate.price is None:
             cost = 0.0
+            cost_known = False
+        elif lowest_room_price:
+            cost = candidate.price
             cost_known = False
         else:
             cost = candidate.price

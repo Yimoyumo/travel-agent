@@ -93,7 +93,7 @@ class TripsMixin(ViewsMixin):
             locale=request.locale,
         )
         self.approval_store.register_trip_thread(trip_id, thread_id)
-        with self._lock:
+        with self._trip_lock(trip_id):
             self.ensure_mcp_discovery()
             result = invoke_graph(
                 self.graph,
@@ -107,9 +107,8 @@ class TripsMixin(ViewsMixin):
         """Load current checkpoint state and pending interrupts for a trip."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
-            self._require_state(trip_id, thread_id)
-            return self._build_view(trip_id, thread_id, result=None)
+        self._require_state(trip_id, thread_id)
+        return self._build_view(trip_id, thread_id, result=None)
 
     def resume_trip(
         self,
@@ -121,7 +120,7 @@ class TripsMixin(ViewsMixin):
         """Resume a clarification or approval interrupt."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
+        with self._trip_lock(trip_id):
             snapshot = self._require_state(trip_id, thread_id)
             pending = self._pending_interrupts(snapshot)
             if not pending:
@@ -143,10 +142,7 @@ class TripsMixin(ViewsMixin):
                     if request.payload is not None
                     else request.model_dump(mode="json", exclude_none=True)
                 )
-            if not (
-                current.type == "approval"
-                and request.decision is ApprovalDecision.APPROVE
-            ):
+            if not (current.type == "approval" and request.decision is ApprovalDecision.APPROVE):
                 self.ensure_mcp_discovery()
             try:
                 result = invoke_graph(
@@ -175,7 +171,7 @@ class TripsMixin(ViewsMixin):
         """Request a feedback-driven repair/revision of an existing trip."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
+        with self._trip_lock(trip_id):
             snapshot = self._require_state(trip_id, thread_id)
             pending = self._pending_interrupts(snapshot)
             feedback = request.feedback or request.raw_input or "用户请求重新规划"
@@ -228,7 +224,7 @@ class TripsMixin(ViewsMixin):
         """Delete a trip's checkpoint, approvals and generated delivery package."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
+        with self._trip_lock(trip_id):
             snapshot = self._require_state(trip_id, thread_id)
             delete_trip_storage(
                 approval_store=self.approval_store,
@@ -242,8 +238,7 @@ class TripsMixin(ViewsMixin):
     def list_trips(self) -> list[TripSummary]:
         """List persisted trips registered in the approval store, newest first."""
 
-        with self._lock:
-            trip_ids = [trip_id for trip_id, _thread_id in self.approval_store.list_trip_threads()]
+        trip_ids = [trip_id for trip_id, _thread_id in self.approval_store.list_trip_threads()]
         return summarize_trips(
             trip_ids,
             get_trip=self.get_trip,
@@ -264,15 +259,14 @@ class TripsMixin(ViewsMixin):
         """Return currently pending interrupts for a trip, or raise when missing."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
-            snapshot = self._require_state(trip_id, thread_id)
-            return self._pending_interrupts(snapshot)
+        snapshot = self._require_state(trip_id, thread_id)
+        return self._pending_interrupts(snapshot)
 
     def continue_trip(self, trip_id: str, *, emit: EventEmitter | None = None) -> TripView:
         """Continue a trip from its latest checkpoint without new user input."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
+        with self._trip_lock(trip_id):
             self._require_state(trip_id, thread_id)
             self.ensure_mcp_discovery()
             result = invoke_graph(self.graph, None, make_thread_config(thread_id), emit)
@@ -282,56 +276,55 @@ class TripsMixin(ViewsMixin):
         """Return the approved delivery package metadata from disk."""
 
         thread_id = self._thread_id(trip_id)
-        with self._lock:
-            snapshot = self._require_state(trip_id, thread_id)
-            values = _snapshot_values(snapshot)
-            approval = _model_or_none(ApprovalState, values.get("approval"))
-            if (
-                approval is None
-                or approval.status is not ApprovalStatus.APPROVED
-                or approval.request is None
-            ):
-                raise PackageNotFoundError("交付包尚未生成：需要用户批准当前行程版本")
-            params = approval.request.params
-            try:
-                target = resolve_output_dir(params.output_dir, self.output_dir)
-            except ValueError as exc:
-                raise PackageNotFoundError(f"交付包目录不可用: {exc}") from exc
-            manifest_path = target / "manifest.json"
-            if not manifest_path.is_file():
-                raise PackageNotFoundError("已批准版本尚未生成交付包文件")
-            try:
-                manifest_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise PackageNotFoundError(f"交付包 manifest 无法读取: {exc}") from exc
-            manifest = manifest_raw if isinstance(manifest_raw, dict) else {}
-            raw_entries = manifest.get("files")
-            file_entries = (
-                [dict(entry) for entry in raw_entries if isinstance(entry, Mapping)]
-                if isinstance(raw_entries, list)
-                else []
-            )
-            files = sorted(path.name for path in target.iterdir() if path.is_file())
-            revision_raw = manifest.get("revision", params.revision)
-            revision = (
-                revision_raw
-                if isinstance(revision_raw, int) and not isinstance(revision_raw, bool)
-                else params.revision
-            )
-            content_hash_raw = manifest.get("content_hash", params.content_hash)
-            content_hash = (
-                content_hash_raw if isinstance(content_hash_raw, str) else params.content_hash
-            )
-            return PackageView(
-                trip_id=trip_id,
-                revision=revision,
-                available=True,
-                output_dir=str(target),
-                content_hash=content_hash,
-                files=files,
-                manifest=manifest,
-                file_entries=[cast(dict[str, Any], entry) for entry in file_entries],
-            )
+        snapshot = self._require_state(trip_id, thread_id)
+        values = _snapshot_values(snapshot)
+        approval = _model_or_none(ApprovalState, values.get("approval"))
+        if (
+            approval is None
+            or approval.status is not ApprovalStatus.APPROVED
+            or approval.request is None
+        ):
+            raise PackageNotFoundError("交付包尚未生成：需要用户批准当前行程版本")
+        params = approval.request.params
+        try:
+            target = resolve_output_dir(params.output_dir, self.output_dir)
+        except ValueError as exc:
+            raise PackageNotFoundError(f"交付包目录不可用: {exc}") from exc
+        manifest_path = target / "manifest.json"
+        if not manifest_path.is_file():
+            raise PackageNotFoundError("已批准版本尚未生成交付包文件")
+        try:
+            manifest_raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise PackageNotFoundError(f"交付包 manifest 无法读取: {exc}") from exc
+        manifest = manifest_raw if isinstance(manifest_raw, dict) else {}
+        raw_entries = manifest.get("files")
+        file_entries = (
+            [dict(entry) for entry in raw_entries if isinstance(entry, Mapping)]
+            if isinstance(raw_entries, list)
+            else []
+        )
+        files = sorted(path.name for path in target.iterdir() if path.is_file())
+        revision_raw = manifest.get("revision", params.revision)
+        revision = (
+            revision_raw
+            if isinstance(revision_raw, int) and not isinstance(revision_raw, bool)
+            else params.revision
+        )
+        content_hash_raw = manifest.get("content_hash", params.content_hash)
+        content_hash = (
+            content_hash_raw if isinstance(content_hash_raw, str) else params.content_hash
+        )
+        return PackageView(
+            trip_id=trip_id,
+            revision=revision,
+            available=True,
+            output_dir=str(target),
+            content_hash=content_hash,
+            files=files,
+            manifest=manifest,
+            file_entries=[cast(dict[str, Any], entry) for entry in file_entries],
+        )
 
     def close(self) -> None:
         """Close owned SQLite resources."""
@@ -366,10 +359,6 @@ class TripsMixin(ViewsMixin):
             request_id = _request_id_for_trip(trip_id)
         thread_id = request.thread_id or trip_id
         return trip_id, request_id, thread_id
-
-    def _thread_id(self, trip_id: str) -> str:
-        stored = self.approval_store.get_thread_id(trip_id)
-        return stored or trip_id
 
     def _require_state(self, trip_id: str, thread_id: str) -> Any:
         snapshot = self.graph.get_state(make_thread_config(thread_id))

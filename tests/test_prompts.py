@@ -23,7 +23,7 @@ from travel_agent.prompts import (
 
 
 def test_prompt_registry_exposes_versioned_templates() -> None:
-    assert PROMPT_VERSION == "travel-agent-prompts-v5"
+    assert PROMPT_VERSION == "travel-agent-prompts-v6"
     assert EVALUATION_PROMPT_VERSION == "evaluation-prompts-v1"
     assert set(PROMPTS) == {
         "planner.extract_constraints",

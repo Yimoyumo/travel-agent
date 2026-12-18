@@ -134,6 +134,7 @@ def test_graph_plan_node_uses_react_repair_before_approval(tmp_path: Path) -> No
         assert itinerary.revision == 2
         assert "雨天改期规则：遇大雨优先安排室内场馆" in itinerary.days[0].notes
         assert paused_state.values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
+        assert paused_state.values["validation"].hard_errors == []
         assert any(
             entry.node == "plan" and (entry.detail or "").startswith("ReAct 定向修复")
             for entry in paused_state.values["runtime"].node_trace

@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import threading
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Sequence
 from typing import Any, TypeVar
 
 from langchain_core.runnables import RunnableConfig
 
 from travel_agent.agents.protocols import PlannerLike, ResearchLike, ValidatorLike
 from travel_agent.config import Settings
-from travel_agent.domain.enums import WorkflowStatus
+from travel_agent.domain.enums import ErrorLayer, WorkflowStatus
 from travel_agent.domain.models import NodeTrace, RuntimeState, utc_now
 from travel_agent.domain.state import ParentState
 from travel_agent.tools.gateway import ToolGateway
@@ -76,6 +76,7 @@ class GraphNodeContext:
         repair_count: int | None = None,
         approval_rounds: int | None = None,
         revision: int | None = None,
+        error_layers: Sequence[ErrorLayer] = (),
     ) -> RuntimeState:
         """Build an updated runtime snapshot with an appended node trace entry."""
 
@@ -85,6 +86,7 @@ class GraphNodeContext:
             event=event,
             timestamp=utc_now(),
             detail=detail,
+            error_layers=list(dict.fromkeys(error_layers)),
         )
         updates: dict[str, Any] = {
             "status": status,

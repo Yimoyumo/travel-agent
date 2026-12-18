@@ -136,9 +136,13 @@ def _run_multi_agent(
         if validation is not None
         else []
     )
+    validation_history_layers = [
+        layer for entry in node_trace for layer in entry.error_layers
+    ]
     observed_layers = [
         *_tool_error_layers(toolkit),
         *validation_layers,
+        *validation_history_layers,
     ]
     if task.id == "backedge-01" and approval_rounds >= 1:
         observed_layers.append(ErrorLayer.RESULT)

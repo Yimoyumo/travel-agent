@@ -7,6 +7,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
 
+from travel_agent.agents.planner.common import _candidate_clock
+from travel_agent.agents.planner.reminders import build_risks_and_pending
 from travel_agent.agents.planner.repair_models import (
     RepairOperation,
     RepairProposal,
@@ -195,6 +197,89 @@ def _find_item(days: Sequence[ItineraryDay], item_id: str) -> tuple[int, int] | 
     return None
 
 
+def _resolve_item_alias(item_id: str, item_id_map: Mapping[str, str]) -> str:
+    """Resolve an item id through replacements already applied in this proposal."""
+
+    seen: set[str] = set()
+    resolved = item_id
+    while resolved in item_id_map and resolved not in seen:
+        seen.add(resolved)
+        resolved = item_id_map[resolved]
+    return resolved
+
+
+def _new_item_id(
+    days: Sequence[ItineraryDay],
+    candidate: Candidate,
+    kind: ItineraryItemType,
+    *,
+    next_revision: int,
+    current_item_id: str | None = None,
+) -> str:
+    """Create a revision-scoped unique item id for an added/replaced item."""
+
+    existing_ids = {
+        item.item_id
+        for day in days
+        for item in day.items
+        if item.item_id != current_item_id
+    }
+    base = f"repair-{next_revision}-{kind.value}-{candidate.external_id}"
+    item_id = base
+    suffix = 2
+    while item_id in existing_ids:
+        item_id = f"{base}-{suffix}"
+        suffix += 1
+    return item_id
+
+
+def _transport_times(
+    day: ItineraryDay,
+    item: ItineraryItem,
+    candidate: Candidate,
+) -> tuple[datetime, datetime | None]:
+    """Choose replacement transport times from candidate data or old item."""
+
+    old_start = normalize_datetime(item.start_at, CHINA_TZ)
+    old_end = normalize_datetime(item.end_at, CHINA_TZ) if item.end_at is not None else None
+    departure = _candidate_clock(candidate, "departure_time")
+    arrival = _candidate_clock(candidate, "arrival_time")
+    if departure is None and arrival is None:
+        return item.start_at, item.end_at
+    start_clock = departure if departure is not None else old_start.time()
+    start_at = datetime.combine(day.date, start_clock, tzinfo=CHINA_TZ)
+    if arrival is not None:
+        end_at = datetime.combine(day.date, arrival, tzinfo=CHINA_TZ)
+        if end_at < start_at:
+            end_at += timedelta(days=1)
+    elif old_end is not None:
+        end_at = start_at + (old_end - old_start)
+    else:
+        end_at = None
+    return start_at, end_at
+
+
+def _remap_transit_legs(days: list[ItineraryDay], old_id: str, new_id: str) -> None:
+    """Update transit leg item references after an item id replacement."""
+
+    for day_index, day in enumerate(days):
+        if not any(
+            leg.from_item_id == old_id or leg.to_item_id == old_id
+            for leg in day.transit_legs
+        ):
+            continue
+        legs = [
+            leg.model_copy(
+                update={
+                    "from_item_id": new_id if leg.from_item_id == old_id else leg.from_item_id,
+                    "to_item_id": new_id if leg.to_item_id == old_id else leg.to_item_id,
+                }
+            )
+            for leg in day.transit_legs
+        ]
+        days[day_index] = day.model_copy(update={"transit_legs": legs})
+
+
 def _day_items_with(
     day: ItineraryDay,
     *,
@@ -306,11 +391,13 @@ def _apply_operation(
     evidence_by_id: Mapping[str, Evidence],
     pending_notes: list[str],
     warnings: list[str],
+    item_id_map: dict[str, str],
+    next_revision: int,
 ) -> bool:
     """Apply one repair operation to ``days`` in place and report success."""
 
     if op.action is RepairOperationType.SHIFT_TIME:
-        item_id = op.item_id or ""
+        item_id = _resolve_item_alias(op.item_id or "", item_id_map)
         found = _find_item(days, item_id)
         if found is None:
             warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
@@ -355,21 +442,33 @@ def _apply_operation(
         )
         if candidate is None:
             return False
-        item_id = op.item_id or ""
+        original_item_id = op.item_id or ""
+        item_id = _resolve_item_alias(original_item_id, item_id_map)
         found = _find_item(days, item_id)
         if found is None:
-            warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
+            warnings.append(f"修复操作 {index} 找不到行程项: {original_item_id}")
             return False
         day_index, item_index = found
         day = days[day_index]
         item = day.items[item_index]
+        start_at = item.start_at
+        end_at = item.end_at
+        if item.kind is ItineraryItemType.TRANSPORT:
+            start_at, end_at = _transport_times(day, item, candidate)
+        new_item_id = _new_item_id(
+            days,
+            candidate,
+            item.kind,
+            next_revision=next_revision,
+            current_item_id=item.item_id,
+        )
         replacement = _item_from_candidate(
             candidate,
-            item_id=item.item_id,
+            item_id=new_item_id,
             kind=item.kind,
             title=candidate.name,
-            start_at=item.start_at,
-            end_at=item.end_at,
+            start_at=start_at,
+            end_at=end_at,
             city=candidate.city or item.city,
         )
         updated = replacement.model_copy(
@@ -378,6 +477,9 @@ def _apply_operation(
         days[day_index] = day.model_copy(
             update={"items": _day_items_with(day, index=item_index, item=updated)}
         )
+        item_id_map[original_item_id] = new_item_id
+        item_id_map[item_id] = new_item_id
+        _remap_transit_legs(days, item_id, new_item_id)
         return True
 
     if op.action is RepairOperationType.ADD_ITEM:
@@ -412,13 +514,12 @@ def _apply_operation(
             warnings.append(f"修复操作 {index} 的结束时间早于开始时间")
             return False
         kind = op.kind or _kind_for_candidate(candidate)
-        base_id = f"repair-{candidate.external_id}-{kind.value}"
-        existing_ids = {item.item_id for day_item in days for item in day_item.items}
-        item_id = base_id
-        suffix = 2
-        while item_id in existing_ids:
-            item_id = f"{base_id}-{suffix}"
-            suffix += 1
+        item_id = _new_item_id(
+            days,
+            candidate,
+            kind,
+            next_revision=next_revision,
+        )
         added = _item_from_candidate(
             candidate,
             item_id=item_id,
@@ -434,7 +535,7 @@ def _apply_operation(
         return True
 
     if op.action is RepairOperationType.REMOVE_ITEM:
-        item_id = op.item_id or ""
+        item_id = _resolve_item_alias(op.item_id or "", item_id_map)
         found = _find_item(days, item_id)
         if found is None:
             warnings.append(f"修复操作 {index} 找不到行程项: {item_id}")
@@ -502,7 +603,8 @@ def _apply_operation(
         if not note:
             return False
         if op.item_id:
-            found = _find_item(days, op.item_id)
+            resolved_item_id = _resolve_item_alias(op.item_id, item_id_map)
+            found = _find_item(days, resolved_item_id)
             if found is None:
                 warnings.append(f"修复操作 {index} 找不到行程项: {op.item_id}")
                 return False
@@ -551,6 +653,7 @@ def apply_repair_proposal(
     candidate_by_ref = _candidate_index(candidates)
     pending_notes: list[str] = []
     warnings: list[str] = []
+    item_id_map: dict[str, str] = {}
     applied = 0
     for index, operation in enumerate(proposal.operations, start=1):
         try:
@@ -562,6 +665,8 @@ def apply_repair_proposal(
                 evidence_by_id=evidence_by_id,
                 pending_notes=pending_notes,
                 warnings=warnings,
+                item_id_map=item_id_map,
+                next_revision=next_revision,
             ):
                 applied += 1
         except Exception as exc:  # noqa: BLE001 - invalid proposal must not crash graph
@@ -574,8 +679,17 @@ def apply_repair_proposal(
         )
     draft = itinerary.model_copy(update={"days": days})
     budget = _rebuild_budget(draft, request, task)
-    pending = list(draft.pending_confirmations)
+    date_range = draft.date_range or request.constraints.date_range or task.date_range
+    risks, pending = build_risks_and_pending(
+        days,
+        evidence,
+        evidence_by_id,
+        budget=budget,
+        date_range=date_range,
+    )
     for note in pending_notes:
+        if note not in risks:
+            risks.append(note)
         if note not in pending:
             pending.append(note)
     updated = itinerary.model_copy(
@@ -583,7 +697,8 @@ def apply_repair_proposal(
             "revision": next_revision,
             "days": days,
             "budget": budget,
-            "pending_confirmations": pending,
+            "risks": risks,
+            "pending_confirmations": pending[:10],
             "change_reason": change_reason or proposal.summary or "ReAct 定向修复",
             "generated_at": utc_now(),
         }

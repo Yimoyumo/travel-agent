@@ -8,11 +8,9 @@ from travel_agent.domain.models import (
     ApprovalState,
     Candidate,
     Evidence,
-    EvidenceGap,
     Itinerary,
     RuntimeState,
     TravelRequest,
-    ValidationIssue,
     ValidationReport,
 )
 from travel_agent.domain.protocols import ResearchTask
@@ -62,47 +60,20 @@ def merge_by_provider_external_id(
     return list(merged.values())
 
 
-def _merge_issues(
-    current: list[ValidationIssue], new: list[ValidationIssue]
-) -> list[ValidationIssue]:
-    merged: dict[tuple[str, str], ValidationIssue] = {}
-    for issue in [*current, *new]:
-        merged[issue.key] = issue
-    return list(merged.values())
-
-
-def _merge_gaps(current: list[EvidenceGap], new: list[EvidenceGap]) -> list[EvidenceGap]:
-    merged: dict[tuple[str, str], EvidenceGap] = {}
-    for gap in [*current, *new]:
-        merged[gap.key] = gap
-    return list(merged.values())
-
-
 def merge_by_issue_code_and_item_id(
     current: ValidationReport | None, new: ValidationReport | None
 ) -> ValidationReport | None:
-    """Overwrite report metadata and merge problems by (code, item_id)."""
+    """Replace the validation report with the latest complete review result.
 
-    if current is None:
-        return new
+    A validation pass always evaluates the complete current itinerary, so old
+    hard errors and gaps may describe issues that a repair has already fixed.
+    Returning the newest report prevents resolved findings from lingering in
+    shared graph state and blocking downstream nodes incorrectly.
+    """
+
     if new is None:
         return current
-
-    hard_errors = _merge_issues(current.hard_errors, new.hard_errors)
-    warnings = _merge_issues(current.warnings, new.warnings)
-
-    new_error_keys = {issue.key for issue in new.hard_errors}
-    new_warning_keys = {issue.key for issue in new.warnings} - new_error_keys
-    warnings = [issue for issue in warnings if issue.key not in new_error_keys]
-    hard_errors = [issue for issue in hard_errors if issue.key not in new_warning_keys]
-
-    return new.model_copy(
-        update={
-            "hard_errors": hard_errors,
-            "warnings": warnings,
-            "evidence_gaps": _merge_gaps(current.evidence_gaps, new.evidence_gaps),
-        }
-    )
+    return new
 
 
 def merge_runtime(current: RuntimeState, new: RuntimeState) -> RuntimeState:

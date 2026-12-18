@@ -417,6 +417,7 @@ class NodeTrace(DomainModel):
     event: str = "completed"
     timestamp: datetime = Field(default_factory=utc_now)
     detail: str | None = None
+    error_layers: list[ErrorLayer] = Field(default_factory=list)
 
 
 class Metrics(DomainModel):

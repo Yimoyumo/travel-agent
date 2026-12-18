@@ -307,7 +307,8 @@ def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
     day1_items = itinerary.days[0].items
     assert len(day1_items) == 2
     attraction = day1_items[0]
-    assert attraction.item_id == "attraction-1"
+    assert attraction.item_id == "repair-2-attraction-B0MUSEUM"
+    assert "attraction-1" not in attraction.item_id
     assert attraction.title == "杭州博物馆"
     assert attraction.evidence_ids == ["ev-museum"]
     assert attraction.cost_known is True
@@ -326,6 +327,98 @@ def test_apply_repair_proposal_replaces_adds_and_rebuilds_budget() -> None:
     assert backup.evidence_ids == ["ev-museum"]
     assert itinerary.budget.total == 500.0
     assert itinerary.budget.limit == 5000.0
+
+
+def test_apply_repair_proposal_replaces_transport_identity_times_and_reminders() -> None:
+    itinerary = _itinerary()
+    old_item_id = "transport-1-C2403-上海虹桥-杭州西-06:42"
+    old_transport = ItineraryItem(
+        item_id=old_item_id,
+        kind=ItineraryItemType.TRANSPORT,
+        title="C2403",
+        start_at=datetime(2026, 12, 20, 6, 42, tzinfo=CHINA_TZ),
+        end_at=datetime(2026, 12, 20, 8, 7, tzinfo=CHINA_TZ),
+        city="杭州",
+        location="上海虹桥 06:42 → 杭州西 08:07",
+        provider="12306",
+        external_id="C2403-上海虹桥-杭州西-06:42",
+        evidence_ids=["ev-old-attraction"],
+        information_status=InformationStatus.LIVE_VERIFIED,
+    )
+    day1 = itinerary.days[0].model_copy(
+        update={"items": [old_transport, *itinerary.days[0].items]}
+    )
+    old_risk = "城际交通票价、余票及座席信息待确认，请以 12306 或承运方为准：C2403"
+    itinerary = itinerary.model_copy(
+        update={
+            "days": [day1, itinerary.days[1]],
+            "risks": [old_risk],
+            "pending_confirmations": [old_risk],
+        }
+    )
+    train_evidence = Evidence(
+        evidence_id="ev-train-g3091",
+        provider="12306",
+        capability=Capability.TRAIN,
+        status=EvidenceStatus.LIVE,
+        data={
+            "id": "G3091-上海虹桥-杭州西-06:20",
+            "name": "G3091",
+            "summary": "上海虹桥 06:20 → 杭州西 08:07",
+            "departure_time": "06:20",
+            "arrival_time": "08:07",
+        },
+        title="G3091",
+    )
+    train_candidate = Candidate(
+        provider="12306",
+        external_id="G3091-上海虹桥-杭州西-06:20",
+        category=CandidateType.INTERCITY_TRANSPORT,
+        name="G3091",
+        city="杭州",
+        summary="上海虹桥 06:20 → 杭州西 08:07",
+        information_status=InformationStatus.LIVE_VERIFIED,
+        evidence_ids=["ev-train-g3091"],
+        data={"departure_time": "06:20", "arrival_time": "08:07"},
+    )
+    proposal = RepairProposal(
+        operations=[
+            RepairOperation(
+                action=RepairOperationType.REPLACE_ITEM,
+                item_id=old_item_id,
+                candidate_ref="12306:G3091-上海虹桥-杭州西-06:20",
+            )
+        ]
+    )
+
+    application = apply_repair_proposal(
+        proposal,
+        itinerary=itinerary,
+        evidence=[*_evidence(), train_evidence],
+        candidates=[*_candidates(), train_candidate],
+        request=_request(),
+        task=_task(),
+        next_revision=2,
+    )
+
+    assert application.applied_operations == 1
+    updated = application.itinerary
+    updated_transport = updated.days[0].items[0]
+    assert updated_transport.item_id == "repair-2-transport-G3091-上海虹桥-杭州西-06:20"
+    assert "C2403" not in updated_transport.item_id
+    assert updated_transport.title == "G3091"
+    assert updated_transport.external_id == "G3091-上海虹桥-杭州西-06:20"
+    assert updated_transport.start_at.astimezone(CHINA_TZ).strftime("%H:%M") == "06:20"
+    assert updated_transport.end_at is not None
+    assert updated_transport.end_at.astimezone(CHINA_TZ).strftime("%H:%M") == "08:07"
+    assert updated_transport.location == "上海虹桥 06:20 → 杭州西 08:07"
+    assert old_risk not in updated.risks
+    assert old_risk not in updated.pending_confirmations
+    assert any("G3091" in risk for risk in updated.risks)
+    budget_transport = [
+        line for line in updated.budget.lines if line.source_item_id == updated_transport.item_id
+    ]
+    assert budget_transport and budget_transport[0].category.value == "transportation"
 
 
 def test_apply_repair_proposal_rejects_unknown_candidate_and_missing_evidence() -> None:

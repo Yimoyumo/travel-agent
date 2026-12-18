@@ -48,6 +48,7 @@ class ValidateNodes(GraphNodeContext):
                 ],
             )
         current = state.get("runtime") or RuntimeState()
+        issue_layers = [issue.layer for issue in report.hard_errors]
         if report.status is ValidationStatus.PASS:
             runtime = self._runtime(
                 state,
@@ -57,6 +58,7 @@ class ValidateNodes(GraphNodeContext):
                 progress=0.7,
                 revision=report.revision,
                 detail="validation pass",
+                error_layers=issue_layers,
             )
         elif (
             report.status is ValidationStatus.NEEDS_REPAIR
@@ -71,6 +73,7 @@ class ValidateNodes(GraphNodeContext):
                 revision=report.revision,
                 event="needs_repair",
                 detail="; ".join(report.suggested_actions[:2]),
+                error_layers=issue_layers,
             )
         else:
             runtime = self._runtime(
@@ -86,6 +89,7 @@ class ValidateNodes(GraphNodeContext):
                     if report.status is ValidationStatus.BLOCKED
                     else "达到自动修复上限"
                 ),
+                error_layers=issue_layers,
             )
         return ParentState(validation=report, runtime=runtime)
 

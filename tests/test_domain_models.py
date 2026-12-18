@@ -387,7 +387,7 @@ def test_merge_by_provider_external_id_deduplicates_and_unions_evidence() -> Non
     assert merged[0].evidence_ids == ["ev-1", "ev-3"]
 
 
-def test_merge_validation_merges_issues_by_code_and_item_id() -> None:
+def test_merge_validation_replaces_report_with_latest_review() -> None:
     old_report = ValidationReport(
         status=ValidationStatus.PASS,
         revision=1,
@@ -432,13 +432,12 @@ def test_merge_validation_merges_issues_by_code_and_item_id() -> None:
     assert merged.reviewed_at == _dt(10)
     assert merged.suggested_actions == ["调整西湖时间", "补查门票"]
     assert [issue.code for issue in merged.hard_errors] == [
-        "budget_overrun",
         "time_conflict",
         "missing_ticket",
     ]
-    assert merged.hard_errors[1].message == "时间重叠"
+    assert merged.hard_errors[0].message == "时间重叠"
     assert [issue.code for issue in merged.warnings] == ["long_walk"]
-    assert [gap.item_id for gap in merged.evidence_gaps] == ["item-2", "item-1"]
+    assert [gap.item_id for gap in merged.evidence_gaps] == ["item-1"]
     assert merge_by_issue_code_and_item_id(None, new_report) == new_report
     assert merge_by_issue_code_and_item_id(old_report, None) == old_report
 

@@ -119,16 +119,65 @@ class ExtractedConstraints(DomainModel):
 
     model_config = ConfigDict(extra="ignore")
 
-    origin: str | None = None
-    destinations: list[str] = Field(default_factory=list)
-    date_range: DateRange | None = None
-    travelers: int | None = Field(default=None, ge=1)
-    trip_days: int | None = Field(default=None, ge=1)
-    budget_range: BudgetRange | None = None
-    intercity_transport: IntercityTransportPreference | None = None
-    local_transport: LocalTransportPreference | None = None
-    interests: list[str] = Field(default_factory=list)
-    pace: Pace | None = None
+    origin: str | None = Field(
+        default=None,
+        description=(
+            "Departure city/region explicitly stated by the user; never infer from landmarks."
+        ),
+    )
+    destinations: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Destination cities/regions in user order; exclude attractions, hotels or stations."
+        ),
+    )
+    date_range: DateRange | None = Field(
+        default=None,
+        description=(
+            "Inclusive trip date range. Derive end_date only from explicit start date plus "
+            "explicit day count; leave null when ambiguous."
+        ),
+    )
+    travelers: int | None = Field(
+        default=None,
+        ge=1,
+        description="Total number of travelers explicitly stated by the user.",
+    )
+    trip_days: int | None = Field(
+        default=None,
+        ge=1,
+        description=(
+            "Total trip days including both start and end dates; must match date_range.days."
+        ),
+    )
+    budget_range: BudgetRange | None = Field(
+        default=None,
+        description=(
+            "Total trip budget range (not per-person or per-night); CNY unless stated otherwise."
+        ),
+    )
+    intercity_transport: IntercityTransportPreference | None = Field(
+        default=None,
+        description=(
+            "Explicit intercity transport preference: train for 高铁/动车/火车, flight for 飞机, "
+            "bus for 大巴, car for 自驾; null when unspecified."
+        ),
+    )
+    local_transport: LocalTransportPreference | None = Field(
+        default=None,
+        description="Explicit local transport preference; null when unspecified.",
+    )
+    interests: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Explicit user interests using their original wording (e.g. 自然风光, 博物馆, 美食); "
+            "do not generalize to 景点 or include pace words."
+        ),
+    )
+    pace: Pace | None = Field(
+        default=None,
+        description="Explicit pace preference: relaxed, balanced, packed; null when unspecified.",
+    )
 
     @model_validator(mode="before")
     @classmethod

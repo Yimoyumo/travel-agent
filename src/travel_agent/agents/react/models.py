@@ -22,10 +22,24 @@ class ReactActionType(StrEnum):
 class ReactAction(DomainModel):
     """Structured decision emitted by the ReAct model."""
 
-    action: ReactActionType
-    tool_name: str | None = None
-    params: dict[str, Any] = Field(default_factory=dict)
-    reason: str = ""
+    action: ReactActionType = Field(
+        description=(
+            "tool_call to invoke one tool from the available list; finish when evidence is "
+            "sufficient or further calls cannot help."
+        ),
+    )
+    tool_name: str | None = Field(
+        default=None,
+        description="Exact tool name copied from the available tools list; required for tool_call.",
+    )
+    params: dict[str, Any] = Field(
+        default_factory=dict,
+        description="Tool arguments matching the selected tool's JSON schema exactly.",
+    )
+    reason: str = Field(
+        default="",
+        description="Concise Chinese justification, including why stopping when action is finish.",
+    )
 
     @model_validator(mode="after")
     def validate_tool_action(self) -> ReactAction:

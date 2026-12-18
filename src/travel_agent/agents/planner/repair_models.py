@@ -16,15 +16,50 @@ from travel_agent.domain.models import (
 class RepairOperation(DomainModel):
     """One bounded, deterministically validated itinerary edit."""
 
-    action: RepairOperationType
-    item_id: str | None = None
-    day: int | None = Field(default=None, ge=1)
-    start_time: str | None = None
-    end_time: str | None = None
-    candidate_ref: str | None = None
-    kind: ItineraryItemType | None = None
-    note: str | None = None
-    reason: str = ""
+    action: RepairOperationType = Field(
+        description=(
+            "One supported repair operation: shift_time, replace_item, add_item, remove_item, "
+            "add_weather_backup or add_note."
+        ),
+    )
+    item_id: str | None = Field(
+        default=None,
+        description="Existing itinerary item_id to modify or remove; never invent an id.",
+    )
+    day: int | None = Field(
+        default=None,
+        ge=1,
+        description="1-based trip day number; required for add_item and add_weather_backup.",
+    )
+    start_time: str | None = Field(
+        default=None,
+        description=(
+            "Start time in HH:MM (Asia/Shanghai local time); required for shift_time and add_item."
+        ),
+    )
+    end_time: str | None = Field(
+        default=None,
+        description="Optional end time in HH:MM for shift_time or add_item.",
+    )
+    candidate_ref: str | None = Field(
+        default=None,
+        description="Exact provider:external_id reference copied from the candidate list.",
+    )
+    kind: ItineraryItemType | None = Field(
+        default=None,
+        description="Kind for add_item; omit for operations that preserve an existing item kind.",
+    )
+    note: str | None = Field(
+        default=None,
+        description=(
+            "Concise Chinese note without internal provider refs or repair narration; "
+            "required for add_note."
+        ),
+    )
+    reason: str = Field(
+        default="",
+        description="One concise Chinese sentence explaining the factual basis for this operation.",
+    )
 
     @model_validator(mode="after")
     def validate_required_fields(self) -> RepairOperation:
@@ -56,8 +91,14 @@ class RepairOperation(DomainModel):
 class RepairProposal(DomainModel):
     """Model-produced repair plan applied by deterministic code."""
 
-    summary: str = ""
-    operations: list[RepairOperation] = Field(default_factory=list)
+    summary: str = Field(
+        default="",
+        description="One concise Chinese sentence summarizing the minimal repair.",
+    )
+    operations: list[RepairOperation] = Field(
+        default_factory=list,
+        description="Ordered minimal repairs; empty when no safe repair is available.",
+    )
 
 
 class RepairOutcome(DomainModel):

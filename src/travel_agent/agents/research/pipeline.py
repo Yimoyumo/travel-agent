@@ -65,8 +65,14 @@ class PipelineMixin(PlanningMixin):
         detail_evidence_by_request: dict[str, list[Evidence]] = {}
         success_count = 0
 
+        needs_hotel = Capability.HOTEL in first_phase_caps
+        initial_first_caps = [
+            capability
+            for capability in first_phase_caps
+            if capability is not Capability.HOTEL
+        ]
         first_calls, missing_first = self._plan_calls_for_capabilities(
-            first_phase_caps,
+            initial_first_caps,
             task,
         )
         for capability in missing_first:
@@ -191,6 +197,36 @@ class PipelineMixin(PlanningMixin):
         for call, result in zip(first_calls, first_results, strict=True):
             consume(call, result)
         private.planned_calls = len(first_calls)
+
+        if needs_hotel:
+            hotel_calls, missing_hotel = self._plan_hotel_calls(task, poi_candidates)
+            for capability in missing_hotel:
+                self._record_failure(
+                    capability,
+                    failures,
+                    failed_capabilities,
+                    private,
+                    f"能力 {capability.value} 没有已注册的只读工具",
+                )
+            if len(hotel_calls) > remaining_budget:
+                private.warnings.append(
+                    f"酒店查询共 {len(hotel_calls)} 次调用，已按剩余工具预算裁剪为 "
+                    f"{remaining_budget} 次"
+                )
+                hotel_calls = hotel_calls[:remaining_budget]
+            remaining_budget -= len(hotel_calls)
+            private.planned_calls += len(hotel_calls)
+            if hotel_calls:
+                hotel_results = await asyncio.gather(
+                    *(
+                        self.gateway.execute(call.tool_name, call.params, tool_context)
+                        for call in hotel_calls
+                    )
+                )
+            else:
+                hotel_results = []
+            for call, result in zip(hotel_calls, hotel_results, strict=True):
+                consume(call, result)
 
         has_poi_detail = Capability.POI_DETAIL in second_phase_caps
         other_second_phase_caps = [

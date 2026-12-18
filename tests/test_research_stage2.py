@@ -403,3 +403,69 @@ async def test_research_second_phase_respects_budget_for_new_capabilities() -> N
         "第二阶段查询共 2 次调用，已按剩余工具预算裁剪为 0 次" in warning
         for warning in result.warnings
     )
+
+
+async def test_research_plans_hotel_search_with_top_attraction_name() -> None:
+    fetched_at = datetime(2026, 12, 15, 11, 0, tzinfo=UTC)
+    envelope = _poi_envelope(
+        {
+            "pois": [
+                {
+                    "id": "B0POI001",
+                    "name": "西湖",
+                    "location": "120.15,30.28",
+                    "city": "杭州",
+                }
+            ]
+        },
+        fetched_at=fetched_at,
+    )
+    poi_tool = _poi_tool(envelope)
+    hotel_tool = make_fake_tool(
+        name="search-hotels",
+        capability=Capability.HOTEL,
+        properties={
+            "city": {"type": "string"},
+            "check_in": {"type": "string"},
+            "check_out": {"type": "string"},
+            "guests": {"type": "integer"},
+            "poi_name": {"type": "string"},
+            "sort": {"type": "string"},
+        },
+        required=["city", "check_in", "check_out"],
+        default_response={
+            "hotels": [
+                {
+                    "hotel_id": "H1",
+                    "hotel_name": "西湖酒店",
+                    "price": 180,
+                    "city": "杭州",
+                    "longitude": "120.15",
+                    "latitude": "30.25",
+                    "rating": "4.7",
+                    "star": "舒适型",
+                }
+            ]
+        },
+        max_retries=0,
+    )
+    task = _stage2_task([Capability.POI, Capability.HOTEL], interests=["自然风光"])
+    gateway = _gateway(poi_tool, hotel_tool)
+
+    result = await ResearchAgent(gateway).run(task)
+
+    assert result.status is ResearchStatus.SUCCESS
+    assert hotel_tool.call_count == 1
+    assert hotel_tool.calls[0][0] == {
+        "city": "杭州",
+        "check_in": "2026-12-20",
+        "check_out": "2026-12-24",
+        "guests": 2,
+        "poi_name": "西湖",
+        "sort": "distance_asc",
+    }
+    hotel_candidates = [
+        candidate for candidate in result.candidates if candidate.category.value == "hotel"
+    ]
+    assert hotel_candidates and hotel_candidates[0].name == "西湖酒店"
+    assert hotel_candidates[0].data["rating"] == "4.7"

@@ -8,6 +8,12 @@ from typing import Any
 from test_llm_integration import FakeChatModel
 
 from travel_agent.agents.planner.repair_agent import RepairAgent
+from travel_agent.agents.planner.repair_agent import (
+    _summarize_candidates as summarize_repair_candidates,
+)
+from travel_agent.agents.planner.repair_agent import (
+    _summarize_evidence as summarize_repair_evidence,
+)
 from travel_agent.agents.planner.repair_models import (
     RepairOperation,
     RepairProposal,
@@ -692,6 +698,8 @@ async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
             "check_in": {"type": "string"},
             "check_out": {"type": "string"},
             "guests": {"type": "integer"},
+            "poi_name": {"type": "string"},
+            "sort": {"type": "string"},
         },
         required=["city", "check_in", "check_out", "guests"],
         default_response={
@@ -779,6 +787,8 @@ async def test_repair_agent_pre_queries_hotel_and_indoor_candidates() -> None:
         "check_in": "2026-12-20",
         "check_out": "2026-12-21",
         "guests": 2,
+        "poi_name": "伍公山",
+        "sort": "distance_asc",
     }
     poi_tool_params = poi_tool.calls[0][0]
     assert poi_tool_params == {"city": "杭州", "keyword": "博物馆"}
@@ -827,3 +837,56 @@ async def test_repair_agent_returns_none_when_proposal_is_empty_or_invalid() -> 
     )
 
     assert outcome is None
+
+
+def test_repair_prompt_context_summarizes_candidate_and_evidence_facts() -> None:
+    hotel = Candidate(
+        provider="fliggy",
+        external_id="H-VIEW",
+        category=CandidateType.HOTEL,
+        name="湖滨酒店",
+        city="杭州",
+        price=180.0,
+        information_status=InformationStatus.LIVE_VERIFIED,
+        evidence_ids=["ev-hotel"],
+        data={
+            "price_basis": "lowest_room_type_price",
+            "address": "杭州市上城区湖滨路1号",
+            "interestsPoi": "近西湖",
+            "city": "杭州",
+        },
+    )
+    candidate_text = summarize_repair_candidates([hotel])
+    assert "fliggy:H-VIEW" in candidate_text
+    assert "价格口径=最低价房型起价" in candidate_text
+    assert "地址=杭州市上城区湖滨路1号" in candidate_text
+    assert "区位/类型=近西湖" in candidate_text
+
+    evidence = [
+        Evidence(
+            evidence_id="ev-poi",
+            provider="amap",
+            capability=Capability.POI,
+            title="南宋德寿宫遗址博物馆",
+            status=EvidenceStatus.LIVE,
+            data={
+                "name": "南宋德寿宫遗址博物馆",
+                "opening_hours": "09:30-17:00",
+                "price": 0,
+            },
+        ),
+        Evidence(
+            evidence_id="ev-train",
+            provider="12306",
+            capability=Capability.TRAIN,
+            title="G7301",
+            status=EvidenceStatus.LIVE,
+            data={"price": 73, "余票": {"二等座": "有", "一等座": "14"}, "历时": "1小时"},
+        ),
+    ]
+    evidence_text = summarize_repair_evidence(evidence)
+    assert "ev-poi" in evidence_text
+    assert "开放时间=09:30-17:00" in evidence_text
+    assert "ev-train" in evidence_text
+    assert "余票=二等座=有,一等座=14" in evidence_text
+    assert "历时=1小时" in evidence_text

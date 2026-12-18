@@ -232,7 +232,6 @@ class GapLoopMixin(ResearchAgentBase):
             return RESEARCH_GAP_REACT.render(
                 goal=state.goal,
                 request=task_summary,
-                task=goal,
                 gaps=json.dumps(state.gaps, ensure_ascii=False),
                 candidates=_summarize_candidates(
                     [*existing_candidates, *state.candidates]

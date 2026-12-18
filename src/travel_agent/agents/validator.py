@@ -47,17 +47,40 @@ from travel_agent.services.weather import (
 class SemanticFinding(DomainModel):
     """One independent semantic-review finding."""
 
-    code: str = Field(min_length=1)
-    message: str = Field(min_length=1)
-    severity: str = "warning"
-    item_id: str | None = None
-    suggested_fix: str | None = None
+    code: str = Field(
+        min_length=1,
+        description="Short stable snake_case issue category, e.g. hotel_far_from_sights.",
+    )
+    message: str = Field(
+        min_length=1,
+        description="Chinese finding naming the object/date/evidence basis and concrete impact.",
+    )
+    severity: str = Field(
+        default="warning",
+        description=(
+            "hard for hard-constraint violation or critical missing/infeasible fact; "
+            "warning otherwise."
+        ),
+    )
+    item_id: str | None = Field(
+        default=None,
+        description=(
+            "Existing itinerary item_id or day:N when the issue is localized; otherwise null."
+        ),
+    )
+    suggested_fix: str | None = Field(
+        default=None,
+        description="Minimal actionable repair instruction in Chinese; do not invent evidence.",
+    )
 
 
 class SemanticReviewOutput(DomainModel):
     """Structured output requested from an optional review model."""
 
-    findings: list[SemanticFinding] = Field(default_factory=list)
+    findings: list[SemanticFinding] = Field(
+        default_factory=list,
+        description="Deduplicated findings; return an empty list when no real issue exists.",
+    )
 
 
 class ValidatorPrivateState(DomainModel):

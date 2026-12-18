@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 from langchain_core.language_models.chat_models import BaseChatModel
@@ -46,6 +46,33 @@ from travel_agent.tools.base import SideEffectLevel, ToolContext
 from travel_agent.tools.gateway import ToolGateway
 
 
+def _clip_summary_text(value: object, limit: int = 80) -> str:
+    """Return compact single-line text for prompt context summaries."""
+
+    if isinstance(value, (list, tuple)):
+        value = "、".join(
+            str(item)
+            for item in value
+            if isinstance(item, (str, int, float)) and not isinstance(item, bool)
+        )
+    if not isinstance(value, (str, int, float)) or isinstance(value, bool):
+        return ""
+    text = " ".join(str(value).split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rstrip() + "…"
+
+
+def _first_data_text(data: Mapping[str, Any], keys: Sequence[str]) -> str:
+    """Return the first non-empty scalar string from data keys."""
+
+    for key in keys:
+        text = _clip_summary_text(data.get(key), 80)
+        if text:
+            return text
+    return ""
+
+
 def _summarize_candidates(
     candidates: Sequence[Candidate],
     *,
@@ -56,12 +83,52 @@ def _summarize_candidates(
     lines: list[str] = []
     for candidate in candidates[:limit]:
         price = "待确认" if candidate.price is None else f"{candidate.price:g}"
-        address = candidate.data.get("address")
-        extra = f" | 地址={address}" if isinstance(address, str) and address.strip() else ""
-        lines.append(
-            f"{candidate.provider}:{candidate.external_id} | {candidate.category.value} | "
-            f"{candidate.name} | 价格={price}{extra}"
+        parts = [
+            f"{candidate.provider}:{candidate.external_id}",
+            candidate.category.value,
+            candidate.name,
+            f"价格={price}",
+        ]
+        city = candidate.city or _first_data_text(candidate.data, ("city", "city_name"))
+        if city:
+            parts.append(f"城市={_clip_summary_text(city, 30)}")
+        price_basis = _first_data_text(candidate.data, ("price_basis",))
+        if price_basis:
+            if price_basis == "lowest_room_type_price":
+                parts.append("价格口径=最低价房型起价(待核实整间/人数/含税)")
+            else:
+                parts.append(f"价格口径={price_basis}")
+        opening = _first_data_text(
+            candidate.data,
+            ("opening_hours", "opentime2", "open_time", "opening_hours_text", "营业时间"),
         )
+        if opening:
+            parts.append(f"开放时间={opening}")
+        address = _first_data_text(candidate.data, ("address", "formatted_address"))
+        if address:
+            parts.append(f"地址={address}")
+        keyword = _first_data_text(candidate.data, ("keyword",))
+        if keyword:
+            parts.append(f"关键词={keyword}")
+        nearby = _first_data_text(candidate.data, ("interestsPoi", "business_area", "star"))
+        if nearby:
+            parts.append(f"区位/类型={nearby}")
+        rating = _first_data_text(candidate.data, ("rating", "rate", "score"))
+        if rating:
+            parts.append(f"评分={rating}")
+        star = _first_data_text(candidate.data, ("star", "hotel_star"))
+        if star and star not in nearby:
+            parts.append(f"星级={star}")
+        distance = _first_data_text(candidate.data, ("distance", "distance_km", "distance_desc"))
+        if distance:
+            parts.append(f"距离={distance}")
+        tags = _first_data_text(candidate.data, ("tags", "tag", "type", "typecode_name"))
+        if tags and tags != nearby:
+            parts.append(f"标签={tags}")
+        summary = _first_data_text(candidate.data, ("summary", "description", "intro"))
+        if summary and summary != address:
+            parts.append(f"摘要={summary}")
+        lines.append(" | ".join(parts))
     if len(candidates) > limit:
         lines.append(f"... 其余 {len(candidates) - limit} 个候选省略")
     return "\n".join(lines) or "无"
@@ -91,11 +158,75 @@ def _weather_evidence_detail(item: Evidence) -> str:
         description = f"{day_text}/{night_text}"
     else:
         description = day_text or night_text
-    return " ".join(part for part in (str(date_text).strip(), description) if part)
+    high = _first_data_text(data, ("daytemp", "daytemp_float"))
+    low = _first_data_text(data, ("nighttemp", "nighttemp_float"))
+    temp_text = ""
+    if high or low:
+        temp_text = f"{high or '?'}~{low or '?'}℃"
+    wind = " ".join(
+        part
+        for part in (
+            _first_data_text(data, ("daywind", "nightwind")),
+            _first_data_text(data, ("daypower", "nightpower")),
+        )
+        if part
+    )
+    return " ".join(
+        part
+        for part in (str(date_text).strip(), description, temp_text, wind)
+        if part
+    )
+
+
+def _non_weather_evidence_detail(data: Mapping[str, Any]) -> str:
+    """Extract compact actionable facts from non-weather evidence payloads."""
+
+    facts: list[str] = []
+    name = _first_data_text(data, ("name", "title", "hotel_name"))
+    if name:
+        facts.append(f"名称={name}")
+    place_type = _first_data_text(data, ("type", "typecode_name", "category"))
+    if place_type:
+        facts.append(f"类型={place_type}")
+    rating = _first_data_text(data, ("rating", "rate", "score"))
+    if rating:
+        facts.append(f"评分={rating}")
+    address = _first_data_text(data, ("address", "formatted_address"))
+    if address:
+        facts.append(f"地址={address}")
+    opening = _first_data_text(
+        data,
+        ("opening_hours", "opentime2", "open_time", "opening_hours_text", "营业时间"),
+    )
+    if opening:
+        facts.append(f"开放时间={opening}")
+    if "price" in data and data.get("price") not in (None, ""):
+        price = _clip_summary_text(data.get("price"), 40)
+        basis = _clip_summary_text(data.get("price_basis"), 40)
+        basis_text = f"({basis})" if basis else ""
+        if price:
+            facts.append(f"价格={price}{basis_text}")
+    if "cost" in data and data.get("cost") not in (None, ""):
+        cost = _clip_summary_text(data.get("cost"), 40)
+        if cost:
+            facts.append(f"费用={cost}")
+    seats = data.get("余票")
+    if isinstance(seats, Mapping) and seats:
+        available = [
+            f"{seat}={_clip_summary_text(count, 20)}"
+            for seat, count in list(seats.items())[:4]
+            if count not in (None, "", "无", 0, "0")
+        ]
+        if available:
+            facts.append("余票=" + ",".join(available))
+    duration = _clip_summary_text(data.get("历时"), 40)
+    if duration:
+        facts.append(f"历时={duration}")
+    return "; ".join(facts)
 
 
 def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str:
-    """Serialize evidence ids and titles, prioritizing weather forecasts."""
+    """Serialize evidence ids, titles and key facts, prioritizing weather."""
 
     weather_items = [
         item for item in evidence if item.capability is Capability.WEATHER
@@ -112,14 +243,16 @@ def _summarize_evidence(evidence: Sequence[Evidence], *, limit: int = 60) -> str
     selected = [*weather_items, *other_items[: max(0, limit - len(weather_items))]]
     lines: list[str] = []
     for item in selected:
-        title = item.title or ""
+        title = item.title or _first_data_text(item.data, ("name", "title"))
         if item.capability is Capability.WEATHER:
             detail = _weather_evidence_detail(item)
             lines.append(
                 f"{item.evidence_id} | {item.capability.value} | {title} | {detail}"
             )
         else:
-            lines.append(f"{item.evidence_id} | {item.capability.value} | {title}")
+            detail = _non_weather_evidence_detail(item.data)
+            base = f"{item.evidence_id} | {item.capability.value} | {title}"
+            lines.append(f"{base} | {detail}" if detail else base)
     remaining = len(evidence) - len(selected)
     if remaining > 0:
         lines.append(f"... 其余 {remaining} 条证据省略")
@@ -240,11 +373,11 @@ class RepairAgent:
                 gaps=json.dumps(state.gaps, ensure_ascii=False),
                 candidates=_summarize_candidates(
                     [*state.candidates, *candidates],
-                    limit=40,
+                    limit=60,
                 ),
                 evidence=_summarize_evidence(
                     [*state.evidence, *evidence],
-                    limit=30,
+                    limit=40,
                 ),
                 observations=_summarize_steps(state.steps),
                 tools=format_tools_for_prompt(state.available_tools),
@@ -311,17 +444,31 @@ class RepairAgent:
             )
         )
         if wants_hotel and date_range is not None:
-            queries.append(
+            hotel_params: dict[str, Any] = {
+                "city": city,
+                "check_in": date_range.start_date.isoformat(),
+                "check_out": date_range.end_date.isoformat(),
+                "guests": travelers,
+            }
+            attraction_titles = [
+                item.title.strip()
+                for day in previous.days
+                for item in day.items
+                if item.kind in {ItineraryItemType.ATTRACTION, ItineraryItemType.TICKET}
+                and item.title.strip()
+            ]
+            nearby_attraction = next(
                 (
-                    Capability.HOTEL,
-                    {
-                        "city": city,
-                        "check_in": date_range.start_date.isoformat(),
-                        "check_out": date_range.end_date.isoformat(),
-                        "guests": travelers,
-                    },
-                )
+                    title
+                    for title in attraction_titles
+                    if title.casefold() in text
+                ),
+                attraction_titles[0] if attraction_titles else None,
             )
+            if nearby_attraction:
+                hotel_params["poi_name"] = nearby_attraction
+                hotel_params["sort"] = "distance_asc"
+            queries.append((Capability.HOTEL, hotel_params))
         wants_indoor = any(
             keyword in text
             for keyword in (

@@ -23,7 +23,7 @@ from travel_agent.prompts import (
 
 
 def test_prompt_registry_exposes_versioned_templates() -> None:
-    assert PROMPT_VERSION
+    assert PROMPT_VERSION == "travel-agent-prompts-v5"
     assert EVALUATION_PROMPT_VERSION == "evaluation-prompts-v1"
     assert set(PROMPTS) == {
         "planner.extract_constraints",
@@ -50,6 +50,9 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     extraction = PLANNER_EXTRACT_CONSTRAINTS.render(text="上海去杭州")
     assert "Planner Agent" in extraction
     assert "不要擅自补默认值" in extraction
+    assert "只填城市/地区级名称，不要填景点、酒店或车站" in extraction
+    assert "不要泛化成“景点”" in extraction
+    assert "宁可留空" in extraction
     assert "用户请求: 上海去杭州" in extraction
 
     review = VALIDATOR_SEMANTIC_REVIEW.render(
@@ -63,6 +66,9 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     assert "第三方攻略网页/文章" in review
     assert "最低价房型起价" in review
     assert "非雨天" in review
+    assert "提醒/待确认一致性" in review
+    assert "【严重级别校准】" in review
+    assert "交通偏好与车站一致性" in review
     assert '行程: {"trip_id":"trip-1"}' in review
     assert "用户请求: 无" in review
     assert "证据摘要: 天气预报: 2026-12-20 晴" in review
@@ -81,6 +87,15 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "受控 ReAct" in research_prompt
     assert "只读工具" in research_prompt
+    assert "【任务约束（目的地/日期/人数/兴趣/预算/交通）】{}" in research_prompt
+    assert "优先顺序" in research_prompt
+    assert "景点与酒店联合检索" in research_prompt
+    assert "景点和酒店放在一起考虑" in research_prompt
+    assert "搜索结果的信息可以多一点" in research_prompt
+    assert "让规划阶段筛选" in research_prompt
+    assert "优先找景点附近且合适的酒店" in research_prompt
+    assert "每轮只选择一个工具" in research_prompt
+    assert "最多换一个参数或备用工具重试一次" in research_prompt
     assert "第三方攻略网页/文章不能作为 weather_backups" in research_prompt
 
     repair_prompt = PLANNER_REPAIR_PROPOSAL.render(
@@ -93,6 +108,19 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "Repair Agent" in repair_prompt
     assert "candidate_ref" in repair_prompt
+    assert "【规划阶段注意事项（提出任何操作时都要同时考虑）】" in repair_prompt
+    assert "景点与酒店联动" in repair_prompt
+    assert "景点和酒店可以放在一起统筹考虑" in repair_prompt
+    assert "优先寻找景点附近且合适的酒店" in repair_prompt
+    assert "候选列表和证据摘要会提供较多搜索结果字段" in repair_prompt
+    assert "不要只看最低价或单一字段" in repair_prompt
+    assert "到站后到首个活动" in repair_prompt
+    assert "退房与行李寄存" in repair_prompt
+    assert "非雨天不要强行添加天气备选" in repair_prompt
+    assert "【修复总原则】" in repair_prompt
+    assert "【按问题类型的修复规则】" in repair_prompt
+    assert "不能与当天或全行程已有主行程项重复" in repair_prompt
+    assert "不要写修复过程" in repair_prompt
     assert "第三方攻略网页/文章不是有效天气备选" in repair_prompt
     assert "最低价房型起价" in repair_prompt
 
@@ -109,6 +137,10 @@ def test_prompt_templates_are_role_scoped_and_render_parameters() -> None:
     )
     assert "Repair Agent" in fact_prompt
     assert "只读补查" in fact_prompt
+    assert "【事实补查决策规则】" in fact_prompt
+    assert "景点和酒店可放在一起协同补查" in fact_prompt
+    assert "保留多个候选和完整字段" in fact_prompt
+    assert "不直接修改行程或预算" in fact_prompt
     assert "第三方攻略网页/文章不能作为 weather_backups" in fact_prompt
 
     with pytest.raises(ValueError, match="planner.extract_constraints"):

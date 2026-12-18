@@ -65,6 +65,74 @@ class PlanningMixin(ResearchAgentBase):
                 )
         return calls, missing
 
+    @staticmethod
+    def _top_poi_name_for_hotel(
+        poi_candidates: Sequence[Candidate],
+        city: str,
+        task: ResearchTask,
+    ) -> str | None:
+        """Pick the first relevant attraction name for nearby hotel search."""
+
+        city_candidates = [
+            candidate
+            for candidate in poi_candidates
+            if candidate.name.strip()
+            and (
+                not candidate.city
+                or candidate.city == city
+                or city in candidate.city
+                or candidate.city in city
+            )
+        ]
+        pool = city_candidates or [
+            candidate for candidate in poi_candidates if candidate.name.strip()
+        ]
+        if not pool:
+            return None
+        preferred_keywords = {
+            keyword.strip()
+            for keyword in task.interests
+            if isinstance(keyword, str) and keyword.strip()
+        }
+        if preferred_keywords:
+            preferred = [
+                candidate
+                for candidate in pool
+                if str(candidate.data.get("keyword") or "").strip() in preferred_keywords
+            ]
+            if preferred:
+                pool = preferred
+        return pool[0].name.strip()
+
+    def _plan_hotel_calls(
+        self,
+        task: ResearchTask,
+        poi_candidates: Sequence[Candidate],
+    ) -> tuple[list[_PlannedCall], list[Capability]]:
+        """Plan hotel queries after POIs are known, preferring nearby hotels."""
+
+        registered = self.gateway.registry.find_by_capability(Capability.HOTEL)
+        if not registered:
+            return [], [Capability.HOTEL]
+        tool = registered[0]
+        calls: list[_PlannedCall] = []
+        for base_params in self._desired_params(Capability.HOTEL, task):
+            params = dict(base_params)
+            city = params.get("city")
+            if isinstance(city, str) and city.strip():
+                poi_name = self._top_poi_name_for_hotel(poi_candidates, city, task)
+                if poi_name:
+                    params["poi_name"] = poi_name
+                    params["sort"] = "distance_asc"
+            calls.append(
+                _PlannedCall(
+                    capability=Capability.HOTEL,
+                    tool_name=tool.spec.name,
+                    params=_adapt_params(tool.spec, params),
+                )
+            )
+        return calls, []
+
     def _refresh_poi_candidates(
         self,
         poi_candidates: Sequence[Candidate],

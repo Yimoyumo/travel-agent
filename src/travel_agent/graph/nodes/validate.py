@@ -94,14 +94,12 @@ class ValidateNodes(GraphNodeContext):
                 detail="; ".join(report.suggested_actions[:2]),
                 error_layers=issue_layers,
             )
-        elif report.status is ValidationStatus.NEEDS_REPAIR and all(
-            issue.layer is ErrorLayer.SEMANTIC for issue in report.hard_errors
-        ):
-            # Only semantic issues may be waived by a human approval. Budget,
-            # scheduling and other deterministic hard gates stay blocking.
+        elif report.status is ValidationStatus.NEEDS_REPAIR:
+            # Never dead-end at the repair limit: unresolved hard constraints
+            # are surfaced for an explicit human decision instead of blocking.
             notice = (
                 f"已达到自动修复上限（{current.max_repairs} 轮），仍有 "
-                f"{len(report.hard_errors)} 个语义类硬约束问题未解决，"
+                f"{len(report.hard_errors)} 个硬约束问题未解决，"
                 "已自动放行至人工审批，请逐项确认后再决定是否批准。"
             )
             return ParentState(

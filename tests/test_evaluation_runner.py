@@ -92,7 +92,7 @@ def test_multi_agent_records_all_metrics_fields_and_error_layers(
     assert by_id["negative-02"].error_layer is ErrorLayer.SEMANTIC
     assert by_id["negative-02"].tool_calls == 0
     assert by_id["negative-03"].error_layer is ErrorLayer.RESULT
-    assert by_id["negative-03"].approval_rounds == 0
+    assert by_id["negative-03"].approval_rounds == 1
     assert by_id["negative-03"].repair_count == 1
 
 

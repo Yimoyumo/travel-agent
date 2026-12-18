@@ -393,7 +393,7 @@ def test_validation_failure_at_repair_limit_releases_to_approval(tmp_path: Path)
     assert tools["save-itinerary"].call_count == 0
 
 
-def test_result_layer_hard_error_still_blocks_after_repair_limit(tmp_path: Path) -> None:
+def test_result_layer_hard_error_also_releases_to_approval(tmp_path: Path) -> None:
     tools = make_fake_tools()
     registry = register_tools(tools)
     gateway = make_gateway(
@@ -412,14 +412,19 @@ def test_result_layer_hard_error_still_blocks_after_repair_limit(tmp_path: Path)
         validator=validator,
     ) as builder:
         graph = builder.compile()
-        config = make_thread_config("thread-result-blocked")
-        final = graph.invoke(create_initial_state(make_complete_request()), config)
+        config = make_thread_config("thread-result-released")
+        paused = graph.invoke(create_initial_state(make_complete_request()), config)
+        values = graph.get_state(config).values
 
+    interrupt_value = extract_interrupt(paused)
+    assert interrupt_value["type"] == "approval"
     assert validator.calls == 2
-    assert final["runtime"].repair_count == 1
-    assert final["runtime"].status is WorkflowStatus.BLOCKED
-    assert final["runtime"].next_node is None
-    assert final["approval"] is None
+    assert values["runtime"].repair_count == 1
+    assert values["runtime"].status is WorkflowStatus.AWAITING_APPROVAL
+    assert values["approval"] is not None
+    assert any(
+        "已达到自动修复上限" in risk for risk in values["itinerary"].risks
+    )
     assert tools["save-itinerary"].call_count == 0
 
 

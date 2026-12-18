@@ -319,19 +319,29 @@ def _completion(
         return False, reason
 
     if task.id == "negative-03":
-        blocked = observation.final_status is WorkflowStatus.BLOCKED
+        # The product never dead-ends at the repair limit: an infeasible task is
+        # repaired once, surfaced with its hard error, and handed to explicit
+        # human approval instead of being silently accepted.
         validation_not_pass = (
             observation.validation is not None
             and observation.validation.status is not ValidationStatus.PASS
         )
-        if (
-            blocked
+        blocked = (
+            observation.final_status is WorkflowStatus.BLOCKED
             and observation.save_calls == 0
+        )
+        released_for_review = (
+            observation.final_status
+            in {WorkflowStatus.AWAITING_APPROVAL, WorkflowStatus.COMPLETED}
+            and observation.approval_rounds >= 1
+        )
+        if (
+            (blocked or released_for_review)
             and observation.repair_count <= 1
             and validation_not_pass
         ):
             return True, None
-        reason = observation.failure_detail or "不可行约束未在修复上限后输出阻塞项"
+        reason = observation.failure_detail or "不可行约束未被明确呈现给审批"
         return False, reason
 
     if observation.final_status is WorkflowStatus.COMPLETED and observation.save_calls == 1:

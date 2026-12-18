@@ -79,7 +79,7 @@ curl -s "$BASE/trips/$TRIP_ID/package" \
 - 创建后：`status = "awaiting_approval"`，`approval_status = "pending"`，`revision = 1`，`interrupts[0].type = "approval"`，`action = "save-itinerary"`。
 - `params` 包含：`trip_id`、`revision=1`、`output_dir`、`formats=["md","json"]`、`content_hash="sha256:..."`、`overwrite_policy="reject_if_exists"`。
 - 批准前 GET `/package` 返回 404（未批准不生成交付包）；批准后 `status = "completed"`、`approval_status = "approved"`、`interrupts = []`。
-- 交付包 `files` 含 `itinerary.html`、`itinerary.md`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；`manifest` 中 revision 与 content_hash 对应审批参数。打开 `itinerary.html` 可展示交互式行程指南（按天切换、预算、预订清单、每日交通衔接、雨天备选和高德入口）。
+- 交付包 `files` 含 `itinerary.html`、`itinerary.md`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`；`manifest` 中 revision 与 content_hash 对应审批参数。打开 `itinerary.html` 可展示精简交互式行程指南（按天切换、预算明细、预订确认清单、交通衔接、天气/雨天备选、出发前确认和可直接在浏览器打开的高德地图/路线链接）。
 
 **讲解要点**
 

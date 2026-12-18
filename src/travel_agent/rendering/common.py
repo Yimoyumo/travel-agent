@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping, Sequence
+from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -28,7 +30,11 @@ from travel_agent.rendering.labels import (
     TICKET_NOTE,
     TRANSPORT_NOTE,
 )
-from travel_agent.services.weather import summarize_weather_dates
+from travel_agent.services.weather import (
+    extract_weather_forecasts,
+    parse_date_value,
+    summarize_weather_dates,
+)
 
 BOOKABLE_KINDS: frozenset[ItineraryItemType] = frozenset(
     {
@@ -179,6 +185,123 @@ def budget_status_text(budget: Budget, unconfirmed_count: int) -> str:
     if budget.within_budget:
         return "在预算范围内"
     return "超出预算"
+
+
+_GENERIC_BUDGET_REMINDER_RE = re.compile(r"^以下\s+\d+\s*项费用待确认")
+_GENERIC_BACKUP_REMINDER_RE = re.compile(
+    r"^第\s+(\d+)\s+天有雨，已提供室内备选，请确认开放时间与预约。$"
+)
+_INTERNAL_REFERENCE_RE = re.compile(
+    r"(?:amap|fliggy|trip\.com|tavily):[A-Za-z0-9][A-Za-z0-9_\-:.]*"
+)
+
+
+def humanize_text(value: object) -> str:
+    """Clean display text and strip internal provider reference tokens."""
+
+    text = clean(value)
+    if not text:
+        return ""
+    cleaned = _INTERNAL_REFERENCE_RE.sub("", text)
+    cleaned = re.sub(r"[（(]\s*[，,、]\s*", "（", cleaned)
+    cleaned = re.sub(r"\s*[，,、]\s*[）)]", "）", cleaned)
+    cleaned = re.sub(r"[（(]\s*[）)]", "", cleaned)
+    cleaned = re.sub(r"\s{2,}", " ", cleaned)
+    cleaned = re.sub(r"\s+([，。；：、])", r"\1", cleaned)
+    return cleaned.strip()
+
+
+def unique_clean(values: Iterable[str]) -> list[str]:
+    """Clean, humanize and dedupe display strings preserving first-seen order."""
+
+    seen: set[str] = set()
+    result: list[str] = []
+    for value in values:
+        cleaned = humanize_text(value)
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        result.append(cleaned)
+    return result
+
+
+def weather_display_by_day(evidence: Sequence[Evidence]) -> dict[date, str]:
+    """Return concise per-day forecast text (condition plus temperature)."""
+
+    forecasts = extract_weather_forecasts(evidence)
+    temperatures: dict[date, str] = {}
+    for item in evidence:
+        if item.capability is not Capability.WEATHER:
+            continue
+        data = item.data
+        day_date = parse_date_value(data.get("date"))
+        if day_date is None:
+            continue
+        day_temp = data.get("daytemp") or data.get("daytemp_float")
+        night_temp = data.get("nighttemp") or data.get("nighttemp_float")
+        day_text = str(day_temp).strip().rstrip("℃") if day_temp not in (None, "") else ""
+        night_text = (
+            str(night_temp).strip().rstrip("℃")
+            if night_temp not in (None, "")
+            else ""
+        )
+        if day_text and night_text:
+            temperatures[day_date] = f"{day_text}/{night_text}℃"
+        elif day_text:
+            temperatures[day_date] = f"{day_text}℃"
+        elif night_text:
+            temperatures[day_date] = f"{night_text}℃"
+    display: dict[date, str] = {}
+    for forecast_date, description in forecasts.items():
+        temp_text = temperatures.get(forecast_date)
+        display[forecast_date] = " ".join(
+            part for part in (clean(description), temp_text) if part
+        )
+    return display
+
+
+def actionable_reminders(itinerary: Itinerary) -> list[str]:
+    """Merge risk and pending messages, removing duplicates and boilerplate.
+
+    The model keeps both ``risks`` and ``pending_confirmations`` and often fills
+    them with the same deterministic reminders. Human-facing package files show
+    one deduplicated list and drop reminders already presented in the budget
+    summary or inline weather-backup section.
+    """
+
+    backup_days = {
+        day.day
+        for day in itinerary.days
+        if any(
+            not backup.is_fallback_missing and backup.backup_name.strip()
+            for backup in day.weather_backups
+        )
+    }
+    seen: set[str] = set()
+    reminders: list[str] = []
+    for raw in [*itinerary.risks, *itinerary.pending_confirmations]:
+        text = humanize_text(raw)
+        if not text or text in seen:
+            continue
+        if _GENERIC_BUDGET_REMINDER_RE.match(text):
+            continue
+        if text.startswith("预算口径说明"):
+            continue
+        backup_match = _GENERIC_BACKUP_REMINDER_RE.match(text)
+        if backup_match and int(backup_match.group(1)) in backup_days:
+            continue
+        seen.add(text)
+        reminders.append(text)
+    return reminders
+
+
+def short_time_range(item: ItineraryItem) -> str:
+    """Format an item's clock times compactly as ``HH:MM–HH:MM``."""
+
+    start = item.start_at.strftime("%H:%M")
+    if item.end_at is None:
+        return start
+    return f"{start}–{item.end_at.strftime('%H:%M')}"
 
 
 def weather_notice(itinerary: Itinerary, evidence: Sequence[Evidence]) -> str | None:

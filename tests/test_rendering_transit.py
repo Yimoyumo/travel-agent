@@ -39,7 +39,7 @@ from travel_agent.rendering import (
 CST = timezone(timedelta(hours=8))
 
 
-def test_markdown_and_html_render_transit_nav_personal_map_and_buffer() -> None:
+def test_markdown_and_html_render_transit_web_links_and_buffer() -> None:
     itinerary = _make_transit_itinerary(sufficient_buffer=False)
     evidence = [*make_evidence(), *make_amap_evidence()]
 
@@ -47,50 +47,46 @@ def test_markdown_and_html_render_transit_nav_personal_map_and_buffer() -> None:
     html_output = render_itinerary_html(itinerary, evidence)
 
     for expected in (
-        "导航链接: [高德导航](amapuri://navi?sourceApplication=travel-agent",
-        "专属地图: [高德专属地图](amapuri://workInAmap/createWithToken",
-        "### 每日交通衔接",
+        "**交通衔接**",
         "杭州东 → 西湖",
-        "方式: bus",
-        "距离: 5200 米",
-        "耗时: 15 分钟",
-        "状态: live",
-        "ev-route-1",
-        "[高德打车](amapuri://drive/taketaxi",
+        "公交 · 5200 米 · 15 分钟",
         "西湖 → 西湖酒店",
-        "距离: 待确认",
-        "耗时: 待确认",
+        "[高德路线](https://uri.amap.com/navigation?",
+        "[高德地图](https://uri.amap.com/marker?",
         "返程前时间偏紧",
         "13:30",
         "14:39",
         "69",
     ):
         assert expected in markdown
-    assert "已确认" not in markdown
-    assert "已预订" not in markdown
+    for removed in (
+        "amapuri://",
+        "高德专属地图",
+        "状态: live",
+        "ev-route-1",
+        "已确认",
+        "已预订",
+    ):
+        assert removed not in markdown
 
     for expected in (
-        "每日交通衔接",
+        "交通衔接",
         "杭州东 → 西湖",
         "5200 米",
         "15 分钟",
         "西湖 → 西湖酒店",
-        "待确认",
-        "高德导航",
-        "高德专属地图",
-        "amapuri://navi?sourceApplication=travel-agent",
-        "amapuri://drive/taketaxi",
+        "高德地图",
+        "高德路线",
+        "https://uri.amap.com/navigation?",
+        "https://uri.amap.com/marker?",
         "返程前时间偏紧",
         "13:30",
         "14:39",
         "69",
     ):
         assert expected in html_output
-    expected_href = (
-        'href="amapuri://navi?sourceApplication=travel-agent'
-        '&amp;lat=30.25&amp;lon=120.15"'
-    )
-    assert expected_href in html_output
+    assert "amapuri://" not in html_output
+    assert "高德专属地图" not in html_output
     assert 'class="return-buffer is-tight" role="alert"' in html_output
     assert "已确认" not in html_output
     assert "已预订" not in html_output
@@ -140,12 +136,13 @@ def test_html_blocks_unsafe_transit_and_map_links() -> None:
     assert 'href="javascript:' not in output
     assert "javascript:alert(21)" in output
     assert "javascript:alert(22)" in output
-    assert "javascript:alert(23)" in output
+    assert "javascript:alert(23)" not in output
+    assert "amapuri://" not in output
     assert "已确认" not in output
     assert "已预订" not in output
 
 
-def test_markdown_lists_only_associated_evidence_and_keeps_full_evidence_json() -> None:
+def test_markdown_omits_evidence_details_and_keeps_full_evidence_json() -> None:
     itinerary = make_itinerary()
     extra_evidence = [
         Evidence(
@@ -169,12 +166,17 @@ def test_markdown_lists_only_associated_evidence_and_keeps_full_evidence_json() 
     markdown = render_itinerary_markdown(itinerary, evidence)
     files = render_package(itinerary, evidence)
 
-    assert "ev-train-1" in markdown
-    assert "ev-poi-1" in markdown
-    assert "ev-train-extra-0" not in markdown
-    assert "ev-train-extra-749" not in markdown
-    assert "完整检索证据共 752 条，已保存在 `evidence.json`。" in markdown
-    assert len(markdown) < 20_000
+    for hidden in (
+        "ev-train-1",
+        "ev-poi-1",
+        "ev-train-extra-0",
+        "ev-train-extra-749",
+        "高德出行增强",
+        "证据与来源",
+    ):
+        assert hidden not in markdown
+    assert "完整证据见 `evidence.json`" in markdown
+    assert len(markdown) < 5_000
     assert "已确认" not in markdown
     assert "已预订" not in markdown
 
@@ -206,13 +208,12 @@ def test_markdown_lists_only_associated_evidence_and_keeps_full_evidence_json() 
         ],
     )
     minimal_markdown = render_itinerary_markdown(minimal, extra_evidence)
-    assert "当前行程暂无关联证据" in minimal_markdown
-    assert "完整检索证据共 750 条，已保存在 `evidence.json`。" in minimal_markdown
+    assert "完整证据见 `evidence.json`" in minimal_markdown
     assert "ev-train-extra-0" not in minimal_markdown
     assert "ev-train-extra-749" not in minimal_markdown
 
 
-def test_markdown_evidence_section_includes_transit_leg_evidence_only() -> None:
+def test_markdown_omits_transit_evidence_details() -> None:
     itinerary = make_itinerary()
     day_one = itinerary.days[0].model_copy(
         update={
@@ -246,8 +247,11 @@ def test_markdown_evidence_section_includes_transit_leg_evidence_only() -> None:
 
     markdown = render_itinerary_markdown(itinerary, [*make_evidence(), linked, unrelated])
 
-    assert "ev-leg-linked" in markdown
+    assert "**交通衔接**" in markdown
+    assert "杭州东 → 西湖" in markdown
+    assert "ev-leg-linked" not in markdown
     assert "ev-unrelated-999" not in markdown
+    assert "证据:" not in markdown
 
 
 def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None:
@@ -286,28 +290,27 @@ def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None
     assert "交通" in visible
     assert "景点" in visible
     assert "住宿" in visible
-    assert "实时核验" in visible
+    assert "实时核验" not in visible
     assert "未预订" in visible
     assert "免费" in visible
-    assert "费用待确认" in visible
+    assert "费用：费用待确认" in visible
     assert "免费项目（无需购票；如需场馆预约请以官方要求为准）" in visible
-    assert "每日交通衔接" in visible
+    assert "交通衔接" in visible
     assert "杭州东 → 西湖" in visible
-    assert "方式：公交" in visible
-    assert "距离：5200 米" in visible
-    assert "耗时：15 分钟" in visible
+    assert "公交 · 5200 米 · 15 分钟" in visible
     assert "返程前时间偏紧" in visible
-    assert "高德导航" in visible
-    assert "高德专属地图" in visible
-    assert "高德打车" in visible
+    assert "高德地图" in visible
+    assert "高德路线" in visible
+    assert "高德专属地图" not in visible
+    assert "高德打车" not in visible
     assert "查看来源" in visible
     assert "查看预订" in visible
-    assert "高德出行增强" in visible
-    assert "路线/距离" in visible
-    assert "地理与地点" in visible
-    assert "天气" in visible
-    assert "高德唤端链接" in visible
-    assert "仅用于跳转/唤起高德，不自动下单或支付" in visible
+    assert "高德出行增强" not in visible
+    assert "路线/距离" not in visible
+    assert "地理与地点" not in visible
+    assert "高德唤端链接" not in visible
+    assert "仅用于跳转/唤起高德，不自动下单或支付" not in visible
+    assert "amapuri://" not in output
     assert "已确认" not in output
     assert "已预订" not in output
     for internal in (
@@ -346,6 +349,6 @@ def test_html_user_facing_view_omits_internal_codes_and_keeps_guidance() -> None
     ):
         assert internal not in visible
     assert "https://example.com/book/g7301" in output
-    assert "amapuri://navi?sourceApplication=travel-agent" in output
-    assert "amapuri://drive/taketaxi?sourceApplication=travel-agent" in output
-    assert "amapuri://workinamap/createwithtoken?sourceApplication=travel-agent" in output
+    assert "https://uri.amap.com/marker?" in output
+    assert "https://uri.amap.com/navigation?" in output
+    assert "amapuri://" not in output

@@ -158,17 +158,17 @@ curl -X POST http://127.0.0.1:8000/trips \
 
 ```text
 output/<trip_id>/
-├── itinerary.html       # 交互式单文件行程指南（主视图，离线可用）
-├── itinerary.md         # Markdown 行程卡（仅展示关联证据摘要）
+├── itinerary.html       # 精简单文件行程指南（主视图，离线可用）
+├── itinerary.md         # 精简文字版行程卡
 ├── itinerary.ics        # RFC 5545 日历，可导入手机/日历应用
 ├── trip.json            # 完整行程结构化数据
 ├── evidence.json        # 完整证据与溯源数据
-├── budget.md            # 已知费用/待确认项预算汇总
-├── booking-checklist.md # 待预订清单（免费项目标注免费）
+├── budget.md            # 预算汇总与待确认费用
+├── booking-checklist.md # 预订与确认清单
 └── manifest.json        # 文件哈希、大小与版本清单
 ```
 
-HTML 卡片面向普通用户，不展示内部 ID、原始枚举代码和大段证据；完整审计信息保留在 JSON 文件中。
+交付包以“旅行者打开就能用”为目标：`itinerary.html` / `itinerary.md` 只展示每日时间线、费用状态、住宿、交通衔接、雨天备选、可用的来源/预订/高德地图链接和去重后的“出发前确认”，不再重复预算明细、预订清单或大段证据；预算明细、预订清单分别放在 `budget.md`、`booking-checklist.md`，完整证据与内部字段只保留在 `evidence.json` 和 `trip.json`。风险与待确认项会合并去重，并过滤已在预算或雨天备选中展示的模板化文案。高德 `amapuri://` 深链在用户文档中自动转换为可在浏览器直接打开的 `https://uri.amap.com/...` 地图/路线链接，不支持网页化的专属地图链接不渲染。
 
 ## 目录结构
 

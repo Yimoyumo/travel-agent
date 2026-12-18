@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from travel_agent.core import (
     alias_get,
+    amap_web_url,
     canonical_json,
     canonical_json_params,
     clean_text,
@@ -165,6 +166,33 @@ def test_allowed_amap_deeplink_endpoints() -> None:
     assert not is_allowed_amap_deeplink_endpoint("drive", "/other")
     assert not is_allowed_amap_deeplink_endpoint("navi", "/extra")
     assert not is_allowed_amap_deeplink_endpoint(None, None)
+
+
+def test_amap_deeplinks_convert_to_browser_usable_https_links() -> None:
+    marker = amap_web_url(
+        "amapuri://navi?sourceApplication=travel&lon=120.15&lat=30.28",
+        name="西湖",
+    )
+    assert marker is not None
+    assert marker.startswith("https://uri.amap.com/marker?")
+    assert "position=120.15%2C30.28" in marker
+    assert "coordinate=gaode" in marker
+    assert "callnative=0" in marker
+    assert "name=%E8%A5%BF%E6%B9%96" in marker
+
+    route = amap_web_url(
+        "amapuri://drive/takeTaxi?slon=120.15&slat=30.28&sname=西湖"
+        "&dlon=120.13&dlat=30.24&dname=灵隐寺"
+    )
+    assert route is not None
+    assert route.startswith("https://uri.amap.com/navigation?")
+    assert "from=120.15%2C30.28%2C%E8%A5%BF%E6%B9%96" in route
+    assert "to=120.13%2C30.24%2C%E7%81%B5%E9%9A%90%E5%AF%BA" in route
+
+    assert amap_web_url("amapuri://workInAmap/createWithToken?token=x") is None
+    assert amap_web_url("amapuri://navi?lon=120.15") is None
+    assert amap_web_url("https://uri.amap.com/marker?position=1,2") is None
+    assert amap_web_url(None) is None
 
 
 def test_mapping_helpers_and_jsonable() -> None:

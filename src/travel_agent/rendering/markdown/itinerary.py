@@ -1,89 +1,145 @@
-"""Markdown rendering for the full itinerary, budget summary and evidence."""
+"""Markdown rendering for the concise traveler-facing itinerary."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from travel_agent.core.time import format_time_text
-from travel_agent.domain.models import Evidence, Itinerary
+from travel_agent.core.links import amap_web_url, is_amap_deeplink
+from travel_agent.domain.enums import InformationStatus, ItineraryItemType
+from travel_agent.domain.models import Evidence, Itinerary, ItineraryDay, ItineraryItem
 from travel_agent.rendering.common import (
-    BOOKABLE_KINDS,
-    booking_relevant_items,
+    actionable_reminders,
     budget_status_text,
     budget_unconfirmed,
     clean,
-    is_free_item,
+    hotel_stay_text,
+    info_label_for_line,
     item_cost_text,
-    item_guidance_lines,
     money,
-    time_range,
+    short_time_range,
+    unique_clean,
+    weather_display_by_day,
+    weather_notice,
 )
 from travel_agent.rendering.labels import (
-    FREE_ITEM_NOTE,
-    booking_label,
     day_heading_text,
-    info_status,
     item_kind_label,
 )
-from travel_agent.rendering.markdown.amap import render_amap_evidence_markdown
 from travel_agent.rendering.markdown.sections import (
-    associated_evidence_ids,
-    bullet_items,
-    evidence_index,
-    item_booking_line_markdown,
-    item_link_lines,
     markdown_link,
     render_day_transit_markdown,
-    render_evidence_block,
-    render_weather_backups_markdown,
 )
 from travel_agent.services.transport import analyze_return_buffer
+
+
+def _item_links_markdown(item: ItineraryItem) -> list[str]:
+    """Return compact Markdown link labels for one item."""
+
+    links: list[str] = []
+    duplicate_url = bool(
+        item.source_url and item.action_url and item.source_url.strip() == item.action_url.strip()
+    )
+    if item.source_url and not duplicate_url:
+        link = markdown_link("查看来源", item.source_url)
+        if link != "无":
+            links.append(link)
+    if item.action_url:
+        label = "高德地图" if is_amap_deeplink(item.action_url) else "查看预订"
+        link = markdown_link(label, item.action_url, amap_name=item.title)
+        if link != "无":
+            links.append(link)
+    if item.map_url:
+        link = markdown_link("高德地图", item.map_url, amap_name=item.title)
+        if link != "无":
+            links.append(link)
+    return links
+
+
+def _day_backup_markdown(day: ItineraryDay) -> list[str]:
+    """Render one day's weather backup entries inline and compactly."""
+
+    if not day.weather_backups:
+        return []
+    lines = ["**雨天备选**", ""]
+    for backup in day.weather_backups:
+        missing = backup.is_fallback_missing or not backup.backup_name.strip()
+        name = "暂无合适室内备选" if missing else clean(backup.backup_name)
+        parts = [name]
+        if not missing and backup.address:
+            parts.append(clean(backup.address))
+        if backup.reason:
+            parts.append(clean(backup.reason))
+        if not missing and backup.source_url:
+            parts.append(markdown_link("查看来源", backup.source_url))
+        lines.append("- " + " · ".join(parts))
+    lines.append("")
+    return lines
 
 
 def render_itinerary_markdown(
     itinerary: Itinerary,
     evidence: Sequence[Evidence] = (),
 ) -> str:
-    """Render the full itinerary card as Markdown using only model facts."""
+    """Render a concise Markdown itinerary card using only model facts.
 
-    evidence_by_id = evidence_index(evidence)
-    title = clean(itinerary.title) if itinerary.title else f"行程 {itinerary.trip_id}"
+    The card keeps traveler-facing plans, weather, links and reminders compact.
+    Detailed budget, booking and raw evidence data live in their dedicated
+    package files (``budget.md``, ``booking-checklist.md`` and ``evidence.json``)
+    instead of being repeated in the main itinerary.
+    """
+
+    weather_by_day = weather_display_by_day(evidence)
+    title = clean(itinerary.title) if itinerary.title else "旅行行程"
+    lines: list[str] = [f"# {title}", ""]
+
+    route = ""
+    if itinerary.origin or itinerary.destinations:
+        origin = clean(itinerary.origin) if itinerary.origin else "出发地待确认"
+        destinations = "、".join(clean(dest) for dest in itinerary.destinations)
+        route = f"{origin} → {destinations}" if destinations else origin
     date_range = (
         f"{itinerary.date_range.start_date.isoformat()} ~ "
         f"{itinerary.date_range.end_date.isoformat()}"
         if itinerary.date_range is not None
-        else "未提供"
+        else "日期待确认"
     )
-    destinations = "、".join(clean(dest) for dest in itinerary.destinations) or "未提供"
+    meta_parts = [part for part in (f"**{route}**" if route else "", date_range) if part]
+    lines.append(" · ".join(meta_parts))
+    lines.append("")
 
-    lines: list[str] = [
-        f"# {title}",
-        "",
-        f"- 行程 ID: `{itinerary.trip_id}`",
-        f"- 版本: {itinerary.revision}",
-        f"- 出发地: {clean(itinerary.origin) if itinerary.origin else '未提供'}",
-        f"- 目的地: {destinations}",
-        f"- 日期范围: {date_range}",
-        f"- 生成时间: {format_time_text(itinerary.generated_at)}",
-    ]
-    if itinerary.change_reason:
-        lines.append(f"- 修改原因: {clean(itinerary.change_reason)}")
+    budget = itinerary.budget
+    unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
+    limit_text = (
+        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
+    )
+    within_text = budget_status_text(budget, unconfirmed_count)
+    lines.append(
+        f"- 预算：已知费用 {money(budget.total, budget.currency)}"
+        f"（人均 {money(budget.per_person, budget.currency)}） / 上限 {limit_text}"
+        f" · {within_text}"
+    )
+    if unconfirmed_labels:
+        lines.append("- 待确认费用：" + "、".join(unconfirmed_labels))
     if itinerary.personal_map_url:
-        lines.append(
-            f"- 专属地图: {markdown_link('高德专属地图', itinerary.personal_map_url)}"
-        )
+        web_map = amap_web_url(itinerary.personal_map_url)
+        if web_map is not None:
+            lines.append(f"- 专属地图：{markdown_link('高德专属地图', web_map)}")
+    notice = weather_notice(itinerary, evidence)
+    if notice:
+        lines.append(f"- 天气提醒：{clean(notice)}")
     lines.extend(
         [
             "",
-            "> 说明：信息状态反映查询结果，预订状态以实际为准；本交付包不代表已完成预订或支付。",
-            "",
-            "## 每日行程",
+            "> 本行程仅作规划参考，不代表已完成预订或支付；"
+            "预算明细见 `budget.md`，预订清单见 `booking-checklist.md`，"
+            "完整证据见 `evidence.json`。",
             "",
         ]
     )
 
     if not itinerary.days:
         lines.append("- 无每日行程安排")
+        lines.append("")
     last_day = (
         max(itinerary.days, key=lambda value: (value.day, value.date))
         if itinerary.days
@@ -93,51 +149,54 @@ def render_itinerary_markdown(
     for day in itinerary.days:
         lines.append(f"## {day_heading_text(day)}")
         lines.append("")
+        day_weather = clean(weather_by_day.get(day.date, ""))
+        if not day_weather:
+            day_weather = next(
+                (
+                    clean(backup.weather)
+                    for backup in day.weather_backups
+                    if backup.weather.strip()
+                ),
+                "",
+            )
+        if day_weather:
+            lines.append(f"天气：{day_weather}")
+            lines.append("")
+        for note in unique_clean(day.notes):
+            lines.append(f"> 当天提示：{note}")
         if day.notes:
-            lines.extend(bullet_items(day.notes))
             lines.append("")
         if not day.items:
             lines.append("- 当天无安排")
             lines.append("")
-        else:
-            for item in day.items:
-                start_label = item.start_at.strftime("%H:%M")
-                end_label = (
-                    item.end_at.strftime("%H:%M") if item.end_at is not None else None
-                )
-                time_label = (
-                    f"{start_label}–{end_label}" if end_label is not None else start_label
-                )
+        for item in day.items:
+            lines.append(
+                f"### {short_time_range(item)} · {item_kind_label(item.kind)} · "
+                f"{clean(item.title)}"
+            )
+            place = (
+                clean(item.location)
+                if item.location
+                else clean(item.city)
+                if item.city
+                else ""
+            )
+            if place:
+                lines.append(f"- 地点：{place}")
+            lines.append(f"- 费用：{item_cost_text(item)}")
+            if item.information_status is not InformationStatus.LIVE_VERIFIED:
                 lines.append(
-                    f"### {time_label} · {item_kind_label(item.kind)} · "
-                    f"{clean(item.title)}"
+                    f"- 信息状态：{info_label_for_line(item.information_status)}"
                 )
-                lines.append(f"- 项目 ID: `{item.item_id}`")
-                lines.append(f"- 时间: {time_range(item)}")
-                lines.append(f"- 信息状态: {info_status(item.information_status)}")
-                lines.append(item_booking_line_markdown(item))
-                if item.city:
-                    lines.append(f"- 城市: {clean(item.city)}")
-                if item.location:
-                    lines.append(f"- 地点: {clean(item.location)}")
-                if item.provider or item.external_id:
-                    provider = clean(item.provider) if item.provider else "未提供"
-                    external = clean(item.external_id) if item.external_id else "未提供"
-                    lines.append(f"- 供应商/外部 ID: {provider} / {external}")
-                lines.append(f"- 费用: {item_cost_text(item)}")
-                lines.extend(item_guidance_lines(itinerary, item))
-                evidence_text = (
-                    ", ".join(f"`{eid}`" for eid in item.evidence_ids)
-                    if item.evidence_ids
-                    else "无"
-                )
-                lines.append(f"- 证据: {evidence_text}")
-                lines.extend(item_link_lines(item, evidence_by_id))
-                if item.notes:
-                    lines.append(
-                        "- 备注: " + "；".join(clean(note) for note in item.notes)
-                    )
-                lines.append("")
+            if item.kind is ItineraryItemType.HOTEL:
+                lines.append(f"- 住宿：{hotel_stay_text(itinerary)}")
+            links = _item_links_markdown(item)
+            if links:
+                lines.append("- 链接：" + " · ".join(links))
+            notes = unique_clean(item.notes)
+            if notes:
+                lines.append("- 提示：" + "；".join(notes))
+            lines.append("")
         is_last_day = (
             last_day is not None
             and day.day == last_day.day
@@ -150,87 +209,26 @@ def render_itinerary_markdown(
                 buffer_info=buffer_info,
             )
         )
+        lines.extend(_day_backup_markdown(day))
 
-    weather_backup_lines = render_weather_backups_markdown(itinerary)
-    if weather_backup_lines:
-        if lines and lines[-1] != "":
-            lines.append("")
-        lines.extend(weather_backup_lines)
-    amap_lines = render_amap_evidence_markdown(itinerary, evidence)
-    if amap_lines:
-        if lines and lines[-1] != "":
-            lines.append("")
-        lines.extend(amap_lines)
-
-    budget = itinerary.budget
-    limit_text = (
-        money(budget.limit, budget.currency) if budget.limit is not None else "未设置"
-    )
-    unconfirmed_count, unconfirmed_labels = budget_unconfirmed(budget)
-    within_text = budget_status_text(budget, unconfirmed_count)
-    budget_summary_lines = [
-        f"- 币种: {budget.currency}",
-        f"- 已知费用小计: {money(budget.total, budget.currency)}",
-        f"- 待确认项目: {unconfirmed_count} 项",
-        f"- 人均（已知费用）: {money(budget.per_person, budget.currency)}",
-        f"- 预算上限: {limit_text}",
-        f"- 预算判断: {within_text}",
-        f"- 明细行数: {len(budget.lines)}",
-    ]
-    if unconfirmed_labels:
-        budget_summary_lines.append(
-            "- 待确认项目列表: " + "、".join(unconfirmed_labels)
+    reminders = actionable_reminders(itinerary)
+    if reminders:
+        lines.extend(
+            [
+                "## 出发前确认",
+                "",
+                *[f"- {reminder}" for reminder in reminders],
+                "",
+            ]
         )
-    lines.extend(
-        [
-            "## 预算汇总",
-            "",
-            *budget_summary_lines,
-            "",
-            "## 假设",
-            "",
-            *bullet_items(itinerary.assumptions),
-            "",
-            "## 风险",
-            "",
-            *bullet_items(itinerary.risks),
-            "",
-            "## 待确认项",
-            "",
-            *bullet_items(itinerary.pending_confirmations),
-            "",
-            "## 待预订清单",
-            "",
-        ]
-    )
-    booking_items = booking_relevant_items(itinerary)
-    if not booking_items:
-        lines.append("- 无待预订项")
-    else:
-        for day_number, day_date, item in booking_items:
-            if is_free_item(item) and item.kind in BOOKABLE_KINDS:
-                booking_text = FREE_ITEM_NOTE
-            else:
-                booking_text = booking_label(item.booking_status)
-            guidance = "；".join(item_guidance_lines(itinerary, item))
-            extra = f"; {guidance}" if guidance else ""
-            lines.append(
-                f"- 第 {day_number} 天（{day_date}）{item_kind_label(item.kind)} "
-                f"{clean(item.title)} — {booking_text}{extra}; "
-                f"跳转={markdown_link(item.action_url or '跳转', item.action_url)}"
-            )
-    associated_ids = associated_evidence_ids(itinerary)
-    associated_evidence = [
-        evidence_by_id[evidence_id]
-        for evidence_id in associated_ids
-        if evidence_id in evidence_by_id
-    ]
-    lines.extend(["", "## 证据与来源", ""])
-    if associated_evidence:
-        lines.extend(render_evidence_block(associated_evidence))
-    else:
-        lines.append("- 当前行程暂无关联证据。")
-    lines.append(
-        f"- 完整检索证据共 {len(evidence)} 条，已保存在 `evidence.json`。"
-    )
+    assumptions = unique_clean(itinerary.assumptions)
+    if assumptions:
+        lines.extend(
+            [
+                "## 默认假设",
+                "",
+                *[f"- {assumption}" for assumption in assumptions],
+                "",
+            ]
+        )
     return "\n".join(lines).rstrip() + "\n"

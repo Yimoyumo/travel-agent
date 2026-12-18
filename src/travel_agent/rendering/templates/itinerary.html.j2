@@ -24,16 +24,12 @@
 <header class="hero" aria-labelledby="trip-title">
 <div class="hero-top">
 <div class="hero-intro">
-<p class="eyebrow">可复核旅行规划 · 行程指南</p>
+<p class="eyebrow">旅行指南</p>
 <h1 id="trip-title">{{ title }}</h1>
 <ul class="hero-meta">
-<li><span class="meta-label">日期范围</span>{{ date_range }}</li>
-<li><span class="meta-label">出发地</span>{{ origin }}</li>
-<li><span class="meta-label">目的地</span>{{ destinations }}</li>
+<li><span class="meta-label">日期</span>{{ date_range }}</li>
+<li><span class="meta-label">路线</span>{{ origin }} → {{ destinations }}</li>
 </ul>
-{% if has_change_reason %}
-<p class="hero-change"><span class="meta-label">修改原因</span>{{ change_reason }}</p>
-{% endif %}
 </div>
 {% if personal_map_link %}
 <div class="hero-actions">
@@ -42,29 +38,16 @@
 {% endif %}
 </div>
 <div class="hero-kpis" aria-label="预算概览">
-<div class="hero-stat"><span class="hero-stat-label">已知费用小计</span><span class="hero-stat-value">{{ budget.total_text }}</span></div>
-<div class="hero-stat"><span class="hero-stat-label">人均（已知费用）</span><span class="hero-stat-value">{{ budget.per_person_text }}</span></div>
-<div class="hero-stat"><span class="hero-stat-label">待确认项</span><span class="hero-stat-value">{{ budget.unconfirmed_count }} 项</span></div>
+<div class="hero-stat"><span class="hero-stat-label">已知费用</span><span class="hero-stat-value">{{ budget.total_text }}</span></div>
+<div class="hero-stat"><span class="hero-stat-label">人均</span><span class="hero-stat-value">{{ budget.per_person_text }}</span></div>
 <div class="hero-stat"><span class="hero-stat-label">预算上限</span><span class="hero-stat-value">{{ budget.limit_text }}</span></div>
 <div class="hero-stat is-judgment"><span class="hero-stat-label">预算判断</span><span class="hero-stat-value">{{ budget.within_text }}</span><span class="status-pill{{ budget.within_class }}">{{ budget.verdict_pill_text }}</span></div>
 </div>
-{% if weather_notice or buffer_is_tight or risk_summary is not none or pending_summary is not none %}
-<div class="hero-alerts">
 {% if weather_notice %}
-<p class="hero-alert is-warning" role="alert"><span class="alert-label">天气提醒</span>{{ weather_notice }}</p>
-{% endif %}
-{% if buffer_is_tight %}
-<p class="hero-alert is-warning" role="alert"><span class="alert-label">返程提醒</span>{{ buffer_message }}</p>
-{% endif %}
-{% if risk_summary is not none %}
-<p class="hero-alert is-warning"><span class="alert-label">风险提示</span>{{ risk_summary }} <a href="#risks-heading">查看全部</a></p>
-{% endif %}
-{% if pending_summary is not none %}
-<p class="hero-alert is-info"><span class="alert-label">待确认提示</span>{{ pending_summary }} <a href="#pending-heading">查看全部</a></p>
-{% endif %}
+<div class="hero-alerts">
+<p class="hero-alert is-warning weather-warning" role="alert"><span class="alert-label">天气提醒</span>{{ weather_notice }}</p>
 </div>
 {% endif %}
-<p class="disclaimer">说明：信息状态反映查询结果，预订状态以实际为准；本交付包不代表已完成预订或支付。</p>
 </header>
 <main id="main">
 <section id="days" class="section" aria-labelledby="days-heading">
@@ -83,7 +66,7 @@
 <div class="day-panels">
 {% for day in days %}
 <section class="day-panel{{ day.active_class }}" id="day-panel-{{ day.index }}" role="tabpanel" aria-labelledby="day-tab-{{ day.index }}" tabindex="0">
-<header class="day-header"><h3>{{ day.heading_text }}</h3></header>
+<header class="day-header"><h3>{{ day.heading_text }}</h3>{% if day.has_weather %}<span class="badge">天气：{{ day.weather_text }}</span>{% endif %}</header>
 {% if day.has_notes %}
 <div class="day-notes" role="note">
 <strong class="day-notes-label">当天提示</strong>
@@ -107,37 +90,45 @@
 <h4>{{ item.title }}</h4>
 {% if item.has_place %}
 <p class="place-line">{{ item.place_text }}</p>
-{% else %}
-{{ "" }}
 {% endif %}
 </div>
 </header>
 <div class="badges">
-<span class="badge {{ item.info_badge_class }}">信息状态 {{ item.info_label }}</span>
-{% if item.is_free_badge %}
-<span class="badge is-free">免费项目</span>
-{% else %}
-<span class="badge {{ item.booking_badge_class }}">预订状态 {{ item.booking_label }}</span>
+<span class="badge is-cost">费用：{{ item.cost_text }}</span>
+{% if item.show_info_badge %}
+<span class="badge {{ item.info_badge_class }}">{{ item.info_label }}</span>
 {% endif %}
-<span class="badge is-cost">费用 {{ item.cost_text }}</span>
+{% if item.has_stay %}
+<span class="badge">{{ item.stay_text }}</span>
+{% endif %}
 </div>
-{% if item.action_links %}
+{% if item.has_links %}
 <div class="card-actions">{% for action_link in item.action_links %}{{ action_link }}{% endfor %}</div>
-{% else %}
-{{ "" }}
 {% endif %}
+{% if item.has_notes %}
 <details class="item-details">
-<summary>展开详情</summary>
-<dl class="facts">
-{% for row in item.details %}
-<div><dt>{{ row.label }}</dt><dd>{{ row.value }}</dd></div>
+<summary>补充说明</summary>
+<ul class="note-list">
+{% for note in item.notes %}
+<li>{{ note }}</li>
 {% endfor %}
-</dl>
+</ul>
 </details>
+{% endif %}
 </article>
 </li>
 {% endfor %}
 </ol>
+{% endif %}
+{% if day.has_transit_legs %}
+<div class="transit-legs">
+<h4 class="subcard-title">交通衔接</h4>
+<ul class="transit-list">
+{% for leg in day.transit_legs %}
+<li class="transit-leg"><strong class="transit-route">{{ leg.from_name }} → {{ leg.to_name }}</strong><span class="transit-meta">{{ leg.mode_label }}{% if leg.has_distance %} · {{ leg.distance_text }}{% endif %}{% if leg.has_duration %} · {{ leg.duration_text }}{% endif %}</span>{% if leg.taxi_link %}<div class="transit-actions">{{ leg.taxi_link }}</div>{% endif %}</li>
+{% endfor %}
+</ul>
+</div>
 {% endif %}
 {% if day.has_weather_backups %}
 <div class="weather-backups" role="note" aria-label="雨天备选">
@@ -145,32 +136,17 @@
 <ul class="weather-backup-list">
 {% for backup in day.weather_backups %}
 <li class="{{ backup.css_class }}">
-{% if backup.missing %}
-<strong>暂无合适室内备选</strong>
-{% else %}
 <strong>{{ backup.backup_name }}</strong>
-{% endif %}
-<span class="weather-backup-meta">{{ backup.date_text }}{% if backup.weather_text %} · 天气：{{ backup.weather_text }}{% endif %}</span>
 {% if backup.has_address %}
 <span class="weather-backup-meta">地址：{{ backup.address }}</span>
 {% endif %}
 {% if backup.has_reason %}
-<span class="weather-backup-meta">原因：{{ backup.reason }}</span>
+<span class="weather-backup-meta">{{ backup.reason }}</span>
 {% endif %}
 {% if backup.has_source %}
-<span class="weather-backup-meta">来源：{{ backup.source_link }}</span>
+<span class="weather-backup-meta">{{ backup.source_link }}</span>
 {% endif %}
 </li>
-{% endfor %}
-</ul>
-</div>
-{% endif %}
-{% if day.has_transit_legs %}
-<div class="transit-legs">
-<h4 class="subcard-title">每日交通衔接</h4>
-<ul class="transit-list">
-{% for leg in day.transit_legs %}
-<li class="transit-leg"><strong class="transit-route">{{ leg.from_name }} → {{ leg.to_name }}</strong><span class="transit-meta">方式：{{ leg.mode_label }} · 距离：{{ leg.distance_text }} · 耗时：{{ leg.duration_text }} · 状态：{{ leg.status_label }}</span>{% if leg.taxi_link %}<div class="transit-actions">{{ leg.taxi_link }}</div>{% endif %}</li>
 {% endfor %}
 </ul>
 </div>
@@ -185,33 +161,17 @@
 </section>
 <section id="budget" class="section" aria-labelledby="budget-heading">
 <div class="section-head">
-<h2 id="budget-heading">预算汇总</h2>
-<span class="section-sub">币种 {{ budget.currency }}</span>
-</div>
-<div class="budget-summary">
-<div class="budget-stat"><span class="budget-stat-label">币种</span><span class="budget-stat-value">{{ budget.currency }}</span></div>
-<div class="budget-stat"><span class="budget-stat-label">已知费用小计</span><span class="budget-stat-value">{{ budget.total_text }}</span></div>
-<div class="budget-stat"><span class="budget-stat-label">人均（已知费用）</span><span class="budget-stat-value">{{ budget.per_person_text }}</span></div>
-<div class="budget-stat"><span class="budget-stat-label">待确认项</span><span class="budget-stat-value">{{ budget.unconfirmed_count }} 项</span></div>
-<div class="budget-stat"><span class="budget-stat-label">预算上限</span><span class="budget-stat-value">{{ budget.limit_text }}</span></div>
-<div class="budget-stat is-judgment"><span class="budget-stat-label">预算判断</span><span class="budget-stat-value">{{ budget.within_text }}</span></div>
+<h2 id="budget-heading">预算明细</h2>
 </div>
 {% if budget.has_unconfirmed_labels %}
 <div class="pending-tags">
-<p class="pending-label">待确认项目：</p>
-<ul class="tag-list" aria-label="待确认项目列表">
+<p class="pending-label">待确认费用：</p>
+<ul class="tag-list" aria-label="待确认费用列表">
 {% for label in budget.unconfirmed_labels %}
 <li class="tag is-warning">{{ label }}</li>
 {% endfor %}
 </ul>
 </div>
-{% endif %}
-{% if budget.meter %}
-<div class="meter{{ budget.meter.css_class }}" role="progressbar" aria-label="预算使用比例（按已知费用）" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ budget.meter.bar_pct }}"><span style="width: {{ budget.meter.bar_pct }}%"></span></div>
-<p class="budget-meta">预算使用比例（按已知费用）：{{ budget.meter.usage_pct }}%</p>
-{% if budget.meter.show_caveat %}
-<p class="budget-caveat">仍有 {{ budget.unconfirmed_count }} 项费用待确认，以上进度仅按已知费用计算，未包含待确认费用，实际占比可能更高。</p>
-{% endif %}
 {% endif %}
 {% if not budget.has_lines %}
 <p class="empty">无预算明细</p>
@@ -220,14 +180,9 @@
 {% for line in budget.lines %}
 <li class="budget-line">
 <div class="budget-line-head">
-<div class="budget-line-title"><span class="tag is-category">{{ line.category_label }}</span><span class="budget-label">{{ line.label }}</span></div>
+<div class="budget-line-title"><span class="tag is-category">{{ line.category_label }}</span><span class="budget-label">{{ line.label }}</span>{% if line.show_quantity %}<span class="budget-meta">×{{ line.quantity }}</span>{% endif %}</div>
 <span class="budget-amount">{{ line.subtotal_text }}</span>
 </div>
-<div class="bar-row">
-<div class="bar-track" role="img" aria-label="{{ line.label }} 占总预算 {{ line.pct_text }}%"><span class="bar-fill" style="width: {{ line.bar_width_text }}%"></span></div>
-<span class="bar-pct">{{ line.pct_text }}%</span>
-</div>
-<p class="budget-meta">数量 {{ line.quantity }} · 单价 {{ line.unit_text }} · 小计 {{ line.subtotal_text }} · 信息状态 {{ line.status_label }}</p>
 </li>
 {% endfor %}
 </ul>
@@ -244,7 +199,7 @@
 <div class="section-head">
 <h2 id="booking-heading">待预订清单</h2>
 </div>
-<p class="section-hint">勾选仅作为当前浏览器本地标记，不代表已完成预订或支付。</p>
+<p class="section-hint">勾选仅作为当前浏览器本地标记，不代表已完成预订或支付；请通过链接自行核实与预订。</p>
 {% if not booking_rows %}
 <p class="empty">无待预订项</p>
 {% else %}
@@ -255,15 +210,12 @@
 <input class="booking-check" type="checkbox" id="{{ row.checkbox_id }}" data-booking-key="{{ row.item_key }}">
 <div class="booking-body">
 <label class="booking-title" for="{{ row.checkbox_id }}"><span class="booking-day">第 {{ row.day_number }} 天（{{ row.day_date }}）</span><span class="tag is-category">{{ row.kind_label }}</span><span class="booking-name">{{ row.title }}</span></label>
-<span class="booking-meta">{{ row.status_text }}</span>
-<span class="booking-meta">信息状态：{{ row.info_label }} · 费用：{{ row.cost_text }}</span>
+<span class="booking-meta">{{ row.time_text }} · {% if row.is_free %}费用：{{ row.cost_text }} · {{ row.status_text }}{% else %}费用：{{ row.cost_text }} · {{ row.status_text }}{% endif %}{% if row.show_info %} · {{ row.info_label }}{% endif %}</span>
 {% for guidance in row.guidance %}
 <span class="booking-meta">{{ guidance.label }}：{{ guidance.value }}</span>
 {% endfor %}
 {% if row.source_link or row.action_link or row.map_link %}
-<div class="booking-links">{% if row.source_link %}<span class="booking-link-group">来源：{{ row.source_link }}</span>{% endif %}{% if row.action_link %}<span class="booking-link-group">预订：{{ row.action_link }}</span>{% endif %}{% if row.map_link %}<span class="booking-link-group">导航：{{ row.map_link }}</span>{% endif %}</div>
-{% else %}
-{{ "" }}
+<div class="booking-links">{% if row.source_link %}<span class="booking-link-group">来源：{{ row.source_link }}</span>{% endif %}{% if row.action_link %}<span class="booking-link-group">预订：{{ row.action_link }}</span>{% endif %}{% if row.map_link %}<span class="booking-link-group">地图：{{ row.map_link }}</span>{% endif %}</div>
 {% endif %}
 </div>
 </li>
@@ -272,71 +224,37 @@
 </div>
 {% endif %}
 </section>
+{% if has_tips %}
 <section id="insights" class="section" aria-labelledby="insights-heading">
 <div class="section-head">
-<h2 id="insights-heading">出行提示</h2>
+<h2 id="insights-heading">出发前确认</h2>
 </div>
-<div class="insight-grid">
-{% for card in insight_cards %}
-<article class="insight-card {{ card.css_class }}">
-<h3 id="{{ card.heading_id }}">{{ card.heading }}</h3>
-{% if not card.has_values %}
-<p class="empty-inline">暂无</p>
-{% else %}
+{% if has_reminders %}
+<div class="note-card">
 <ul>
-{% for value in card.value_items %}
-<li>{{ value }}</li>
+{% for reminder in reminders %}
+<li>{{ reminder }}</li>
 {% endfor %}
 </ul>
-{% endif %}
-</article>
-{% endfor %}
 </div>
-</section>
-{% if has_amap %}
-<section id="amap" class="section amap-section" aria-labelledby="amap-heading">
-<div class="section-head">
-<h2 id="amap-heading">高德出行增强</h2>
-</div>
-<p class="section-hint">提示：{{ amap_disclaimer }}</p>
-{% for group in amap_groups %}
-<div class="amap-group">
-<h3>{{ group.title }}</h3>
-{% if group.weather_warning %}
-<p class="weather-warning" role="alert">{{ group.weather_warning }}</p>
 {% endif %}
-{% if group.show_disclaimer_hint %}
-<p class="section-hint">提示：{{ amap_disclaimer }}</p>
-{% endif %}
-<div class="amap-list">
-{% for card in group.cards %}
-<article class="amap-card">
-<div class="amap-card-head"><strong>{{ card.title }}</strong><span class="badge">来源：{{ card.provider_label }}</span></div>
-{% if card.has_facts %}
-<dl class="facts">
-{% for fact in card.facts %}
-<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>
+{% if has_assumptions %}
+<details class="item-details">
+<summary>补充假设</summary>
+<ul class="note-list">
+{% for assumption in assumptions %}
+<li>{{ assumption }}</li>
 {% endfor %}
-</dl>
+</ul>
+</details>
 {% endif %}
-{% if card.has_links %}
-<div class="amap-actions">{% for link in card.links %}{{ link }}{% endfor %}</div>
-{% endif %}
-</article>
-{% endfor %}
-</div>
-{% if group.hidden_nearby > 0 %}
-<p class="hint">其余 {{ group.hidden_nearby }} 条周边地点已省略。</p>
-{% endif %}
-</div>
-{% endfor %}
 </section>
 {% endif %}
 </main>
 <footer class="site-footer">
 <div class="footer-inner">
 <p>版本 {{ revision }} · 生成时间 {{ generated_at }}</p>
-<p>本页为离线自包含行程指南，不发起网络请求；信息状态反映查询结果，不代表已完成预订或支付。</p>
+<p>本指南仅作规划参考，不代表已完成预订或支付；完整证据见 evidence.json，结构化数据见 trip.json。</p>
 </div>
 </footer>
 </div>

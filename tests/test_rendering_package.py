@@ -79,7 +79,7 @@ def test_trip_and_evidence_json_are_pure_model_facts() -> None:
     assert evidence_payload[0]["evidence_id"] == "ev-train-1"
 
 
-def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> None:
+def test_itinerary_markdown_is_concise_and_keeps_links_and_sections() -> None:
     itinerary = make_itinerary()
     evidence = make_evidence()
 
@@ -87,57 +87,59 @@ def test_itinerary_markdown_contains_statuses_sources_links_and_sections() -> No
 
     for expected in (
         "杭州 2 日行程",
+        "**上海 → 杭州**",
+        "2026-12-20 ~ 2026-12-21",
+        "已知费用 CNY 473.00（人均 CNY 236.50） / 上限 CNY 1000.00",
         "## 第 1 天 · 2026-12-20（周日） · 杭州",
         "## 第 2 天 · 2026-12-21（周一） · 杭州",
-        "trip-render-001",
-        "版本: 2",
-        "2026-12-20 ~ 2026-12-21",
-        "G7301 上海→杭州",
-        "07:30–09:30",
         "### 07:30–09:30 · 交通 · G7301 上海→杭州",
         "### 10:30–12:30 · 景点 · 西湖",
-        "实时核验",
-        "缓存有效",
-        "估算",
-        "用户提供",
-        "需外部预订",
-        "未预订",
-        "预订链接",
-        "地图链接",
+        "费用：CNY 73.00",
+        "费用：免费",
+        "信息状态：缓存有效",
+        "信息状态：估算",
+        "信息状态：用户提供",
+        "住宿：入住日期 2026-12-20 · 离店日期 2026-12-21 · 共 1 晚",
+        "二等座查询价",
         "https://example.com/train/g7301",
         "https://example.com/book/g7301",
         "https://example.com/poi/xihu",
         "https://example.com/hotel/hotel-1",
-        "ev-train-1",
-        "ev-poi-1",
-        "12306",
-        "amap",
-        "CNY 473.00",
-        "CNY 236.50",
-        "价格为查询时点展示价",
+        "预算明细见 `budget.md`",
+        "预订清单见 `booking-checklist.md`",
+        "完整证据见 `evidence.json`",
+        "## 出发前确认",
         "酒店证据为估算，出行前需复核",
         "西湖预约规则待确认",
-        "修改原因: 调整酒店",
+        "## 默认假设",
+        "价格为查询时点展示价",
     ):
         assert expected in markdown
-    for raw_code in (
+    for internal in (
+        "trip-render-001",
+        "版本:",
+        "修改原因",
+        "项目 ID",
+        "供应商/外部 ID",
+        "证据与来源",
+        "高德出行增强",
+        "高德唤端链接",
+        "ev-train-1",
+        "ev-poi-1",
+        "transport-1",
+        "poi-1",
         "`transport`",
         "`attraction`",
         "`hotel`",
-        "`free_time`",
         "`live_verified`",
         "`cached_fresh`",
-        "`estimated`",
-        "`user_provided`",
         "`requires_external_booking`",
         "`not_booked`",
-        "`booking`",
-        "`map`",
     ):
-        assert raw_code not in markdown
-    assert "第 1 天：杭州" not in markdown
+        assert internal not in markdown
     assert "已确认" not in markdown
     assert "已预订" not in markdown
+    assert len(markdown) < 5_000
 
 
 def test_budget_markdown_renders_lines_and_totals() -> None:
@@ -145,16 +147,19 @@ def test_budget_markdown_renders_lines_and_totals() -> None:
 
     markdown = render_budget_markdown(itinerary)
 
+    assert "已知费用小计: CNY 473.00" in markdown
+    assert "人均（已知费用）: CNY 236.50" in markdown
+    assert "预算上限: CNY 1000.00" in markdown
+    assert "预算判断: 在预算范围内" in markdown
     assert "预算明细" in markdown
-    assert "G7301 上海→杭州" in markdown
-    assert "西湖酒店" in markdown
-    assert "CNY 473.00" in markdown
-    assert "CNY 1000.00" in markdown
-    assert "实时核验" in markdown
-    assert "估算" in markdown
+    assert "| 交通 | G7301 上海→杭州 | 1 | CNY 73.00 |" in markdown
+    assert "| 住宿 | 西湖酒店 | 1 | CNY 400.00 |" in markdown
+    assert "按 2 人分摊" in markdown
+    assert "trip-render-001" not in markdown
     assert "live_verified" not in markdown
     assert "estimated" not in markdown
-    assert "按 2 人分摊" in markdown
+    assert "实时核验" not in markdown
+    assert "估算" not in markdown
 
 
 def test_booking_checklist_uses_booking_status_and_links() -> None:
@@ -167,11 +172,14 @@ def test_booking_checklist_uses_booking_status_and_links() -> None:
     assert "西湖酒店" in markdown
     assert "需外部预订" in markdown
     assert "未预订" in markdown
-    assert "requires_external_booking" not in markdown
-    assert "not_booked" not in markdown
     assert "https://example.com/book/g7301" in markdown
     assert "https://example.com/hotel/hotel-1" in markdown
     assert "杭州自由活动" not in markdown
+    assert "trip-render-001" not in markdown
+    assert "项目 ID" not in markdown
+    assert "证据:" not in markdown
+    assert "requires_external_booking" not in markdown
+    assert "not_booked" not in markdown
     assert "已确认" not in markdown
     assert "已预订" not in markdown
 

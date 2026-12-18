@@ -98,7 +98,7 @@ graph.add_conditional_edges(
 - **Gateway**（`src/travel_agent/tools/gateway.py`）：统一执行参数 Schema 校验、scope 鉴权、写工具审批校验（默认 fail-closed）、幂等键计算、TTL 缓存、滑动窗口限流、超时与指数退避重试、结果截断、JSONL 审计和调用指标。写操作执行前检查审批验证器，并通过 `compute_idempotency_key(tool_name, valid_params)` 在 `SqliteIdempotencyStore` 中重放首次结果。
 - **MCP**（`src/travel_agent/tools/mcp_connections.py`、`tools/mcp/`、`tools/normalizing/`，旧 `mcp_schemas.py`/`mcp_adapter.py`/`normalizers.py` 保留兼容 facade）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数，并注册发现到的只读原生 MCP 工具供受控 ReAct 使用；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店/门票按 `飞猪 → Trip.com` 顺序回退。工具发现按服务器设置超时并以绑定结果刷新 `/tools/status` 可用性；具体绑定调用按剩余预算分配超时，主数据源超时或失败时仍有机会切换回退源。规范参数未被具体 MCP Schema 接受时（如天气日期、不支持席别或 Trip.com 酒店筛选），会显式记录在结果 warnings 与 evidence query 的忽略参数标注中，不再静默丢弃。高德天气规范工具仅接受城市参数，预报日期覆盖由确定性天气服务按证据日期核对。
 - **写工具**（`src/travel_agent/tools/write_itinerary.py`）：`save-itinerary` 声明 `SideEffectLevel.WRITE`、`required_scope="itinerary:write"`、`requires_approval=True`、`max_retries=0`；校验 `trip_id/revision/content_hash` 一致性、输出目录必须位于配置根目录内且拒绝路径穿越，先在临时目录落盘并 `fsync`，再原子替换目标目录；默认渲染 8 个文件：`itinerary.html`、`itinerary.md`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`。
-- **渲染层**（`src/travel_agent/rendering/`，旧 `renderers.py` 为 39 行兼容 facade）：`package.py` 负责格式/哈希/manifest/交付包，`markdown/` 按 itinerary/amap/budget/sections 分块，`html/` 通过 Jinja2 `PackageLoader` + `select_autoescape` 渲染模板，`templates/itinerary.html.j2` 与 `static/itinerary.{css,js}` 作为包内资源在渲染时内联为离线单文件；`calendar.py` 输出 RFC 5545 `itinerary.ics`。共享 text/geo/links/mapping/hashing 辅助统一位于 `src/travel_agent/core/`。
+- **渲染层**（`src/travel_agent/rendering/`，旧 `renderers.py` 为 39 行兼容 facade）：`package.py` 负责格式/哈希/manifest/交付包，`markdown/` 按 itinerary/budget/sections 分块，`html/` 通过 Jinja2 `PackageLoader` + `select_autoescape` 渲染模板，`templates/itinerary.html.j2` 与 `static/itinerary.{css,js}` 作为包内资源在渲染时内联为离线单文件；`calendar.py` 输出 RFC 5545 `itinerary.ics`。交付内容已重设计为精简旅行指南：主行程不再内嵌高德证据转储与完整证据块，风险/待确认合并去重并过滤重复模板提醒，清理内部 `provider:id` 引用；预算与预订清单各自精简为独立文件；`amapuri://` 深链在用户文档与前端中统一转换为可在浏览器打开的 HTTPS `uri.amap.com` 地图/路线链接（应用专属且无网页等价物的链接不渲染），完整证据与内部字段仅保留在 `trip.json`/`evidence.json`。共享 text/geo/links/mapping/hashing 辅助统一位于 `src/travel_agent/core/`。
 - **审批与审计**（`src/travel_agent/services/approval_store.py`、`audit.py`）：审批记录持久化到 SQLite，`TravelService.verify_approval` 校验审批 ID、状态、工具名、参数哈希、trip_id 与决定；审计日志每次拦截、审批、执行、重试、裁剪和失败写入一行 JSONL。
 - **检查点**（`src/travel_agent/services/checkpoint.py`）：使用 `SqliteSaver` 持久化线程状态；API 服务重启后通过同一 `thread_id` 从 `next_node` 恢复。
 - **受控 ReAct 闭环**（`src/travel_agent/agents/react/`、`agents/research/gap_loop.py`、`agents/planner/repair_agent.py`、`repair_models.py`、`repair_ops.py`）：Research/Enrich 在确定性查数和增强后用只读工具补查证据缺口；校验失败或用户驳回时 Repair Agent 先按住宿/雨天室内等错误类型做确定性预查询，再补查事实并输出结构化 `RepairProposal`，由确定性 applier 校验候选/证据引用、重新计算预算后再交给 enrich/validate。循环受 `REACT_MAX_STEPS`、`REACT_MAX_TOOL_CALLS`、`REACT_TIMEOUT_SECONDS` 与只读工具白名单限制，模型调用设置 `LLM_TIMEOUT_SECONDS`；无模型或失败时回退现有确定性流程，`ParentState` 仍保持 8 个顶层字段。天气备选只接受具体室内场馆，第三方攻略网页/文章被提示词和确定性过滤同时排除；同时补充了 HTTP 链接清洗、铁路证据 TTL 与语义重复问题去重。
@@ -109,7 +109,7 @@ graph.add_conditional_edges(
 
 ### 3.5 测试覆盖
 
-`tests/` 当前共 390 个测试函数（按渲染、研究、MCP、评估等主题拆分为多个文件，共享构造器在 `tests/*_helpers.py`），覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、MCP 原生 Schema 注册与写工具隔离、发现绑定驱动的工具可用性、规范参数忽略告警与证据查询标注、绑定级超时回退与发现超时隔离、酒店实际筛选参数映射与最低价房型价格语义、高德增强与最终行程绑定、研究 Agent、受控 ReAct 循环与修复提案、定向修复预查询、天气备选过滤、链接协议清洗、语义问题去重、修复后校验报告替换与标识/提醒同步、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API、可选 LLM 结构化抽取与指标以及评估运行器。检查命令为：
+`tests/` 当前共 391 个测试函数（按渲染、研究、MCP、评估等主题拆分为多个文件，共享构造器在 `tests/*_helpers.py`），覆盖领域模型与 Reducer、预算/排程/校验、工具网关、MCP 适配与归一化、MCP 原生 Schema 注册与写工具隔离、发现绑定驱动的工具可用性、规范参数忽略告警与证据查询标注、绑定级超时回退与发现超时隔离、酒店实际筛选参数映射与最低价房型价格语义、高德增强与最终行程绑定、研究 Agent、受控 ReAct 循环与修复提案、定向修复预查询、天气备选过滤、链接协议清洗与高德 HTTPS 网页链接转换、语义问题去重、提醒去重与内部引用清理、精简交付包渲染、修复后校验报告替换与标识/提醒同步、图流程与中断、SQLite 跨进程恢复与幂等重放、写工具与渲染、API、可选 LLM 结构化抽取与指标以及评估运行器。检查命令为：
 
 ```bash
 uv run ruff check .
@@ -254,7 +254,7 @@ uv run pytest -q
 
 ### 结论
 
-1. **功能闭环已实现**：澄清、两阶段并行查数、受控 ReAct 证据缺口补查与定向修复、高德最终行程 enrich、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包（默认 8 文件，含交互式 HTML 与 ICS）写入和 FastAPI 接口均已落地，并由 390 个测试覆盖。
+1. **功能闭环已实现**：澄清、两阶段并行查数、受控 ReAct 证据缺口补查与定向修复、高德最终行程 enrich、确定性预算与排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、幂等与审计、原子交付包（默认 8 文件，含交互式 HTML 与 ICS）写入和 FastAPI 接口均已落地，并由 391 个测试覆盖。
 2. **对照实验显示编排改进有效**：在同一 12 题评估集、同一 Fake Tools、同一确定性服务下，三 Agent 版本完成率 12/12（100.0%），单 Agent 基线 8/12（66.7%）；差异全部来自 4 个回边任务（back_edge 0/4 → 4/4）。
 3. **代价可观测**：改进版平均多 1.09 轮 Agent、1.08 次工具调用和 71.41 ms 耗时，修复次数合计 5，审批轮次合计 10；两版重复工具调用均为 0，未出现无限循环或重复写。
 4. **安全边界符合设计**：未批准不执行 `save-itinerary`，审批参数与 `content_hash` 绑定，未授权/参数不匹配均 fail-closed；负例中自动订票和绕过审批被拒绝。

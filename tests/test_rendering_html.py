@@ -49,7 +49,7 @@ def test_html_rendering_escapes_facts_and_keeps_links() -> None:
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in output
     assert "<script>alert(1)</script>" not in output
     assert "https://example.com/book/g7301" in output
-    assert "实时核验" in visible
+    assert "实时核验" not in visible
     assert "未预订" in visible
     assert "需外部预订" in visible
     for raw_code in (
@@ -98,8 +98,8 @@ def test_minimal_itinerary_does_not_invent_links_or_statuses() -> None:
     assert "https://" not in markdown
     assert "无待预订项" in checklist
     assert "无预算明细" in budget
-    assert "用户提供" in markdown
-    assert "未预订" in markdown
+    assert "信息状态：用户提供" in markdown
+    assert "未预订" not in markdown
     assert "user_provided" not in markdown
     assert "not_booked" not in markdown
     assert "已确认" not in markdown
@@ -154,17 +154,15 @@ def test_interactive_html_budget_booking_and_evidence_sections() -> None:
     # Overview and budget facts derived from the models.
     assert "trip-render-001" not in output
     assert "杭州 2 日行程" in output
-    assert "修改原因" in output and "调整酒店" in output
+    assert "修改原因" not in output
+    assert "调整酒店" not in output
     assert "CNY 473.00" in output
     assert "CNY 236.50" in output
     assert "CNY 1000.00" in output
     assert "在预算范围内" in output
     assert "G7301 上海→杭州" in output
     assert "西湖酒店" in output
-    assert "15.43%" in output
-    assert "84.57%" in output
-    assert "47.30%" in output
-    assert "预算使用比例" in output
+    assert "预算使用比例" not in output
     assert "按 2 人分摊" in output
     # Local-only booking checklist uses hashed storage keys without raw IDs.
     assert 'data-booking-scope="' in output
@@ -250,16 +248,15 @@ def test_interactive_html_escapes_malicious_content_everywhere() -> None:
     assert "<svg onload" not in output
     assert 'onmouseover="alert(5)"' not in output
     assert 'href="javascript:' not in output
-    assert "javascript:alert(11)" in output  # Displayed as escaped plain text, not a link.
-    assert "javascript:alert(19)" in output
-    assert "javascript:alert(20)" in output
     assert "&lt;script&gt;alert(2)&lt;/script&gt;" in output
-    assert "&lt;script&gt;alert(7)&lt;/script&gt;" in output
     assert "杭州&quot;&gt;&lt;script&gt;alert(3)&lt;/script&gt;" in output
     assert "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;" in output
     assert "&lt;svg onload=alert(14)&gt;" in output
     assert "&lt;script&gt;alert(16)&lt;/script&gt;" in output
     assert "&lt;script&gt;alert(17)&lt;/script&gt;" in output
+    # Evidence is no longer rendered into human-facing HTML.
+    assert "&lt;script&gt;alert(7)&lt;/script&gt;" not in output
+    assert "javascript:alert(11)" not in output
     assert "xss-external-id" not in visible_html_text(output)
     assert "已确认" not in output
     assert "已预订" not in output
@@ -306,7 +303,7 @@ def test_interactive_html_is_deterministic_and_handles_zero_budget() -> None:
 
     assert first == second
     assert "CNY 0.00" in first
-    assert "0.00%" in first
+    assert "0.00%" not in first
     assert "超出预算" in first
     assert "无待预订项" in first
     assert "免费项目" in first
@@ -326,27 +323,26 @@ def test_html_modern_guide_layout_and_navigation() -> None:
     for label, anchor in (
         ("行程", "#days"),
         ("预算", "#budget"),
-        ("待预订", "#booking"),
-        ("提示", "#insights"),
-        ("高德", "#amap"),
+        ("预订", "#booking"),
+        ("提醒", "#insights"),
     ):
         assert f'<a href="{anchor}">{label}</a>' in output
-    for section_id in ("days", "budget", "booking", "insights", "amap"):
+    for section_id in ("days", "budget", "booking", "insights"):
         assert f'id="{section_id}"' in output
     assert '<header class="hero" aria-labelledby="trip-title">' in output
     assert 'class="hero-kpis" aria-label="预算概览"' in output
-    assert 'class="hero-alerts"' in output
-    assert "风险提示" in visible
-    assert "待确认提示" in visible
-    assert "查看全部" in visible
     assert "在预算范围内" in visible
+    assert "风险提示" not in visible
+    assert "待确认提示" not in visible
+    assert "查看全部" not in visible
+    assert 'href="#amap"' not in output
+    assert 'id="amap"' not in output
+    assert "高德出行增强" not in output
+    assert "高德出行增强" not in visible
+    assert "amapuri://" not in output
 
     plain = render_itinerary_html(itinerary)
-    plain_visible = visible_html_text(plain)
-    assert 'href="#amap"' not in plain
-    assert 'id="amap"' not in plain
-    assert "高德出行增强" not in plain
-    assert "高德出行增强" not in plain_visible
+    assert "高德出行增强" not in visible_html_text(plain)
 
 
 def test_html_hero_weather_and_return_buffer_alerts() -> None:
@@ -356,14 +352,14 @@ def test_html_hero_weather_and_return_buffer_alerts() -> None:
     visible = visible_html_text(output)
     hero = output.split('<div class="hero-alerts">', 1)[1].split("</header>", 1)[0]
 
-    assert 'class="hero-alert is-warning" role="alert"' in hero
+    assert 'class="hero-alert is-warning weather-warning" role="alert"' in hero
     assert "天气提醒" in hero
     assert "不覆盖本次行程日期" in hero
-    assert "返程提醒" in hero
-    assert "返程前时间偏紧" in hero
-    assert "高德专属地图" in visible
-    assert 'class="btn btn-light"' in output
-    assert 'href="amapuri://workInAmap/createWithToken' in output
+    assert "返程前时间偏紧" in visible
+    assert "返程前时间偏紧" not in hero
+    assert "高德专属地图" not in visible
+    assert "amapuri://" not in output
+    assert 'href="https://uri.amap.com/navigation?' in output
     assert "已确认" not in output
     assert "已预订" not in output
 

@@ -26,6 +26,7 @@ import {
   kindLabel,
   kindTone,
 } from '@/utils/labels';
+import { webMapUrl } from '@/utils/links';
 
 const props = defineProps<{
   itinerary: Itinerary;
@@ -96,6 +97,22 @@ function legMeta(leg: { mode?: string | null; distance_meters?: number | null; d
 
 function dayHeading(day: { day: number; date: string; title?: string }): string {
   return day.title?.trim() || `第 ${day.day} 天`;
+}
+
+function itemActionUrl(item: ItineraryItem): string | null {
+  return webMapUrl(item.action_url, item.title);
+}
+
+function itemSourceUrl(item: ItineraryItem): string | null {
+  return webMapUrl(item.source_url, item.title);
+}
+
+function itemMapUrl(item: ItineraryItem): string | null {
+  return webMapUrl(item.map_url, item.title);
+}
+
+function taxiRouteUrl(url?: string | null): string | null {
+  return webMapUrl(url);
 }
 </script>
 
@@ -172,35 +189,35 @@ function dayHeading(day: { day: number; date: string; title?: string }): string 
                   </span>
                 </div>
                 <div
-                  v-if="item.action_url || item.source_url || item.map_url"
+                  v-if="itemActionUrl(item) || itemSourceUrl(item) || itemMapUrl(item)"
                   class="stay-links"
                 >
                   <a
-                    v-if="item.action_url"
+                    v-if="itemActionUrl(item)"
                     class="text-link"
-                    :href="item.action_url"
+                    :href="itemActionUrl(item) ?? undefined"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    <external-link :size="14" />打开来源
+                    <external-link :size="14" />查看预订 / 来源
                   </a>
                   <a
-                    v-if="item.source_url"
+                    v-if="itemSourceUrl(item)"
                     class="text-link"
-                    :href="item.source_url"
+                    :href="itemSourceUrl(item) ?? undefined"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
                     <external-link :size="14" />查看依据
                   </a>
                   <a
-                    v-if="item.map_url"
+                    v-if="itemMapUrl(item)"
                     class="text-link"
-                    :href="item.map_url"
+                    :href="itemMapUrl(item) ?? undefined"
                     target="_blank"
                     rel="noopener noreferrer"
                   >
-                    <navigation :size="14" />地图导航
+                    <navigation :size="14" />高德地图
                   </a>
                 </div>
                 <details v-if="item.notes?.length || item.provider || item.evidence_ids?.length" class="item-details">
@@ -235,12 +252,12 @@ function dayHeading(day: { day: number; date: string; title?: string }): string 
                 </template>
               </span>
               <a
-                v-if="activeDay.transit_legs[index].taxi_url"
-                :href="activeDay.transit_legs[index].taxi_url ?? undefined"
+                v-if="taxiRouteUrl(activeDay.transit_legs[index].taxi_url)"
+                :href="taxiRouteUrl(activeDay.transit_legs[index].taxi_url) ?? undefined"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                打车
+                高德路线
               </a>
             </li>
           </template>
@@ -265,9 +282,9 @@ function dayHeading(day: { day: number; date: string; title?: string }): string 
               <template v-if="backup.reason"> · {{ backup.reason }}</template>
             </template>
             <a
-              v-if="backup.source_url"
+              v-if="taxiRouteUrl(backup.source_url)"
               class="text-link"
-              :href="backup.source_url"
+              :href="taxiRouteUrl(backup.source_url) ?? undefined"
               target="_blank"
               rel="noopener noreferrer"
               style="margin-left: 8px"

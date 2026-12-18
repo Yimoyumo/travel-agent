@@ -281,18 +281,14 @@ def test_html_autoescape_and_link_filtering_for_malicious_fields() -> None:
     assert 'href="javascript:' not in output
     assert 'href="data:' not in output
     assert 'href="vbscript:' not in output
-    assert 'href="amapuri://evil.com/navi' not in output
+    assert 'href="amapuri://' not in output
     assert "javascript:alert(95)" in output
     assert "data:text/html" in output
     assert "vbscript:msgbox(86)" in output
-    assert "amapuri://evil.com/navi?x=1" in output
+    assert "amapuri://evil.com/navi?x=1" not in output
     assert (
         'href="https://example.com/?q=&quot;&gt;&lt;script&gt;alert(96)'
         "&lt;/script&gt;" in output
-    )
-    assert (
-        'href="amapuri://drive/taketaxi?sourceApplication=travel-agent&amp;lat=30.28"'
-        in output
     )
     assert rendering.render_itinerary_html(itinerary) == output
 

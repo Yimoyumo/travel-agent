@@ -259,22 +259,26 @@ def test_escape_chinese_special_chars_and_folding() -> None:
     assert r"\," in events[0]["LOCATION"]
 
 
-def test_description_preserves_facts_links_and_raw_statuses() -> None:
+def test_description_is_user_facing_and_keeps_facts_and_links() -> None:
     content = render_itinerary_ics(make_itinerary())
     events = parse_events(content)
     event = events[0]
     description = event["DESCRIPTION"]
 
-    assert "transport-1" in description
-    assert "live_verified" in description
-    assert "requires_external_booking" in description
-    assert "CNY 73.00" in description
-    assert "12306" in description
-    assert "g7301" in description
-    assert "ev-train-1" in description
+    assert "费用：CNY 73.00" in description
+    assert "二等座查询价" in description
     assert "https://example.com/train/g7301" in description
     assert "https://example.com/book/g7301" in description
-    assert "二等座查询价" in description
+    for internal in (
+        "transport-1",
+        "live_verified",
+        "requires_external_booking",
+        "ev-train-1",
+        "item_id",
+        "kind:",
+        "evidence_ids",
+    ):
+        assert internal not in description
     assert "已确认" not in content
     assert "已预订" not in content
 

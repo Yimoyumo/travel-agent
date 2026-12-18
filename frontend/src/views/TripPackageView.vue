@@ -31,13 +31,13 @@ const packageLoading = computed(() => Boolean(tripsStore.packageLoading[tripId.v
 const packageError = computed(() => tripsStore.packageError[tripId.value] ?? null);
 
 const fileDescriptions: Record<string, string> = {
-  'itinerary.html': '交互式行程指南 · 主视图 · 离线可用',
-  'itinerary.md': 'Markdown 行程卡',
+  'itinerary.html': '精简离线行程指南 · 主视图',
+  'itinerary.md': '随身文字版行程卡',
   'itinerary.ics': '可导入手机 / 日历应用',
   'trip.json': '完整行程结构化数据',
   'evidence.json': '完整证据与溯源数据',
-  'budget.md': '已知费用 / 待确认项预算汇总',
-  'booking-checklist.md': '待预订清单',
+  'budget.md': '预算汇总与待确认费用',
+  'booking-checklist.md': '预订与确认清单',
   'manifest.json': '文件哈希、大小与版本清单',
 };
 

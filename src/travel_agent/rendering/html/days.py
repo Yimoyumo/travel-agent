@@ -2,39 +2,31 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from datetime import date
 from typing import Any
 
 from markupsafe import Markup
 
+from travel_agent.core.links import is_amap_deeplink
 from travel_agent.core.time import date_with_weekday
-from travel_agent.domain.enums import (
-    BookingStatus,
-    InformationStatus,
-)
+from travel_agent.domain.enums import InformationStatus, ItineraryItemType
 from travel_agent.domain.models import Itinerary, ItineraryDay, ItineraryItem
 from travel_agent.rendering.common import (
-    BOOKABLE_KINDS,
     clean,
     distance_text,
     duration_text,
+    hotel_stay_text,
     info_label_for_line,
-    is_free_item,
     item_cost_text,
-    item_guidance_pairs,
-    time_range,
+    short_time_range,
+    unique_clean,
 )
-from travel_agent.rendering.html.links import (
-    notes_html,
-    safe_link,
-    source_link,
-)
+from travel_agent.rendering.html.links import safe_link, source_link
 from travel_agent.rendering.labels import (
-    FREE_ITEM_NOTE,
-    booking_label,
     day_heading_text,
     display_day_title,
     item_kind_label,
-    leg_status_label,
     mode_label,
 )
 from travel_agent.services.transport import ReturnBufferInfo
@@ -48,105 +40,83 @@ _INFO_BADGE_CLASSES: dict[InformationStatus, str] = {
 }
 
 
-def _item_badge_context(item: ItineraryItem) -> dict[str, Any]:
-    """Prepare information and booking badge labels/classes for one item."""
-
-    free_bookable = is_free_item(item) and item.kind in BOOKABLE_KINDS
-    status = item.booking_status
-    badge_class = (
-        "is-warn" if status is BookingStatus.REQUIRES_EXTERNAL_BOOKING else ""
-    )
-    if status is BookingStatus.UNAVAILABLE:
-        badge_class = "is-danger"
-    return {
-        "info_badge_class": _INFO_BADGE_CLASSES.get(item.information_status, ""),
-        "is_free_badge": free_bookable,
-        "booking_badge_class": badge_class,
-        "booking_label": booking_label(status),
-    }
-
-
 def build_item_context(
     itinerary: Itinerary,
     item: ItineraryItem,
 ) -> dict[str, Any]:
-    """Build all template-ready fields for one itinerary item card."""
+    """Build concise template-ready fields for one itinerary item card."""
 
     info_label = info_label_for_line(item.information_status)
+    show_info_badge = item.information_status is not InformationStatus.LIVE_VERIFIED
     cost_text = clean(item_cost_text(item))
-    location_parts: list[str] = []
-    if item.city:
-        location_parts.append(clean(item.city))
-    if item.location:
-        location_parts.append(clean(item.location))
-    place_text = clean(" · ".join(location_parts)) if location_parts else ""
-
-    details: list[dict[str, Any]] = [
-        {"label": "时间", "value": clean(time_range(item))},
-        {"label": "类型", "value": clean(item_kind_label(item.kind))},
-        {"label": "城市", "value": clean(item.city) if item.city else "未提供"},
-        {"label": "地点", "value": clean(item.location) if item.location else "未提供"},
-        {"label": "信息状态", "value": clean(info_label)},
-    ]
-    if is_free_item(item) and item.kind in BOOKABLE_KINDS:
-        details.append({"label": "预订说明", "value": clean(FREE_ITEM_NOTE)})
-    else:
-        details.append(
-            {"label": "预订状态", "value": clean(booking_label(item.booking_status))}
-        )
-    details.append({"label": "费用", "value": cost_text})
-    for guidance_label, guidance_value in item_guidance_pairs(itinerary, item):
-        if guidance_label == "预订说明":
-            continue
-        details.append(
-            {"label": clean(guidance_label), "value": clean(guidance_value)}
-        )
-    details.append({"label": "备注", "value": notes_html(item.notes)})
+    place_text = (
+        clean(item.location)
+        if item.location
+        else clean(item.city)
+        if item.city
+        else ""
+    )
+    stay_text = (
+        clean(hotel_stay_text(itinerary))
+        if item.kind is ItineraryItemType.HOTEL
+        else ""
+    )
+    notes = unique_clean(item.notes)
 
     action_links: list[Markup] = []
-    if item.source_url:
+    duplicate_url = bool(
+        item.source_url and item.action_url and item.source_url.strip() == item.action_url.strip()
+    )
+    if item.source_url and not duplicate_url:
         action_links.append(source_link(item.provider, item.source_url))
     if item.action_url:
+        action_label = "高德地图" if is_amap_deeplink(item.action_url) else "查看预订"
         action_links.append(
-            safe_link("查看预订", item.action_url, css_class="btn btn-sm btn-primary")
+            safe_link(
+                action_label,
+                item.action_url,
+                css_class="btn btn-sm btn-primary",
+                amap_name=item.title,
+            )
         )
     if item.map_url:
         action_links.append(
-            safe_link("高德导航", item.map_url, css_class="btn btn-sm btn-ghost")
+            safe_link(
+                "高德地图",
+                item.map_url,
+                css_class="btn btn-sm btn-ghost",
+                amap_name=item.title,
+            )
         )
 
-    start_label = item.start_at.strftime("%H:%M")
-    end_label = item.end_at.strftime("%H:%M") if item.end_at is not None else None
-    short_time = f"{start_label}–{end_label}" if end_label is not None else start_label
-
-    context: dict[str, Any] = {
+    return {
         "start_iso": item.start_at.isoformat(),
-        "short_time": clean(short_time),
+        "short_time": clean(short_time_range(item)),
         "kind_label": clean(item_kind_label(item.kind)),
         "title": clean(item.title),
-        "has_place": bool(location_parts),
-        "place_text": place_text,
-        "info_label": clean(info_label),
-        "is_free_badge": False,
-        "booking_badge_class": "",
-        "booking_label": "",
+        "has_place": bool(place_text),
+        "place_text": clean(place_text),
+        "has_stay": bool(stay_text),
+        "stay_text": clean(stay_text),
         "cost_text": cost_text,
-        "details": details,
+        "show_info_badge": show_info_badge,
+        "info_badge_class": _INFO_BADGE_CLASSES.get(item.information_status, ""),
+        "info_label": clean(info_label),
+        "has_notes": bool(notes),
+        "notes": notes,
+        "has_links": bool(action_links),
         "action_links": action_links,
     }
-    context.update(_item_badge_context(item))
-    return context
 
 
 def _build_weather_backups_context(day: ItineraryDay) -> list[dict[str, Any]]:
-    """Build template-ready weather backup cards for one day."""
+    """Build concise inline weather backup entries for one day."""
 
     backups: list[dict[str, Any]] = []
     for backup in day.weather_backups:
         missing = backup.is_fallback_missing or not backup.backup_name.strip()
-        weather_text = clean(backup.weather) if backup.weather.strip() else ""
         has_address = not missing and bool(backup.address)
-        has_reason = bool(backup.reason)
+        reason = clean(backup.reason)
         has_source = not missing and bool(backup.source_url)
         backups.append(
             {
@@ -156,13 +126,13 @@ def _build_weather_backups_context(day: ItineraryDay) -> list[dict[str, Any]]:
                     if missing
                     else "weather-backup-item"
                 ),
-                "backup_name": clean(backup.backup_name),
-                "date_text": clean(date_with_weekday(backup.date)),
-                "weather_text": weather_text,
+                "backup_name": (
+                    "暂无合适室内备选" if missing else clean(backup.backup_name)
+                ),
                 "has_address": has_address,
                 "address": clean(backup.address) if has_address else "",
-                "has_reason": has_reason,
-                "reason": clean(backup.reason) if has_reason else "",
+                "has_reason": bool(reason),
+                "reason": reason,
                 "has_source": has_source,
                 "source_link": (
                     safe_link(
@@ -179,22 +149,22 @@ def _build_weather_backups_context(day: ItineraryDay) -> list[dict[str, Any]]:
 
 
 def _build_transit_context(day: ItineraryDay) -> dict[str, Any]:
-    """Build transit-leg cards for one day."""
+    """Build compact transit-leg entries for one day."""
 
     legs: list[dict[str, Any]] = []
     for leg in day.transit_legs:
-        mode_text = clean(mode_label(leg.mode))
         legs.append(
             {
                 "from_name": clean(leg.from_name),
                 "to_name": clean(leg.to_name),
-                "mode_label": mode_text,
+                "mode_label": clean(mode_label(leg.mode)),
+                "has_distance": leg.distance_meters is not None,
                 "distance_text": clean(distance_text(leg.distance_meters)),
+                "has_duration": leg.duration_minutes is not None,
                 "duration_text": clean(duration_text(leg.duration_minutes)),
-                "status_label": clean(leg_status_label(leg.status)),
                 "taxi_link": (
                     safe_link(
-                        "高德打车",
+                        "高德路线",
                         leg.taxi_url,
                         css_class="btn btn-sm btn-ghost",
                     )
@@ -204,6 +174,18 @@ def _build_transit_context(day: ItineraryDay) -> dict[str, Any]:
             }
         )
     return {"legs": legs, "has_legs": bool(legs)}
+
+
+def _buffer_message_text(message: str, *, tight: bool) -> str:
+    """Avoid repeating the buffer label prefix inside the reminder text."""
+
+    cleaned = clean(message)
+    if tight:
+        return cleaned
+    for prefix in ("返程缓冲：", "返程缓冲:"):
+        if cleaned.startswith(prefix):
+            return cleaned[len(prefix) :].lstrip()
+    return cleaned
 
 
 def _return_buffer_context(
@@ -233,13 +215,14 @@ def _return_buffer_context(
         "buffer_css_class": " is-tight" if tight else "",
         "buffer_role": "alert" if tight else "note",
         "buffer_label": "返程缓冲提醒" if tight else "返程缓冲",
-        "buffer_message": clean(buffer_info.message),
+        "buffer_message": _buffer_message_text(buffer_info.message, tight=tight),
     }
 
 
 def build_days_context(
     itinerary: Itinerary,
     buffer_info: ReturnBufferInfo | None,
+    weather_by_day: Mapping[date, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Build template-ready day tabs, panels, transit and backup sections."""
 
@@ -248,6 +231,7 @@ def build_days_context(
         if itinerary.days
         else None
     )
+    weather_map = weather_by_day or {}
     days: list[dict[str, Any]] = []
     for index, day in enumerate(itinerary.days):
         is_last_day = (
@@ -262,6 +246,17 @@ def build_days_context(
             is_last_day=is_last_day,
             buffer_info=buffer_info,
         )
+        day_weather = clean(weather_map.get(day.date, ""))
+        if not day_weather:
+            day_weather = next(
+                (
+                    clean(backup.weather)
+                    for backup in day.weather_backups
+                    if backup.weather.strip()
+                ),
+                "",
+            )
+        notes = unique_clean(day.notes)
         day_context: dict[str, Any] = {
             "index": index,
             "day": day.day,
@@ -269,8 +264,10 @@ def build_days_context(
             "date_weekday": clean(date_with_weekday(day.date)),
             "display_title": clean(display_day_title(day)),
             "heading_text": clean(day_heading_text(day)),
-            "notes": [clean(note) for note in day.notes],
-            "has_notes": bool(day.notes),
+            "has_weather": bool(day_weather),
+            "weather_text": day_weather,
+            "notes": notes,
+            "has_notes": bool(notes),
             "has_items": bool(day.items),
             "item_cards": [
                 build_item_context(itinerary, item) for item in day.items

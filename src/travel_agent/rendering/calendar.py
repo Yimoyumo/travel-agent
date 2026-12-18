@@ -11,13 +11,11 @@ from datetime import UTC, datetime
 from typing import Final
 
 from travel_agent.domain.models import Itinerary, ItineraryItem
+from travel_agent.rendering.common import clean, item_cost_text
 
 __all__ = ["render_itinerary_ics"]
 
 PRODID: Final[str] = "-//Travel Agent//Itinerary//ZH-CN"
-_DISCLAIMER: Final[str] = (
-    "说明：本日程由 Travel Agent 根据行程数据生成，不代表已完成预订或支付。"
-)
 _MAX_LINE_OCTETS: Final[int] = 75
 
 
@@ -106,29 +104,19 @@ def _item_location(item: ItineraryItem) -> str:
 
 
 def _item_description(item: ItineraryItem) -> str:
-    """Build a description that preserves item provenance and statuses."""
+    """Build a concise traveler-facing description for one calendar event."""
 
-    lines: list[str] = [
-        _DISCLAIMER,
-        f"item_id: {item.item_id}",
-        f"kind: {item.kind.value}",
-        f"information_status: {item.information_status.value}",
-        f"booking_status: {item.booking_status.value}",
-        f"cost: {item.currency} {item.cost:.2f}",
-    ]
-    if item.provider:
-        lines.append(f"provider: {item.provider}")
-    if item.external_id:
-        lines.append(f"external_id: {item.external_id}")
-    if item.evidence_ids:
-        lines.append(f"evidence_ids: {', '.join(item.evidence_ids)}")
-    if item.source_url and item.source_url.strip():
-        lines.append(f"source_url: {item.source_url.strip()}")
-    if item.action_url and item.action_url.strip():
-        lines.append(f"action_url: {item.action_url.strip()}")
+    lines: list[str] = [f"费用：{item_cost_text(item)}"]
+    seen_notes: set[str] = set()
     for note in item.notes:
-        if note.strip():
-            lines.append(f"note: {note}")
+        cleaned = clean(note)
+        if cleaned and cleaned not in seen_notes:
+            seen_notes.add(cleaned)
+            lines.append(cleaned)
+    if item.action_url and item.action_url.strip():
+        lines.append(f"预订/查看：{item.action_url.strip()}")
+    if item.source_url and item.source_url.strip():
+        lines.append(f"来源：{item.source_url.strip()}")
     return "\n".join(lines)
 
 

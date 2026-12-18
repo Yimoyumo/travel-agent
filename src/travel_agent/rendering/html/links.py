@@ -10,7 +10,9 @@ from urllib.parse import urlsplit
 from markupsafe import Markup
 
 from travel_agent.core.links import (
+    amap_web_url,
     is_allowed_amap_deeplink_endpoint,
+    is_amap_deeplink,
 )
 from travel_agent.rendering.common import clean
 from travel_agent.rendering.labels import provider_label
@@ -53,12 +55,31 @@ def is_safe_url(raw: str) -> bool:
     return True
 
 
-def safe_link(label: str, url: str | None, *, css_class: str = "") -> Markup:
-    """Render a safe external link or an escaped blocked/empty placeholder."""
+def safe_link(
+    label: str,
+    url: str | None,
+    *,
+    css_class: str = "",
+    amap_name: str | None = None,
+) -> Markup:
+    """Render a safe external link or an escaped blocked/empty placeholder.
+
+    Supported ``amapuri://`` deep links are converted into HTTPS
+    ``uri.amap.com`` links so they remain usable in ordinary browsers and when
+    the delivery package is opened from disk. App-only links without a web
+    equivalent remain blocked placeholders.
+    """
 
     if url is None or not url.strip():
         return Markup('<span class="muted">无</span>')
     raw = url.strip()
+    if is_amap_deeplink(raw):
+        converted = amap_web_url(raw, name=amap_name)
+        if converted is None:
+            return Markup(
+                f'<span class="blocked-link">{escape_uncleaned(raw)}</span>'
+            )
+        raw = converted
     if not is_safe_url(raw):
         return Markup(
             f'<span class="blocked-link">{escape_uncleaned(raw)}</span>'

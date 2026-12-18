@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping, Sequence
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlsplit
 
 AMAP_URI_RE = re.compile(r"amapuri://[^\s\"'<>]+", re.IGNORECASE)
 AMAP_DEEPLINK_PREFIX = "amapuri://"
@@ -92,6 +92,91 @@ def is_allowed_amap_deeplink_endpoint(host: str | None, path: str | None) -> boo
 
     normalized = ((host or "").casefold(), (path or "").casefold())
     return normalized in ALLOWED_AMAP_DEEPLINK_ENDPOINTS
+
+
+def _amap_query_value(params: Mapping[str, list[str]], key: str) -> str | None:
+    """Return the first non-empty query value for ``key``."""
+
+    values = params.get(key)
+    if not values:
+        return None
+    value = values[0].strip()
+    return value or None
+
+
+def _amap_coordinate_text(
+    lon: str | None,
+    lat: str | None,
+    name: str | None = None,
+) -> str | None:
+    """Format an Amap coordinate triple ``lon,lat[,name]``."""
+
+    if not lon or not lat:
+        return None
+    parts = [lon, lat]
+    if name is not None and name.strip():
+        parts.append(name.strip())
+    return ",".join(parts)
+
+
+def amap_web_url(url: str | None, *, name: str | None = None) -> str | None:
+    """Convert supported ``amapuri://`` deep links to HTTPS Amap web links.
+
+    ``amapuri://`` links require the Amap mobile app and are often blocked by
+    desktop browsers or when an offline delivery package is opened from disk.
+    The HTTPS ``uri.amap.com`` links work in ordinary browsers and on mobile
+    devices, so user-facing package files render those instead. App-only
+    personal-map links have no web equivalent and return ``None``.
+    """
+
+    if url is None:
+        return None
+    raw = url.strip()
+    if not raw or not is_amap_deeplink(raw):
+        return None
+    try:
+        parsed = urlsplit(raw)
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").casefold()
+    path = (parsed.path or "").casefold()
+    params = parse_qs(parsed.query, keep_blank_values=False)
+    if host == "navi" and path in {"", "/"}:
+        lon = _amap_query_value(params, "lon")
+        lat = _amap_query_value(params, "lat")
+        position = _amap_coordinate_text(lon, lat)
+        if position is None:
+            return None
+        query: dict[str, str] = {
+            "position": position,
+            "coordinate": "gaode",
+            "callnative": "0",
+        }
+        if name is not None and name.strip():
+            query["name"] = name.strip()
+        return f"https://uri.amap.com/marker?{urlencode(query)}"
+    if host == "drive" and path == "/taketaxi":
+        from_point = _amap_coordinate_text(
+            _amap_query_value(params, "slon"),
+            _amap_query_value(params, "slat"),
+            _amap_query_value(params, "sname"),
+        )
+        to_point = _amap_coordinate_text(
+            _amap_query_value(params, "dlon"),
+            _amap_query_value(params, "dlat"),
+            _amap_query_value(params, "dname"),
+        )
+        if from_point is None or to_point is None:
+            return None
+        route_query: dict[str, str] = {
+            "from": from_point,
+            "to": to_point,
+            "mode": "car",
+            "coordinate": "gaode",
+            "callnative": "0",
+        }
+        return f"https://uri.amap.com/navigation?{urlencode(route_query)}"
+    return None
 
 
 def _matches_domains(host: str, domains: Sequence[str]) -> bool:

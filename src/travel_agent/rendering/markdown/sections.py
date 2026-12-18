@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from travel_agent.core.links import amap_web_url, is_amap_deeplink
 from travel_agent.core.time import date_with_weekday
 from travel_agent.domain.models import Evidence, Itinerary, ItineraryDay, ItineraryItem
 from travel_agent.rendering.common import (
@@ -22,6 +23,7 @@ from travel_agent.rendering.labels import (
     display_day_title,
     evidence_status_label,
     link_type_label,
+    mode_label,
 )
 from travel_agent.services.transport import ReturnBufferInfo
 
@@ -32,12 +34,18 @@ def md_cell(value: object) -> str:
     return clean(value).replace("|", "\\|")
 
 
-def markdown_link(label: str, url: str | None) -> str:
-    """Render a Markdown link or ``无`` when no URL exists."""
+def markdown_link(label: str, url: str | None, *, amap_name: str | None = None) -> str:
+    """Render a Markdown link, converting Amap app links to HTTPS web links."""
 
     if url is None or not url.strip():
         return "无"
-    return f"[{clean(label)}]({url.strip()})"
+    raw = url.strip()
+    if is_amap_deeplink(raw):
+        converted = amap_web_url(raw, name=amap_name)
+        if converted is None:
+            return "无"
+        raw = converted
+    return f"[{clean(label)}]({raw})"
 
 
 def evidence_index(evidence: Sequence[Evidence]) -> dict[str, Evidence]:
@@ -256,37 +264,30 @@ def render_day_transit_markdown(
     is_last_day: bool,
     buffer_info: ReturnBufferInfo | None,
 ) -> list[str]:
-    """Render a day's transit legs and optional return-buffer reminder."""
+    """Render a day's transit legs and return-buffer reminder compactly."""
 
     if not day.transit_legs:
         if is_last_day and buffer_info is not None and buffer_info.is_tight:
-            return ["### 返程缓冲提醒", "", f"- {clean(buffer_info.message)}", ""]
+            return [f"> {clean(buffer_info.message)}", ""]
         return []
-    lines = ["### 每日交通衔接", ""]
+    lines = ["**交通衔接**", ""]
     for leg in day.transit_legs:
-        mode = clean(leg.mode) if leg.mode else "待确认"
-        evidence_text = (
-            ", ".join(f"`{evidence_id}`" for evidence_id in leg.evidence_ids)
-            if leg.evidence_ids
-            else "无"
-        )
         parts = [
             f"{clean(leg.from_name)} → {clean(leg.to_name)}",
-            f"方式: {mode}",
-            f"距离: {distance_text(leg.distance_meters)}",
-            f"耗时: {duration_text(leg.duration_minutes)}",
-            f"状态: {clean(leg.status)}",
-            f"证据: {evidence_text}",
+            mode_label(leg.mode),
         ]
+        if leg.distance_meters is not None:
+            parts.append(distance_text(leg.distance_meters))
+        if leg.duration_minutes is not None:
+            parts.append(duration_text(leg.duration_minutes))
         line = "- " + " · ".join(parts)
         if leg.taxi_url:
-            line += f" · 打车: {markdown_link('高德打车', leg.taxi_url)}"
+            route_link = markdown_link("高德路线", leg.taxi_url)
+            if route_link != "无":
+                line += f" · {route_link}"
         lines.append(line)
     if is_last_day and buffer_info is not None:
-        if buffer_info.is_tight:
-            lines.append(f"- 返程缓冲提醒: {clean(buffer_info.message)}")
-        else:
-            lines.append(f"- 返程缓冲: {clean(buffer_info.message)}")
+        lines.append(f"- {clean(buffer_info.message)}")
     lines.append("")
     return lines
 

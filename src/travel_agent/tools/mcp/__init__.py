@@ -21,6 +21,13 @@ from travel_agent.tools.mcp.params import (
     validate_canonical_params,
 )
 from travel_agent.tools.mcp.queries import build_query
+from travel_agent.tools.mcp.session_manager import (
+    MCPSessionClientProtocol,
+    MCPSessionManager,
+    MCPSessionProtocol,
+    MCPSessionUnavailableError,
+    PersistentMCPTool,
+)
 from travel_agent.tools.mcp.specs import (
     CANONICAL_TOOL_BY_CAPABILITY,
     CAPABILITY_BY_CANONICAL_TOOL,
@@ -38,10 +45,15 @@ __all__ = [
     "MCPDiscoveryResult",
     "MCPObservability",
     "MCPServerDiscoveryStatus",
+    "MCPSessionClientProtocol",
+    "MCPSessionManager",
+    "MCPSessionProtocol",
+    "MCPSessionUnavailableError",
     "MCPToolAdapter",
     "MCPToolBinding",
     "MCPToolInfo",
     "PARAM_ALIASES",
+    "PersistentMCPTool",
     "SchemaCompatibility",
     "build_query",
     "canonical_spec_for",

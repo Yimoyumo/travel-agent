@@ -10,6 +10,7 @@ from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
 
 from travel_agent.agents.model_factory import create_chat_model
+from travel_agent.api import mcp_sessions
 from travel_agent.api.schemas import InterruptView
 from travel_agent.config import Settings
 from travel_agent.domain.enums import (
@@ -24,6 +25,7 @@ from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import ToolContext, ToolError, ToolFailure, ToolSpec
 from travel_agent.tools.gateway import ToolGateway
+from travel_agent.tools.mcp.session_manager import MCPSessionManager
 from travel_agent.tools.mcp_adapter import (
     CANONICAL_TOOL_BY_CAPABILITY,
     MCPDiscoveryResult,
@@ -106,6 +108,7 @@ class BootstrapMixin:
     approval_store: ApprovalStore
     tool_availability: dict[str, dict[str, Any]]
     mcp_adapter: MCPToolAdapter | None
+    _mcp_session_manager: MCPSessionManager | None
     _mcp_server_reasons: dict[str, str | None]
     registry: ToolRegistry
     gateway: ToolGateway
@@ -187,6 +190,7 @@ class BootstrapMixin:
             client = None
             adapter_server_names = None
 
+        self._mcp_session_manager = mcp_sessions.build_session_manager(client, self.settings)
         adapter: MCPToolAdapter | None = None
         if client is not None:
             adapter = MCPToolAdapter(
@@ -196,6 +200,7 @@ class BootstrapMixin:
                 native_registry=registry,
                 discovery_timeout_seconds=self.settings.mcp_discovery_timeout_seconds,
                 discovery_retry_seconds=self.settings.mcp_discovery_retry_seconds,
+                session_manager=self._mcp_session_manager,
             )
         self.mcp_adapter = adapter
         if mcp_client is not None:

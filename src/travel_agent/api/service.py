@@ -14,6 +14,7 @@ from travel_agent.agents.planner import PlannerAgent
 from travel_agent.agents.react.policies import research_policy
 from travel_agent.agents.research import ResearchAgent
 from travel_agent.agents.validator import ValidatorAgent
+from travel_agent.api import mcp_sessions
 from travel_agent.api.bootstrap import _CAPABILITY_SERVERS as _CAPABILITY_SERVERS
 from travel_agent.api.bootstrap import _DEFAULT_CREATE_CHAT_MODEL as _DEFAULT_CREATE_CHAT_MODEL
 from travel_agent.api.bootstrap import _capability_for_spec as _capability_for_spec
@@ -48,6 +49,7 @@ from travel_agent.services.idempotency import (
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import ApprovalVerifier
 from travel_agent.tools.gateway import ToolGateway
+from travel_agent.tools.mcp.session_manager import MCPSessionManager
 from travel_agent.tools.mcp_adapter import MCPToolAdapter
 from travel_agent.tools.registry import ToolRegistry
 
@@ -90,6 +92,7 @@ class TravelService(TripsMixin):
         self._owned_idempotency_store: SqliteIdempotencyStore | None = None
         self.tool_availability: dict[str, dict[str, Any]] = {}
         self.mcp_adapter: MCPToolAdapter | None = None
+        self._mcp_session_manager: MCPSessionManager | None = None
         self._mcp_server_reasons: dict[str, str | None] = {}
         self._mcp_warmup_task: asyncio.Task[None] | None = None
         if metrics is not None:
@@ -181,6 +184,12 @@ class TravelService(TripsMixin):
                     checkpoint_path=self.settings.checkpoint_db_path,
                 )
             self.graph = self.graph_builder.compile()
+
+    def close(self) -> None:
+        """Shut down MCP sessions/loop and close owned SQLite resources."""
+        mcp_sessions.shutdown_session_manager(self._mcp_session_manager)
+        self._mcp_session_manager = None
+        super().close()
 
 
 # Friendly aliases for callers and tests.

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, cast
@@ -38,6 +38,27 @@ class MCPSessionClientProtocol(Protocol):
 
     def session(self, server_name: str) -> AbstractAsyncContextManager[Any]:
         """Return the session async context manager for ``server_name``."""
+        ...
+
+
+class MCPSessionManagerProtocol(Protocol):
+    """Minimal persistent session manager surface used by the adapter."""
+
+    async def list_tools(self, server_name: str) -> Sequence[Any]:
+        """Return persistent tool wrappers discovered on ``server_name``."""
+        ...
+
+    async def call_tool(
+        self,
+        server_name: str,
+        tool_name: str,
+        arguments: Mapping[str, Any],
+    ) -> Any:
+        """Invoke an MCP tool on the persistent session and return its raw result."""
+        ...
+
+    def shutdown(self, timeout: float | None = None) -> None:
+        """Synchronously close sessions and stop the manager loop."""
         ...
 
 
@@ -126,6 +147,7 @@ class PersistentMCPTool:
 
 __all__ = [
     "MCPSessionClientProtocol",
+    "MCPSessionManagerProtocol",
     "MCPSessionProtocol",
     "MCPSessionUnavailableError",
     "PersistentMCPTool",

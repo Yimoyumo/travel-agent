@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import copy
+import inspect
 import json
-from collections.abc import Awaitable, Callable, Mapping
+import time
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
 from travel_agent.domain.enums import ErrorLayer, EvidenceStatus, ToolSource
@@ -25,6 +27,8 @@ if TYPE_CHECKING:
 
 InvokeTool = Callable[[Any, Mapping[str, Any]], Awaitable[Any]]
 IsResultError = Callable[[Any], tuple[bool, str]]
+CallGuard = Callable[[MCPToolBinding], bool]
+CallObserver = Callable[[MCPToolBinding, bool, float, str | None], None]
 
 _WRITE_TOOL_TOKENS: tuple[str, ...] = (
     "book",
@@ -47,6 +51,83 @@ _WRITE_TOOL_TOKENS: tuple[str, ...] = (
     "create_order",
 )
 _SPECIALIZED_HOTEL_TOKENS: tuple[str, ...] = ("marriott", "package", "keyword_search", "ai_search")
+
+
+async def _invoke_mcp_tool(tool: Any, arguments: Mapping[str, Any]) -> Any:
+    """Invoke an MCP tool through its async, sync or callable interface."""
+    ainvoke = getattr(tool, "ainvoke", None)
+    if callable(ainvoke):
+        result = ainvoke(dict(arguments))
+        if inspect.isawaitable(result):
+            return await result
+        return result
+    invoke = getattr(tool, "invoke", None)
+    if callable(invoke):
+        result = invoke(dict(arguments))
+        if inspect.isawaitable(result):
+            return await result
+        return result
+    if callable(tool):
+        result = tool(dict(arguments))
+        if inspect.isawaitable(result):
+            return await result
+        return result
+    raise TypeError(f"MCP tool {type(tool).__name__} is not callable")
+
+
+def _content_message(content: Any) -> str:
+    """Render MCP content blocks into a readable error message."""
+    if isinstance(content, str):
+        return content
+    blocks: Sequence[Any]
+    if isinstance(content, Mapping):
+        blocks = [content]
+    elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+        blocks = content
+    else:
+        return str(content) if content else ""
+    texts: list[str] = []
+    for block in blocks:
+        if isinstance(block, Mapping):
+            text = block.get("text")
+        else:
+            text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            texts.append(text.strip())
+    if texts:
+        return "\n".join(texts)
+    return str(content) if content else ""
+
+
+def _result_is_error(raw: Any) -> tuple[bool, str]:
+    """Detect MCP error envelopes and return their error message."""
+    if isinstance(raw, Mapping):
+        if raw.get("isError") is True or raw.get("is_error") is True:
+            message = _content_message(raw.get("content")) or raw.get("message")
+            return True, str(message or raw.get("error") or "MCP error")
+    is_error = getattr(raw, "isError", None)
+    if is_error is None:
+        is_error = getattr(raw, "is_error", None)
+    if is_error is True:
+        message = (
+            _content_message(getattr(raw, "content", None))
+            or _content_message(getattr(raw, "structuredContent", None))
+            or "MCP error"
+        )
+        return True, message
+    status = getattr(raw, "status", None)
+    if status == "error":
+        message = (
+            _content_message(getattr(raw, "content", None))
+            or "MCP tool returned error status"
+        )
+        return True, message
+    return False, ""
+
+
+def circuit_open_message(server_name: str) -> str:
+    """Return the standardized error text for an open MCP circuit."""
+    return f"circuit_open: MCP server '{server_name}' circuit is open"
 
 
 def is_write_like_tool_name(tool_name: str) -> bool:
@@ -119,6 +200,9 @@ async def _execute_native_binding(
     invoke_tool: InvokeTool,
     is_result_error: IsResultError,
     now: Callable[[], Any],
+    guard_call: CallGuard | None = None,
+    observe_call: CallObserver | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, Any]:
     """Invoke one concrete MCP binding with native params and normalize the result."""
 
@@ -133,23 +217,70 @@ async def _execute_native_binding(
         if isinstance(candidate, str) and candidate.strip():
             city_value = candidate.strip()
             break
+    if guard_call is not None and not guard_call(binding):
+        raise ToolFailure(
+            ToolError(
+                layer=ErrorLayer.ROUTING,
+                code="circuit_open",
+                message=circuit_open_message(binding.server_name),
+                retryable=True,
+                details={
+                    "capability": binding.capability.value,
+                    "server": binding.server_name,
+                    "tool": binding.tool_name,
+                },
+            )
+        )
+    started_clock = clock() if observe_call is not None else None
     try:
         raw = await invoke_tool(binding.tool, dict(params))
-        is_error, error_message = is_result_error(raw)
-        if is_error:
-            raise ToolFailure(
-                ToolError(
-                    layer=ErrorLayer.EXECUTION,
-                    code="mcp_tool_error",
-                    message=f"MCP 工具返回错误: {error_message}",
-                    retryable=False,
-                    details={
-                        "capability": binding.capability.value,
-                        "server": binding.server_name,
-                        "tool": binding.tool_name,
-                    },
-                )
+    except ToolFailure as exc:
+        if observe_call is not None and started_clock is not None:
+            latency_ms = max(0.0, (clock() - started_clock) * 1000.0)
+            observe_call(
+                binding,
+                False,
+                latency_ms,
+                f"{exc.error.code}: {exc.error.message}",
             )
+        raise
+    except Exception as exc:  # noqa: BLE001 - classify MCP boundary failures
+        error = classify_mcp_error(
+            exc,
+            capability=binding.capability,
+            server_name=binding.server_name,
+            tool_name=binding.tool_name,
+        )
+        if observe_call is not None and started_clock is not None:
+            latency_ms = max(0.0, (clock() - started_clock) * 1000.0)
+            observe_call(binding, False, latency_ms, f"{error.code}: {error.message}")
+        raise ToolFailure(error) from exc
+
+    latency_ms = (
+        max(0.0, (clock() - started_clock) * 1000.0)
+        if started_clock is not None
+        else 0.0
+    )
+    is_error, error_message = is_result_error(raw)
+    if is_error:
+        if observe_call is not None:
+            observe_call(binding, False, latency_ms, f"mcp_tool_error: {error_message}")
+        raise ToolFailure(
+            ToolError(
+                layer=ErrorLayer.EXECUTION,
+                code="mcp_tool_error",
+                message=f"MCP 工具返回错误: {error_message}",
+                retryable=False,
+                details={
+                    "capability": binding.capability.value,
+                    "server": binding.server_name,
+                    "tool": binding.tool_name,
+                },
+            )
+        )
+    if observe_call is not None:
+        observe_call(binding, True, latency_ms, None)
+    try:
         normalized = normalize_mcp_result(
             raw,
             provider=binding.provider,
@@ -184,6 +315,9 @@ def _make_native_handler(
     invoke_tool: InvokeTool,
     is_result_error: IsResultError,
     now: Callable[[], Any],
+    guard_call: CallGuard | None = None,
+    observe_call: CallObserver | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> Callable[[dict[str, Any], ToolContext], Awaitable[dict[str, Any]]]:
     """Create a gateway-compatible handler bound to one concrete MCP binding."""
 
@@ -195,6 +329,9 @@ def _make_native_handler(
             invoke_tool=invoke_tool,
             is_result_error=is_result_error,
             now=now,
+            guard_call=guard_call,
+            observe_call=observe_call,
+            clock=clock,
         )
 
     return handler
@@ -208,6 +345,9 @@ def register_native_tools(
     is_result_error: IsResultError,
     now: Callable[[], Any],
     replace: bool = False,
+    guard_call: CallGuard | None = None,
+    observe_call: CallObserver | None = None,
+    clock: Callable[[], float] = time.monotonic,
 ) -> dict[str, ToolSpec]:
     """Register discovered read-only MCP tools using their native schemas."""
 
@@ -244,6 +384,9 @@ def register_native_tools(
                 invoke_tool=invoke_tool,
                 is_result_error=is_result_error,
                 now=now,
+                guard_call=guard_call,
+                observe_call=observe_call,
+                clock=clock,
             )
             registry.register(
                 spec,
@@ -260,6 +403,7 @@ def register_native_tools(
 
 
 __all__ = [
+    "circuit_open_message",
     "is_generic_hotel_binding",
     "is_write_like_tool_name",
     "register_native_tools",

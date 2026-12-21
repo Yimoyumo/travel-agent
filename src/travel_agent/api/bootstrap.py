@@ -25,6 +25,7 @@ from travel_agent.services.idempotency import compute_params_hash
 from travel_agent.services.metrics import MetricsRecorder
 from travel_agent.tools.base import ToolContext, ToolError, ToolFailure, ToolSpec
 from travel_agent.tools.gateway import ToolGateway
+from travel_agent.tools.mcp import CircuitBreaker, MCPObservability
 from travel_agent.tools.mcp.session_manager import MCPSessionManager
 from travel_agent.tools.mcp_adapter import (
     CANONICAL_TOOL_BY_CAPABILITY,
@@ -136,11 +137,8 @@ class BootstrapMixin:
             if cfg.amap_api_key.strip() and cfg.amap_mcp_url.strip()
             else "未配置 AMAP_API_KEY 或 AMAP_MCP_URL"
         )
-        reasons[SERVER_TAVILY] = (
-            None
-            if cfg.tavily_api_key.strip() and cfg.tavily_mcp_url.strip()
-            else "未配置 TAVILY_API_KEY 或 TAVILY_MCP_URL"
-        )
+        ready = cfg.tavily_api_key.strip() and cfg.tavily_mcp_url.strip()
+        reasons[SERVER_TAVILY] = None if ready else "未配置 TAVILY_API_KEY 或 TAVILY_MCP_URL"
         fliggy_connection: dict[str, Any] = {
             "transport": "stdio",
             "command": cfg.fliggy_mcp_command.strip(),
@@ -191,6 +189,8 @@ class BootstrapMixin:
             adapter_server_names = None
 
         self._mcp_session_manager = mcp_sessions.build_session_manager(client, self.settings)
+        self._mcp_observability = getattr(self, "_mcp_observability", None) or MCPObservability()
+        self._mcp_circuit_breaker = getattr(self, "_mcp_circuit_breaker", None) or CircuitBreaker()
         adapter: MCPToolAdapter | None = None
         if client is not None:
             adapter = MCPToolAdapter(
@@ -201,6 +201,8 @@ class BootstrapMixin:
                 discovery_timeout_seconds=self.settings.mcp_discovery_timeout_seconds,
                 discovery_retry_seconds=self.settings.mcp_discovery_retry_seconds,
                 session_manager=self._mcp_session_manager,
+                observability=self._mcp_observability,
+                circuit_breaker=self._mcp_circuit_breaker,
             )
         self.mcp_adapter = adapter
         if mcp_client is not None:

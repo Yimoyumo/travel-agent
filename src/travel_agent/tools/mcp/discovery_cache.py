@@ -12,6 +12,7 @@ from functools import partial
 from typing import Any
 
 from travel_agent.domain.enums import Capability
+from travel_agent.tools.mcp.circuit_breaker import CircuitBreaker
 from travel_agent.tools.mcp.compatibility import check_schema_compatibility
 from travel_agent.tools.mcp.discovery import (
     MCPDiscoveryResult,
@@ -26,9 +27,11 @@ from travel_agent.tools.mcp.discovery import (
 )
 from travel_agent.tools.mcp.errors import classify_mcp_error
 from travel_agent.tools.mcp.native import (
+    circuit_open_message,
     is_generic_hotel_binding,
     is_write_like_tool_name,
 )
+from travel_agent.tools.mcp.observability import MCPObservability
 from travel_agent.tools.mcp.specs import CANONICAL_TOOL_BY_CAPABILITY
 
 GetToolsForServer = Callable[[str | None], Awaitable[Sequence[Any]]]
@@ -191,12 +194,16 @@ class MCPDiscoveryCache:
         clock: Callable[[], float],
         discovery_timeout_seconds: float,
         discovery_retry_seconds: float,
+        observability: MCPObservability | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
         self._get_tools_for_server = get_tools_for_server
         self._now = now
         self._clock = clock
         self.timeout_seconds = max(0.1, float(discovery_timeout_seconds))
         self.retry_seconds = max(0.0, float(discovery_retry_seconds))
+        self._observability = observability or MCPObservability()
+        self._circuit_breaker = circuit_breaker or CircuitBreaker(clock=clock)
         self._lock = threading.Lock()
         self._entries: dict[str, _ServerOutcome] = {}
         self._result: MCPDiscoveryResult | None = None
@@ -309,8 +316,10 @@ class MCPDiscoveryCache:
         raw_name: str | None,
         server_name: str,
     ) -> _ServerOutcome:
-        """Discover tools for one server with isolated timeout and error handling."""
+        """Discover tools for one server with breaker gating and observability."""
         started_clock = self._clock()
+        if not self._circuit_breaker.allow(server_name):
+            return self._circuit_open_outcome(raw_name, server_name, started_clock)
         try:
             tools = await asyncio.wait_for(
                 self._get_tools_for_server(raw_name),
@@ -320,8 +329,17 @@ class MCPDiscoveryCache:
         except Exception as exc:  # noqa: BLE001 - isolate broken servers at startup
             error = classify_mcp_error(exc, server_name=server_name)
             finished_clock = self._clock()
+            latency_ms = max(0.0, (finished_clock - started_clock) * 1000.0)
             checked_at = self._now()
             message = f"{error.code}: {error.message}"
+            self._observability.record_discovery(
+                server_name,
+                success=False,
+                latency_ms=latency_ms,
+                tool_count=0,
+                error=message,
+            )
+            self._circuit_breaker.record_failure(server_name)
             status = MCPServerDiscoveryStatus(
                 server_name=server_name,
                 available=False,
@@ -329,7 +347,7 @@ class MCPDiscoveryCache:
                 last_checked_at=checked_at,
                 last_error=message,
                 next_retry_at=checked_at + timedelta(seconds=self.retry_seconds),
-                latency_ms=max(0.0, (finished_clock - started_clock) * 1000.0),
+                latency_ms=latency_ms,
             )
             return _ServerOutcome(
                 raw_name=raw_name,
@@ -344,7 +362,15 @@ class MCPDiscoveryCache:
             )
 
         finished_clock = self._clock()
+        latency_ms = max(0.0, (finished_clock - started_clock) * 1000.0)
         checked_at = self._now()
+        self._observability.record_discovery(
+            server_name,
+            success=True,
+            latency_ms=latency_ms,
+            tool_count=len(info_list),
+        )
+        self._circuit_breaker.record_success(server_name)
         status = MCPServerDiscoveryStatus(
             server_name=server_name,
             available=True,
@@ -352,7 +378,7 @@ class MCPDiscoveryCache:
             last_checked_at=checked_at,
             last_error=None,
             next_retry_at=None,
-            latency_ms=max(0.0, (finished_clock - started_clock) * 1000.0),
+            latency_ms=latency_ms,
         )
         return _ServerOutcome(
             raw_name=raw_name,
@@ -364,6 +390,42 @@ class MCPDiscoveryCache:
             error=None,
             status=status,
             next_retry_clock=None,
+        )
+
+    def _circuit_open_outcome(
+        self,
+        raw_name: str | None,
+        server_name: str,
+        started_clock: float,
+    ) -> _ServerOutcome:
+        """Build a skipped outcome when the breaker rejects discovery (no new failure)."""
+        finished_clock = self._clock()
+        checked_at = self._now()
+        message = circuit_open_message(server_name)
+        breaker_status = self._circuit_breaker.status(server_name)
+        remaining = breaker_status.get("remaining_cooldown_seconds")
+        cooldown = self.retry_seconds
+        if isinstance(remaining, int | float) and remaining > cooldown:
+            cooldown = float(remaining)
+        status = MCPServerDiscoveryStatus(
+            server_name=server_name,
+            available=False,
+            tool_count=0,
+            last_checked_at=checked_at,
+            last_error=message,
+            next_retry_at=checked_at + timedelta(seconds=cooldown),
+            latency_ms=0.0,
+        )
+        return _ServerOutcome(
+            raw_name=raw_name,
+            server_name=server_name,
+            available=False,
+            tools=[],
+            warnings=[],
+            bindings=[],
+            error=message,
+            status=status,
+            next_retry_clock=max(finished_clock, started_clock) + cooldown,
         )
 
     def _build_result(

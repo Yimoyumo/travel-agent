@@ -185,6 +185,68 @@ class TravelService(TripsMixin):
                 )
             self.graph = self.graph_builder.compile()
 
+    def mcp_server_diagnostics(self) -> dict[str, dict[str, Any]]:
+        """Return merged per-server MCP discovery, call and breaker diagnostics."""
+        adapter = self.mcp_adapter
+        if adapter is None:
+            return {}
+        obs_snapshot = adapter.observability.snapshot()
+        breaker_snapshot = adapter.circuit_breaker.snapshot()
+        discovery = adapter.discovery
+        status_map = discovery.server_status if discovery is not None else {}
+        configured_names = [name for _, name in adapter._configured_servers()]
+        names = (
+            set(configured_names)
+            | set(status_map)
+            | set(obs_snapshot)
+            | set(breaker_snapshot)
+        )
+        servers: dict[str, dict[str, Any]] = {}
+        for name in sorted(names):
+            obs = obs_snapshot.get(name) or adapter.observability.server_status(name)
+            status = status_map.get(name)
+            circuit = breaker_snapshot.get(name) or adapter.circuit_breaker.status(name)
+            last_checked_at = (
+                status.last_checked_at.isoformat()
+                if status is not None and status.last_checked_at is not None
+                else obs.get("last_checked_at")
+            )
+            next_retry_at = (
+                status.next_retry_at.isoformat()
+                if status is not None and status.next_retry_at is not None
+                else None
+            )
+            last_error = status.last_error if status is not None else obs.get("last_error")
+            available = bool(status.available) if status is not None else False
+            tool_count = (
+                int(status.tool_count)
+                if status is not None
+                else int(obs.get("tool_count") or 0)
+            )
+            discovery_latency = obs.get("discovery_latency_ms")
+            if discovery_latency is None and status is not None:
+                discovery_latency = status.latency_ms
+            servers[name] = {
+                "available": available,
+                "tool_count": tool_count,
+                "last_checked_at": last_checked_at,
+                "last_error": last_error,
+                "next_retry_at": next_retry_at,
+                "discovery_latency_ms": discovery_latency,
+                "discovery_count": int(obs.get("discovery_count") or 0),
+                "discovery_failures": int(obs.get("discovery_failures") or 0),
+                "call_count": int(obs.get("call_count") or 0),
+                "call_failures": int(obs.get("call_failures") or 0),
+                "last_call_error": obs.get("last_call_error"),
+                "call_latency_ms": obs.get("call_latency_ms"),
+                "call_latency_avg_ms": obs.get("call_latency_avg_ms"),
+                "tools": obs.get("tools") or {},
+                "circuit_state": str(circuit.get("state", "closed")),
+                "circuit_failure_count": int(circuit.get("failure_count") or 0),
+                "circuit_remaining_cooldown_seconds": circuit.get("remaining_cooldown_seconds"),
+            }
+        return servers
+
     def close(self) -> None:
         """Shut down MCP sessions/loop and close owned SQLite resources."""
         mcp_sessions.shutdown_session_manager(self._mcp_session_manager)

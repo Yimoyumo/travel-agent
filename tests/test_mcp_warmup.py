@@ -223,13 +223,14 @@ def test_tools_status_refresh_flag_controls_force(
         assert plain.status_code == 200
         assert calls == [False]
         plain_body = plain.json()
-        assert set(plain_body) == {"registered", "availability"}
+        assert set(plain_body) == {"registered", "availability", "servers"}
+        assert "fliggy" in plain_body["servers"]
 
         refreshed = client.get("/tools/status?refresh=true")
         assert refreshed.status_code == 200
         assert calls == [False, True]
         refreshed_body = refreshed.json()
-        assert set(refreshed_body) == {"registered", "availability"}
+        assert set(refreshed_body) == {"registered", "availability", "servers"}
         assert refreshed_body["availability"]["hotel"]["available"] is True
 
         invalid = client.get("/tools/status?refresh=not-a-bool")

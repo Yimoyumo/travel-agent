@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from pathlib import Path
 from typing import Any
@@ -90,6 +91,7 @@ class TravelService(TripsMixin):
         self.tool_availability: dict[str, dict[str, Any]] = {}
         self.mcp_adapter: MCPToolAdapter | None = None
         self._mcp_server_reasons: dict[str, str | None] = {}
+        self._mcp_warmup_task: asyncio.Task[None] | None = None
         if metrics is not None:
             self.metrics = metrics
             if gateway is not None:

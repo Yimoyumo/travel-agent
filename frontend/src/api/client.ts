@@ -130,8 +130,9 @@ export const api = {
     return request(`/trips/${encodeURIComponent(tripId)}/package`);
   },
 
-  getToolsStatus(): Promise<ToolsStatus> {
-    return request('/tools/status');
+  getToolsStatus(refresh = false): Promise<ToolsStatus> {
+    const query = refresh ? '?refresh=true' : '';
+    return request(`/tools/status${query}`);
   },
 
   packageFileUrl(tripId: string, filename: string, download = false): string {

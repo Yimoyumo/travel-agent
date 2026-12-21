@@ -20,12 +20,13 @@ export const useAppStore = defineStore('app', () => {
   );
   const totalCount = computed(() => availabilityList.value.length);
 
-  async function fetchToolsStatus(): Promise<void> {
+  async function fetchToolsStatus(force = false): Promise<void> {
     if (toolsLoading.value) return;
     toolsLoading.value = true;
     toolsError.value = null;
     try {
-      toolsStatus.value = await api.getToolsStatus();
+      toolsStatus.value = await api.getToolsStatus(force);
+      toolsError.value = null;
     } catch (error) {
       toolsError.value = error instanceof Error ? error.message : String(error);
     } finally {

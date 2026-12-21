@@ -125,8 +125,8 @@ _SERVER_KEYWORDS: dict[str, tuple[str, ...]] = {
     "train": ("train", "12306", "车次", "余票", "时刻", "station"),
     "amap": ("amap", "maps_", "gaode", "高德"),
     "tavily": ("tavily", "search", "web", "crawl", "extract"),
-    "fliggy": ("fliggy", "flyai", "hotel", "酒店", "ticket", "门票", "attraction"),
-    "trip": ("trip", "ctrip", "china-travel", "hotel", "酒店", "ticket", "门票"),
+    "fliggy": ("fliggy", "flyai", "hotel", "酒店", "attraction"),
+    "trip": ("trip", "ctrip", "china-travel", "hotel", "酒店"),
 }
 
 
@@ -195,11 +195,6 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
         return Capability.HOTEL
     if any(
         token in name
-        for token in ("ticket", "门票", "attraction", "scenic", "sku", "product")
-    ):
-        return Capability.TICKET
-    if any(
-        token in name
         for token in ("poi", "place", "around_search", "text_search", "search_detail", "景点")
     ):
         return Capability.POI
@@ -214,13 +209,9 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
     if server_name in {SERVER_FLIGGY, SERVER_TRIP}:
         if any(token in text for token in ("hotel", "酒店", "accommodation", "stay")):
             return Capability.HOTEL
-        if any(token in text for token in ("ticket", "门票", "attraction", "scenic")):
-            return Capability.TICKET
     if any(token in text for token in _SERVER_KEYWORDS.get(server_name, ())):
         if any(token in text for token in ("hotel", "酒店")):
             return Capability.HOTEL
-        if any(token in text for token in ("ticket", "门票")):
-            return Capability.TICKET
     if any(token in name for token in ("search", "query", "recommend", "guide", "攻略")):
         return None
     return None
@@ -252,7 +243,7 @@ def _provider_for_server(server_name: str, tool: Any) -> str:
 
 def _server_priority(capability: Capability, server_name: str) -> int:
     """Return the lower-is-better priority for a server serving a capability."""
-    if capability in {Capability.HOTEL, Capability.TICKET}:
+    if capability is Capability.HOTEL:
         if server_name == SERVER_FLIGGY:
             return 0
         if server_name == SERVER_TRIP:
@@ -276,7 +267,6 @@ def _tool_priority(capability: Capability, tool_name: str) -> int:
         Capability.WEATHER: ("weather", "forecast", "天气"),
         Capability.POI: ("poi", "text_search", "search", "景点"),
         Capability.HOTEL: ("hotel", "search", "酒店"),
-        Capability.TICKET: ("ticket", "search", "门票"),
         Capability.WEB: ("search", "tavily"),
         Capability.GEOCODE: ("maps_geo", "geo"),
         Capability.REVERSE_GEOCODE: ("regeocode",),

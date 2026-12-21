@@ -38,7 +38,7 @@ Planner Agent
 Research Agent
    ├── 12306 城际交通
    ├── 高德 POI / 路径 / 天气
-   ├── 飞猪或 Trip.com 酒店 / 门票
+   ├── 飞猪或 Trip.com 酒店 / 景点（含门票价格参考）
    └── Tavily 攻略兜底
    │
    ▼
@@ -205,7 +205,7 @@ flowchart TB
 | 市内交通 | 高德官方 MCP：路径规划工具 |
 | 景点 / POI | 高德官方 MCP：POI 工具 + Tavily MCP |
 | 天气 | 高德官方 MCP：天气工具 |
-| 酒店 / 门票 | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp==1.0.2` |
+| 酒店 / 景点（含门票价格参考） | 飞猪 FlyAI MCP，失败时切换 `china-travel-mcp==1.0.2` |
 | 攻略 | Tavily 官方远程 MCP |
 
 后置增强（主图 `enrich` 节点）：
@@ -384,7 +384,7 @@ Evidence
 | 市内交通 | 高德官方 MCP | Streamable HTTP：`https://mcp.amap.com/mcp?key=...` | 直线距离估算并标记 |
 | 天气 | 高德官方 MCP | 同上，调用天气工具 | 新鲜缓存；无数据则不输出天气结论 |
 | 景点 / POI | 高德官方 MCP | 同上，调用 POI 工具 | Tavily MCP 补充，标记来源 |
-| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：本地固定安装（`make install-mcp`）后由 `node` 直接运行 `flyai-mcp-server` | `china-travel-mcp==1.0.2`（Trip.com） |
+| 酒店 / 景点（含门票价格参考） | 飞猪 FlyAI MCP | stdio：本地固定安装（`make install-mcp`）后由 `node` 直接运行 `flyai-mcp-server` | `china-travel-mcp==1.0.2`（Trip.com） |
 | 攻略 | Tavily 官方 MCP | Streamable HTTP：`https://mcp.tavily.com/mcp/` | 仅使用结构化数据，标记攻略缺失 |
 
 实现约束：
@@ -397,7 +397,7 @@ Evidence
 - 不手写高德、飞猪、Trip.com、Tavily 的 HTTP 接口。
 - MCP 返回结果由项目 Normalizer 转为 `Evidence` 和 `Candidate`。
 - 第三方 MCP 包固定版本或锁定来源，避免运行时随意升级。
-- 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控；真实网络超时设置为铁路/攻略 20 秒、高德 15 秒、酒店/门票 30 秒。
+- 12306 托管端点只读、限速 200 次/分钟/IP，可能偶发 302。工具网关必须做超时、退避、限流和缓存，不能循环重试或绕过风控；真实网络超时设置为铁路/攻略 20 秒、高德/景点 15 秒、酒店 30 秒。
 - 当前城际实时工具仅覆盖 12306 铁路。若用户偏好为 `flight` / `car` / `bus`，Research Agent 保留 `ResearchTask.intercity_transport` 中的用户偏好，不静默忽略，仍按铁路查询，并在 `warnings` 中明确提示“当前城际实时工具仅覆盖 12306 铁路，已按铁路查询，其他交通偏好需人工确认”；`train` 与 `flexible` 不产生该降级警告。
 
 ## 9. 独立校验与确定性门槛
@@ -604,7 +604,6 @@ travel-agent/
 | `search-weather` | `city: string`、`start_date: string`、`days: integer` | 只读 | 5s | 7 天 |
 | `search-pois` | `city: string`、`keyword: string`、`radius?: integer` | 只读 | 5s | 20 个 POI |
 | `search-hotels` | `city: string`、`check_in: string`、`check_out: string`、`guests?: integer`、`key_words?: string`、`poi_name?: string`（附近景点）、`hotel_types?: string`、`hotel_bed_types?: string`、`hotel_stars?: string`、`sort?: string`、`max_price?: integer` | 只读 | 8s | 20 家酒店 |
-| `search-tickets` | `poi_id: string`、`date: string`、`quantity: integer` | 只读 | 8s | 20 个票种 |
 | `search-web` | `query: string`、`max_results?: integer` | 只读 | 10s | 5 条结果 |
 | `save-itinerary` | `trip_id: string`、`revision: integer`、`output_dir: string`、`formats: string[]`、`content_hash: string`、`overwrite_policy: string` | 写入 | 10s | 8 个默认文件（md/json/html/ics） |
 

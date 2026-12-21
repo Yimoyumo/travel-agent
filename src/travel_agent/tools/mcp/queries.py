@@ -65,8 +65,6 @@ def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
             if params.get(key) not in (None, "")
         ]
         return " ".join([base, *filters])
-    if capability is Capability.TICKET:
-        return f"{params.get('poi_id', '')} {params.get('date', '')} x{params.get('quantity', '')}"
     if capability is Capability.GEOCODE:
         return f"{params.get('address', '')} {params.get('city', '')}".strip()
     if capability is Capability.REVERSE_GEOCODE:

@@ -55,8 +55,22 @@ def sanitize_agent_note(note: str, *, limit: int = _MAX_AGENT_NOTE_LENGTH) -> st
 
 _FEEDBACK_CAPABILITY_KEYWORDS: tuple[tuple[Capability, tuple[str, ...]], ...] = (
     (Capability.HOTEL, ("酒店", "住宿", "住", "房", "经济", "预算")),
-    (Capability.POI, ("景点", "景区", "游览", "博物院", "博物馆", "胡同", "行程")),
-    (Capability.TICKET, ("门票", "票价", "付费", "购票", "预约")),
+    (
+        Capability.POI,
+        (
+            "景点",
+            "景区",
+            "游览",
+            "博物院",
+            "博物馆",
+            "胡同",
+            "行程",
+            "门票",
+            "票价",
+            "付费",
+            "购票",
+        ),
+    ),
     (Capability.TRAIN, ("高铁", "火车", "车次", "12306", "城际", "往返交通")),
     (Capability.ROUTE, ("路线", "市内交通", "交通", "公交", "地铁", "步行", "打车", "换乘")),
 )

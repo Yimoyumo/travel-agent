@@ -595,11 +595,10 @@ def test_tools_status_uses_discovered_bindings_not_only_server_config(
     availability: dict[str, Any] = body["availability"]
     assert availability["hotel"]["available"] is True
     assert availability["hotel"]["servers"] == ["fliggy"]
-    assert availability["ticket"]["available"] is False
-    assert availability["ticket"]["status"] == "unavailable"
-    assert "未发现可用于 ticket" in availability["ticket"]["reason"]
+    assert "ticket" not in availability
     assert "search_hotel" in body["registered"]
     assert "search-hotels" in body["registered"]
+    assert "search-tickets" not in body["registered"]
     service.close()
 
 

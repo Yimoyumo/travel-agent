@@ -74,13 +74,11 @@ class PlannerResearchPlanMixin(ABC):
         capabilities.append(Capability.GEOCODE)
         if constraints.date_range.nights > 0:
             capabilities.append(Capability.HOTEL)
-        capabilities.append(Capability.TICKET)
         capabilities = list(dict.fromkeys(capabilities))
 
         freshness = [
             FreshnessRequirement(capability=Capability.TRAIN, max_age_seconds=900),
             FreshnessRequirement(capability=Capability.ROUTE, max_age_seconds=600),
-            FreshnessRequirement(capability=Capability.TICKET, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.POI, max_age_seconds=86400),
             FreshnessRequirement(capability=Capability.POI_DETAIL, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.NEARBY, max_age_seconds=3600),

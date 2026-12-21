@@ -70,7 +70,7 @@ async def test_12306_ticket_tool_is_bound_as_train_and_maps_city_fields() -> Non
     discovery = await adapter.discover()
     bindings = discovery.bindings[Capability.TRAIN]
     assert [binding.tool_name for binding in bindings] == ["train.query_train_tickets"]
-    assert discovery.bindings[Capability.TICKET] == []
+    assert Capability.TICKET not in discovery.bindings
 
     result = await adapter.execute(
         Capability.TRAIN,
@@ -157,7 +157,7 @@ async def test_trip_attraction_discovery_is_poi_not_ticket() -> None:
     assert [binding.tool_name for binding in discovery.bindings[Capability.POI]] == [
         "search_attractions"
     ]
-    assert discovery.bindings[Capability.TICKET] == []
+    assert Capability.TICKET not in discovery.bindings
 
 
 @pytest.mark.asyncio

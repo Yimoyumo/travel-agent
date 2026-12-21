@@ -62,7 +62,6 @@ _CAPABILITY_SERVERS: dict[Capability, tuple[str, ...]] = {
     Capability.WEATHER: (SERVER_AMAP,),
     Capability.POI: (SERVER_AMAP,),
     Capability.HOTEL: (SERVER_FLIGGY, SERVER_TRIP),
-    Capability.TICKET: (SERVER_FLIGGY, SERVER_TRIP),
     Capability.WEB: (SERVER_TAVILY,),
     Capability.GEOCODE: (SERVER_AMAP,),
     Capability.REVERSE_GEOCODE: (SERVER_AMAP,),

@@ -80,7 +80,6 @@ _INDOOR_EVIDENCE_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.POI,
         Capability.POI_DETAIL,
         Capability.NEARBY,
-        Capability.TICKET,
     }
 )
 _GUIDE_ARTICLE_KEYWORDS: tuple[str, ...] = (

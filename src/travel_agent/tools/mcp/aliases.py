@@ -106,23 +106,6 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "sort": ("sort", "sort_by", "sortBy", "order", "排序"),
         "max_price": ("max_price", "maxPrice", "price_max", "priceMax", "最高价"),
     },
-    Capability.TICKET: {
-        "poi_id": (
-            "poi_id",
-            "poiId",
-            "attraction_id",
-            "attractionId",
-            "product_id",
-            "productId",
-            "ticket_id",
-            "ticketId",
-            "scenic_id",
-            "scenicId",
-            "id",
-        ),
-        "date": ("date", "visit_date", "visitDate", "travel_date", "use_date"),
-        "quantity": ("quantity", "count", "num", "people", "tickets"),
-    },
     Capability.WEB: {
         "query": ("query", "q", "search_query", "keyword", "search"),
         "max_results": (

@@ -15,7 +15,7 @@ from travel_agent.domain import (
 )
 
 
-def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
+def test_planner_plan_research_builds_core_capabilities_without_ticket_tool() -> None:
     planner = PlannerAgent()
     complete = planner.plan_research(make_complete_request())
     assert complete.research_task is not None
@@ -25,7 +25,6 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.WEATHER,
         Capability.HOTEL,
         Capability.WEB,
-        Capability.TICKET,
         Capability.GEOCODE,
     }
     assert set(complete.research_task.required_capabilities) == complete_capabilities
@@ -39,7 +38,6 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         for item in complete.research_task.freshness_requirements
     }
     assert freshness[Capability.GEOCODE] == 86400
-    assert freshness[Capability.TICKET] == 600
     assert Capability.POI_DETAIL not in freshness
     assert Capability.ROUTE not in freshness
     assert Capability.NEARBY not in freshness
@@ -73,7 +71,6 @@ def test_planner_plan_research_includes_conditional_route_and_ticket() -> None:
         Capability.WEB,
         Capability.WEATHER,
         Capability.GEOCODE,
-        Capability.TICKET,
     }
 
 
@@ -116,13 +113,12 @@ def test_planner_prepare_repair_targets_feedback_capabilities() -> None:
     cases = {
         "酒店太贵，换一家": [Capability.HOTEL],
         "景点安排太赶，换一个": [Capability.POI],
-        "门票太贵，去掉付费项目": [Capability.TICKET],
+        "门票太贵，去掉付费项目": [Capability.POI],
         "高铁车次时间不合适": [Capability.TRAIN],
         "市内路线不合理": [Capability.ROUTE],
         "酒店预算占比太高，请换成更经济的酒店并去掉一个付费景点": [
             Capability.HOTEL,
             Capability.POI,
-            Capability.TICKET,
         ],
     }
     for feedback, expected in cases.items():

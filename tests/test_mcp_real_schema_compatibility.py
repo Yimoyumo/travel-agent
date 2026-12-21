@@ -306,16 +306,6 @@ def test_amap_geo_real_schema_is_compatible_and_maps_city() -> None:
     ) == {"address": "杭州市西湖区断桥残雪", "city": "杭州"}
 
 
-def test_amap_regeocode_real_schema_maps_location() -> None:
-    schema = _amap_schema({"location": {"type": "string"}}, ["location"])
-    _assert_compatible(Capability.REVERSE_GEOCODE, schema)
-    assert map_canonical_params(
-        Capability.REVERSE_GEOCODE,
-        {"location": "120.15,30.28"},
-        schema,
-    ) == {"location": "120.15,30.28"}
-
-
 def test_amap_search_detail_real_schema_maps_poi_id_to_id() -> None:
     schema = _amap_schema({"id": {"type": "string"}}, ["id"])
     _assert_compatible(Capability.POI_DETAIL, schema)
@@ -356,55 +346,6 @@ def test_amap_around_search_real_schema_maps_keyword_and_stringifies_radius() ->
         "radius": "1000",
         "strategy": 1,
     }
-
-
-def test_amap_distance_real_schema_maps_points_and_modes() -> None:
-    schema = _amap_schema(
-        {
-            "origins": {"type": "string"},
-            "destination": {"type": "string"},
-            "type": {"type": "string"},
-        },
-        ["origins", "destination"],
-    )
-    _assert_compatible(Capability.DISTANCE, schema)
-    compatibility = check_schema_compatibility(Capability.DISTANCE, schema)
-    assert compatibility.property_map["origin"] == "origins"
-    assert compatibility.property_map["mode"] == "type"
-    assert map_canonical_params(
-        Capability.DISTANCE,
-        {
-            "origin": {"name": "西湖", "lng": 120.15, "lat": 30.28},
-            "destination": {"lng": 120.13, "lat": 30.24},
-            "mode": "driving",
-        },
-        schema,
-    ) == {
-        "origins": "120.15,30.28",
-        "destination": "120.13,30.24",
-        "type": "1",
-    }
-    assert map_canonical_params(
-        Capability.DISTANCE,
-        {
-            "origin": "120.15,30.28|120.16,30.29",
-            "destination": "120.13,30.24",
-        },
-        schema,
-    ) == {
-        "origins": "120.15,30.28|120.16,30.29",
-        "destination": "120.13,30.24",
-        "type": "0",
-    }
-    assert map_canonical_params(
-        Capability.DISTANCE,
-        {
-            "origin": "120.15,30.28",
-            "destination": "120.13,30.24",
-            "mode": "walking",
-        },
-        schema,
-    )["type"] == "3"
 
 
 def test_amap_navi_real_schema_stringifies_coordinates() -> None:
@@ -495,7 +436,7 @@ def test_amap_personal_map_real_schema_maps_snake_case_and_accepts_camel_aliases
 
 
 @pytest.mark.asyncio
-async def test_amap_15_real_tools_infer_correct_capabilities_and_bindings() -> None:
+async def test_amap_real_tools_infer_capabilities_and_ignore_retired_tools() -> None:
     tools = [
         FakeMCPTool(
             "maps_geo",
@@ -601,10 +542,8 @@ async def test_amap_15_real_tools_infer_correct_capabilities_and_bindings() -> N
         Capability.ROUTE: ["maps_direction_driving", "maps_direction_walking"],
         Capability.POI: ["maps_text_search"],
         Capability.GEOCODE: ["maps_geo"],
-        Capability.REVERSE_GEOCODE: ["maps_regeocode"],
         Capability.POI_DETAIL: ["maps_search_detail"],
         Capability.NEARBY: ["maps_around_search"],
-        Capability.DISTANCE: ["maps_distance"],
         Capability.NAV_LINK: ["maps_schema_navi"],
         Capability.TAXI_LINK: ["maps_schema_take_taxi"],
         Capability.PERSONAL_MAP: ["maps_schema_personal_map"],

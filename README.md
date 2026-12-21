@@ -2,6 +2,31 @@
 
 基于 LangGraph 的可复核旅行规划 Agent。设计文档见 [`DESIGN.md`](./DESIGN.md)。
 
+## 任务流程
+
+```mermaid
+flowchart TD
+    START(["START"]) --> CLARIFY["clarify<br/>需求提取/澄清"]
+    CLARIFY -->|"信息缺失"| ASK["ask_clarification<br/>interrupt 等用户回答"]
+    ASK -.-> CLARIFY
+    CLARIFY -->|"信息完整"| RESEARCH["research<br/>并行查数 + 可选 ReAct 补缺口"]
+    RESEARCH --> PLAN["plan<br/>行程/预算/排程；修复模式可走 RepairAgent"]
+    PLAN --> ENRICH["enrich<br/>坐标/详情/交通/链接/费用估算 + 可选 ReAct"]
+    ENRICH --> VALIDATE["validate<br/>语义审查 + 确定性校验"]
+    VALIDATE -->|"PASS"| APPROVAL["request_approval / approval<br/>interrupt 等用户审批"]
+    VALIDATE -->|"NEEDS_REPAIR 未超上限"| REPAIR["repair<br/>定向修复任务"]
+    VALIDATE -->|"NEEDS_REPAIR 达上限"| APPROVAL
+    VALIDATE -->|"BLOCKED"| END(["END"])
+    REPAIR -->|"需补查"| RESEARCH
+    REPAIR -->|"仅重排"| PLAN
+    APPROVAL -->|"approve"| SAVE["save<br/>save-itinerary 原子写交付包"]
+    APPROVAL -->|"reject 未超审批轮次"| REPAIR
+    APPROVAL -->|"reject 达上限 / cancel"| END
+    SAVE --> END
+```
+
+节点级 LLM / ReAct / 工具使用明细见 [DESIGN.md 3.4 节](./DESIGN.md#34-节点-llm--react-与工具使用清单) 与 [技术报告](./docs/tech-report.md)。
+
 ## 交付文档
 
 - [技术报告](./docs/tech-report.md)
@@ -16,7 +41,7 @@
 
 - Python + uv 环境，依赖精确锁定；
 - 3 Agent 多 Agent 图编排（clarify → research → plan → enrich → validate → approval → save）；
-- 12306、高德、飞猪、Trip.com、Tavily MCP 接入；MCP 模块支持本地固定依赖启动（`make install-mcp` 安装 FlyAI）、可执行文件与脚本路径解析、按 server 并发发现与独立超时、失败冷却重试、后台预热与 `/tools/status?refresh=true` 强制刷新；每个 server 由独立事件循环线程持有常驻 `ClientSession` 复用连接（跨线程/跨 loop 调度、失败冷却重连、关闭时清理子进程），并记录发现/调用耗时与失败次数，接入按 server 熔断与 `/tools/status` 服务诊断；
+- 12306、高德、飞猪、Trip.com、Tavily MCP 接入；MCP 模块支持本地固定依赖启动（`make install-mcp` 安装 FlyAI）、可执行文件与脚本路径解析、按 server 并发发现与独立超时、失败冷却重试、后台预热与 `/tools/status?refresh=true` 强制刷新；每个 server 由独立事件循环线程持有常驻 `ClientSession` 复用连接（跨线程/跨 loop 调度、失败冷却重连、关闭时清理子进程），并记录发现/调用耗时与失败次数，接入按 server 熔断与 `/tools/status` 服务诊断；已移除无 MCP 依据的独立门票查询工具 `search-tickets` 及无业务调用路径的逆地理编码/距离测量/重复 native 注册；
 - 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
 - 确定性预算、排程、证据与校验服务：`total` / `per_person` 只统计已确认费用，未确认但有参考价的分项（含 Tavily 网页估算与飞猪最低价房型起价）计入 `estimated_total` / `estimated_per_person`，并汇总为 `reference_total` / `reference_per_person` 供页面与交付包标注「参考费用（含估算）」「人均参考（含估算）」；未知费用显示「待确认」、已知免费标注「免费」，估算不视为确认价；Research/Enrich/Repair 均开放只读搜索工具，可用 Tavily 为费用待确认项补查公开参考价并保留来源；内部工具/模型报错不展示给用户，仅保留在内部 warnings 与日志中；
 - 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；ReAct 工具描述与参数 Schema 直接使用 MCP 原生 Schema，写操作工具在 discovery 阶段被过滤且不会暴露给模型；

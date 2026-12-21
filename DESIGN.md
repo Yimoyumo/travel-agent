@@ -102,52 +102,79 @@ Agent 之间不进行无限制的自由 Handoff，而是通过主图节点、结
 ### 3.3 图编排设计图
 
 ```mermaid
-flowchart TB
-    USER["用户 / API"] --> START([START])
+flowchart TD
+    START(["START"]) --> CLARIFY["clarify<br/>Planner 需求提取/澄清"]
+    CLARIFY -->|"信息缺失"| ASK["ask_clarification<br/>interrupt 等待用户回答"]
+    ASK -.->|"提交 answers 后恢复"| CLARIFY
+    CLARIFY -->|"信息完整，生成 ResearchTask"| RESEARCH["research<br/>Research Agent 并行查数<br/>+ 可选 ReAct 补查缺口"]
 
-    subgraph PARENT["LangGraph 主图：流程编排"]
-        direction TB
+    RESEARCH --> PLAN["plan<br/>Planner 生成行程/预算/排程<br/>（修复模式可含 RepairAgent）"]
+    PLAN --> ENRICH["enrich<br/>坐标/详情、交通衔接、链接、雨天备选、费用估算<br/>+ 可选 ReAct 缺口补查"]
+    ENRICH --> VALIDATE["validate<br/>Validator 语义审查 + 确定性校验"]
 
-        START --> CLARIFY["Planner Agent<br/>需求澄清"]
-        CLARIFY --> NEED{"需求完整?"}
-        NEED -- "否" --> ASK["用户澄清 interrupt"]
-        ASK --> CLARIFY
-        NEED -- "是" --> PLAN["Planner Agent<br/>生成 ResearchTask"]
+    VALIDATE -->|"PASS"| REQUEST["request_approval<br/>生成 save-itinerary 参数"]
+    VALIDATE -->|"NEEDS_REPAIR 且未超修复上限"| REPAIR["repair<br/>prepare_repair 生成定向修复任务"]
+    VALIDATE -->|"NEEDS_REPAIR 达上限<br/>附风险提示放行"| REQUEST
+    VALIDATE -->|"BLOCKED / 无报告"| END(["END"])
 
-        PLAN --> RESEARCH["Research Agent<br/>并行查数"]
-        RESEARCH --> GATEWAY["工具网关<br/>限流 / 缓存 / 超时 / 规范化"]
-        GATEWAY --> TOOLS["12306 / 高德 / 飞猪 / Trip.com / Tavily"]
-        TOOLS --> EVIDENCE["共享 State<br/>evidence / candidates"]
+    REPAIR -->|"需要补查能力"| RESEARCH
+    REPAIR -->|"只需调整方案 / 用户反馈"| PLAN
 
-        EVIDENCE --> SCHEDULE["Planner Agent<br/>预算与排程"]
-        SCHEDULE --> REVIEW["Validator Agent<br/>独立语义审查"]
-        REVIEW --> VALIDATE["确定性 Validator<br/>时间 / 预算 / 状态 / 链接"]
-        VALIDATE --> PASS{"校验通过?"}
+    REQUEST --> APPROVAL["approval<br/>interrupt 等待用户决定"]
+    APPROVAL -->|"approve（授权 itinerary:write）"| SAVE["save<br/>save-itinerary 写工具<br/>权限/幂等/审计/原子写包"]
+    APPROVAL -->|"reject 且未达审批上限"| REPAIR
+    APPROVAL -->|"reject 达上限 / cancel"| END
+    SAVE --> END
 
-        PASS -- "否" --> REPAIR["Planner Agent<br/>定向修复"]
-        REPAIR --> RECHECK["Research Agent<br/>补查缺失项"]
-        RECHECK --> SCHEDULE
+    MCP["MCP 数据源层<br/>12306 / 高德 / 飞猪 FlyAI / Trip.com / Tavily<br/>持久会话 + 并发发现 + 冷却重试 + 熔断"]
+    GATEWAY["ToolGateway<br/>Schema 校验 / 权限 / 缓存 / 限流 / 重试 / 审计"]
+    CHECKPOINT[("SQLite Checkpointer<br/>跨进程恢复")]
+    AUDIT[("JSONL 审计日志")]
 
-        PASS -- "是" --> CONFIRM["用户审批 interrupt<br/>结构化写参数"]
-        CONFIRM -- "批准" --> SAVE["save-itinerary<br/>权限 / 幂等 / 审计"]
-        CONFIRM -- "驳回并反馈" --> REPAIR
-        CONFIRM -- "取消" --> END([END])
-        SAVE --> RENDER["输出行程卡片与交付包"]
-        RENDER --> END
-    end
+    RESEARCH <--> GATEWAY
+    ENRICH <--> GATEWAY
+    GATEWAY <--> MCP
+    CHECKPOINT -.-> CLARIFY
+    CHECKPOINT -.-> APPROVAL
+    SAVE -.-> AUDIT
+```
 
-    CHECKPOINT[("持久化 Checkpointer<br/>SQLite / 跨进程恢复")] -. "保存与恢复" .-> PARENT
-    PRIVATE["Agent Private State<br/>消息历史 / 中间草稿 / 工具轨迹"] -. "隔离上下文" .-> PARENT
-    AUDIT[("结构化审计日志<br/>JSONL")] -. "拦截 / 执行 / 重试 / 裁剪" .-> SAVE
+节点执行/LLM 视角（详细工具清单见下表）：
+
+```mermaid
+flowchart LR
+    C["clarify<br/>固定 1 次结构化 LLM<br/>planner.extract_constraints<br/>无 MCP 工具"] --> R["research<br/>确定性并行 MCP 工具<br/>+ 可选 ReAct gap loop<br/>每步 1 次 LLM"]
+    R --> P["plan<br/>首次：纯确定性无 LLM<br/>修复：预查询 + ReAct fact loop<br/>+ 固定 1 次 planner.repair_proposal"]
+    P --> E["enrich<br/>确定性 MCP 增强/估价<br/>+ 可选 ReAct gap loop<br/>每步 1 次 LLM"]
+    E --> V["validate<br/>固定 1 次语义审查 LLM<br/>validator.semantic_review<br/>+ 确定性校验"]
+    V --> A["request_approval / approval<br/>无 LLM；interrupt"]
+    A --> S["save<br/>无 LLM；save-itinerary 写工具"]
 ```
 
 图例：
 
 - 实线箭头：主流程与条件分支。
-- 虚线箭头：状态持久化与上下文隔离。
-- `Planner Agent`、`Research Agent`、`Validator Agent`：主图中的 Agent 子图节点。
+- 虚线箭头：持久化 Checkpointer / 用户恢复路径 / 审计。
 - `interrupt` 节点：用户澄清和用户审批。
 - 确定性 `Validator`：最终硬约束门槛，不由 LLM 单独决定。
+- ReAct 受 `REACT_MAX_STEPS` / `REACT_MAX_TOOL_CALLS` / `REACT_TIMEOUT_SECONDS` / 只读白名单限制；任一模型调用失败回退确定性流程。
+
+### 3.4 节点 LLM / ReAct 与工具使用清单
+
+约定：**固定一次**指该节点每次执行最多发起 1 次结构化 LLM 调用（未配置模型时跳过）；**ReAct** 指有步数上限的“模型决策 → 只读工具 → 观察结果”循环，每次迭代 1 次结构化 LLM 调用。当前 `REACT_MAX_STEPS=5`、`REACT_MAX_TOOL_CALLS=8`、`REACT_TIMEOUT_SECONDS=60`。
+
+| 节点 | LLM / ReAct 模式 | Prompt / 触发条件 | 使用的工具 / 数据源 |
+|---|---|---|---|
+| `clarify` | **固定 1 次结构化 LLM**（可选，按 `raw_input` 缓存） | `PLANNER_EXTRACT_CONSTRAINTS`；仅补齐确定性正则没提取到的字段，失败静默回退规则解析 | 无 MCP 工具；仅本地规则 + 结构化抽取 |
+| `research` | **确定性工具流程 + 可选 ReAct gap loop**（无固定 LLM 调用） | 确定性：两阶段并行查数；ReAct：存在证据缺口且模型+ReAct 开启时运行 `RESEARCH_GAP_REACT`，每步 1 次 LLM | 确定性：`search-trains`、`search-weather`、`search-pois`、`search-web`、`geocode-address`、`search-hotels`（POI 后带附近景点/排序）、`get-poi-detail`、`search-nearby`、`search-route` 等；ReAct 白名单：TRAIN/ROUTE/WEATHER/POI/HOTEL/WEB/GEOCODE/POI_DETAIL/NEARBY，优先原生 `maps_*`、`search_hotel(s)`、`search_poi/search_attractions`、`tavily_search`、`train.query_train_tickets` 等；ReAct 不可用时景点缺介绍会确定性调用 1 次 `search-web` |
+| `plan` | 首次：**纯确定性（无 LLM）**；修复模式：**ReAct fact loop + 固定 1 次结构化 LLM** | 正常 `generate_itinerary` 确定性选候选/排程/预算；修复时 RepairAgent 先确定性预查询（酒店/博物馆雨天备选，最多 2 次），再跑 `REPAIR_FACT_REACT` ReAct 循环，最后固定调用一次 `PLANNER_REPAIR_PROPOSAL` 生成 `RepairProposal`，由 `repair_ops` 确定性校验应用；失败回退确定性重排 | 正常无外部工具；修复模式预查询 `search-hotels`（可带 `poi_name`+`sort=distance_asc`）、`search-pois`；ReAct 白名单：WEATHER/POI/HOTEL/WEB/GEOCODE/POI_DETAIL/NEARBY/ROUTE/TRAIN |
+| `enrich` | **确定性 MCP 增强 + 可选 ReAct gap loop**（无固定 LLM 调用） | 确定性：POI 详情/坐标、路线/打车/导航/专属地图链接、周边、雨天备选、Tavily 费用估算（最多 8 组）；存在雨天室内备选或未知费用缺口且 ReAct 开启时运行 `RESEARCH_GAP_REACT`，每步 1 次 LLM | 确定性：`get-poi-detail`、`geocode-address`、`search-route`、`create-taxi-link`、`create-nav-link`、`create-personal-map`、`search-nearby`、`search-web`（费用估算/天气备选兜底）；ReAct 白名单同 `research` |
+| `validate` | **固定 1 次结构化 LLM 语义审查** + 确定性校验 | `VALIDATOR_SEMANTIC_REVIEW`；每次进入 validate 节点最多 1 次；模型失败回退确定性校验；无 ReAct | 不调用外部工具；只调用本地确定性校验服务（预算/排程/天气/证据/链接等） |
+| `repair` | 无 LLM / 无 ReAct（仅生成修复任务与路由） | 确定性 `prepare_repair`：根据校验 gaps/硬错误或用户驳回反馈生成定向 `ResearchTask`，决定回 `research` 或 `plan`，并递增修复计数 | 无直接工具调用 |
+| `request_approval` / `approval` | 无 LLM / 无 ReAct | 确定性构建 `save-itinerary` 参数；`approval` 使用 LangGraph `interrupt` 等用户 approve/reject/cancel | 无工具调用 |
+| `save` | 无 LLM / 无 ReAct | 校验审批状态、revision、scope，通过网关执行写工具；幂等重放与审计 | `save-itinerary`（唯一写工具） |
+
+> 当前 MCP 没有独立门票查询工具：`search-tickets` 与 TICKET 能力请求已移除，景点结果中的门票价格仅作参考。无业务调用路径的 `reverse-geocode`/`maps_regeocode`、`measure-distance`/`maps_distance` 以及 `maps_schema_navi`/`take_taxi`/`personal_map` 的 native 重复注册也已清理；`create-nav-link`、`create-taxi-link`、`create-personal-map` 仍由 canonical 工具在 enrich 阶段使用。
 
 ## 4. Agent 职责
 
@@ -625,7 +652,7 @@ travel-agent/
 }
 ```
 
-工具网关统一处理超时、重试、限流、缓存、截断和错误分类。外部服务不可用时返回明确错误，不静默返回默认值。
+工具网关统一处理超时、重试、限流、缓存、截断和错误分类。外部服务不可用时返回明确错误，不静默返回默认值。无调用路径的 `reverse-geocode`/`maps_regeocode`、`measure-distance`/`maps_distance` 及 `maps_schema_navi`/`maps_schema_take_taxi`/`maps_schema_personal_map` native 重复注册已移除；`create-nav-link`、`create-taxi-link`、`create-personal-map` 保留供 enrich 使用。
 
 ## 16. 持久化、后台任务与跨进程恢复
 

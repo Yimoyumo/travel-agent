@@ -9,7 +9,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
-from travel_agent.domain.enums import ErrorLayer, EvidenceStatus, ToolSource
+from travel_agent.domain.enums import Capability, ErrorLayer, EvidenceStatus, ToolSource
 from travel_agent.tools.base import (
     SideEffectLevel,
     ToolContext,
@@ -51,6 +51,13 @@ _WRITE_TOOL_TOKENS: tuple[str, ...] = (
     "create_order",
 )
 _SPECIALIZED_HOTEL_TOKENS: tuple[str, ...] = ("marriott", "package", "keyword_search", "ai_search")
+_CANONICAL_ONLY_CAPABILITIES: frozenset[Capability] = frozenset(
+    {
+        Capability.NAV_LINK,
+        Capability.TAXI_LINK,
+        Capability.PERSONAL_MAP,
+    }
+)
 
 
 async def _invoke_mcp_tool(tool: Any, arguments: Mapping[str, Any]) -> Any:
@@ -356,6 +363,8 @@ def register_native_tools(
     for bindings in discovery.bindings.values():
         for binding in bindings:
             if is_write_like_tool_name(binding.tool_name):
+                continue
+            if binding.capability in _CANONICAL_ONLY_CAPABILITIES:
                 continue
             base_name = binding.tool_name
             existing = registry.find(base_name)

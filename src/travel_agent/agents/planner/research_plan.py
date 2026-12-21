@@ -86,11 +86,6 @@ class PlannerResearchPlanMixin(ABC):
             FreshnessRequirement(capability=Capability.HOTEL, max_age_seconds=3600),
             FreshnessRequirement(capability=Capability.WEB, max_age_seconds=86400),
             FreshnessRequirement(capability=Capability.GEOCODE, max_age_seconds=86400),
-            FreshnessRequirement(
-                capability=Capability.REVERSE_GEOCODE,
-                max_age_seconds=86400,
-            ),
-            FreshnessRequirement(capability=Capability.DISTANCE, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.NAV_LINK, max_age_seconds=600),
             FreshnessRequirement(capability=Capability.TAXI_LINK, max_age_seconds=600),
             FreshnessRequirement(

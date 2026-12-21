@@ -16,7 +16,6 @@ RESEARCH_REACT_CAPABILITIES: tuple[Capability, ...] = (
     Capability.GEOCODE,
     Capability.POI_DETAIL,
     Capability.NEARBY,
-    Capability.DISTANCE,
 )
 
 REPAIR_REACT_CAPABILITIES: tuple[Capability, ...] = (

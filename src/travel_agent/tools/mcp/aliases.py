@@ -122,9 +122,6 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "address": ("address", "addr", "address_text", "location_text", "地址"),
         "city": ("city", "city_name", "cityName", "region", "城市"),
     },
-    Capability.REVERSE_GEOCODE: {
-        "location": ("location", "coords", "coordinate", "lnglat", "lng_lat"),
-    },
     Capability.POI_DETAIL: {
         "poi_id": ("poi_id", "poiId", "id", "poiID", "POI ID"),
     },
@@ -133,11 +130,6 @@ PARAM_ALIASES: dict[Capability, dict[str, tuple[str, ...]]] = {
         "location": ("location", "center", "coords", "lnglat", "lng_lat"),
         "radius": ("radius", "distance", "around_radius", "radius_meters"),
         "strategy": ("strategy", "strategy_type", "strategyType"),
-    },
-    Capability.DISTANCE: {
-        "origin": ("origin", "origins", "from", "start", "source"),
-        "destination": ("destination", "dest", "to", "end", "target"),
-        "mode": ("mode", "type", "travel_mode", "travelMode"),
     },
     Capability.NAV_LINK: {
         "lon": ("lon", "lng", "longitude", "经度"),

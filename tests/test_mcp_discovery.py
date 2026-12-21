@@ -53,10 +53,10 @@ async def test_discovery_maps_tools_to_canonical_capabilities() -> None:
     assert discovery.bindings[Capability.POI][0].tool_name == "maps_text_search"
     assert discovery.bindings[Capability.WEB][0].tool_name == "tavily_search"
     assert discovery.bindings[Capability.GEOCODE][0].tool_name == "maps_geo"
-    assert discovery.bindings[Capability.REVERSE_GEOCODE][0].tool_name == "maps_regeocode"
+    assert Capability.REVERSE_GEOCODE not in discovery.bindings
     assert discovery.bindings[Capability.POI_DETAIL][0].tool_name == "maps_search_detail"
     assert discovery.bindings[Capability.NEARBY][0].tool_name == "maps_around_search"
-    assert discovery.bindings[Capability.DISTANCE][0].tool_name == "maps_distance"
+    assert Capability.DISTANCE not in discovery.bindings
     assert discovery.bindings[Capability.NAV_LINK][0].tool_name == "maps_schema_navi"
     assert discovery.bindings[Capability.TAXI_LINK][0].tool_name == "maps_schema_take_taxi"
     assert discovery.bindings[Capability.PERSONAL_MAP][0].tool_name == "maps_schema_personal_map"
@@ -109,10 +109,8 @@ async def test_register_tools_registers_canonical_specs_and_schemas() -> None:
 
     for tool_name in (
         "geocode-address",
-        "reverse-geocode",
         "get-poi-detail",
         "search-nearby",
-        "measure-distance",
         "create-nav-link",
         "create-taxi-link",
         "create-personal-map",

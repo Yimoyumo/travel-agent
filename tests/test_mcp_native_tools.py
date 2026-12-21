@@ -236,6 +236,46 @@ async def test_react_loop_uses_native_mcp_schema_and_prefers_it_over_canonical()
     assert len(hotel_tool.calls) == 1
 
 
+async def test_native_registration_skips_canonical_only_duplicate_tools() -> None:
+    navi = FakeMCPTool(
+        "maps_schema_navi",
+        _object_schema({"lon": {"type": "string"}, "lat": {"type": "string"}}, ["lon", "lat"]),
+        description="导航唤端",
+    )
+    taxi = FakeMCPTool(
+        "maps_schema_take_taxi",
+        _object_schema(
+            {"dlon": {"type": "string"}, "dlat": {"type": "string"}, "dname": {"type": "string"}},
+            ["dlon", "dlat", "dname"],
+        ),
+        description="打车唤端",
+    )
+    personal_map = FakeMCPTool(
+        "maps_schema_personal_map",
+        _object_schema({"orgName": {"type": "string"}}, ["orgName"]),
+        description="个性化地图唤端",
+    )
+    client = FakeMCPClient({"amap": [navi, taxi, personal_map]})
+    registry = ToolRegistry()
+    adapter = MCPToolAdapter(
+        client,
+        server_names=["amap"],
+        now=lambda: FIXED_NOW,
+        native_registry=registry,
+    )
+
+    discovery = await adapter.discover()
+
+    assert discovery.bindings[Capability.NAV_LINK][0].tool_name == "maps_schema_navi"
+    assert discovery.bindings[Capability.TAXI_LINK][0].tool_name == "maps_schema_take_taxi"
+    assert (
+        discovery.bindings[Capability.PERSONAL_MAP][0].tool_name == "maps_schema_personal_map"
+    )
+    assert registry.find("maps_schema_navi") is None
+    assert registry.find("maps_schema_take_taxi") is None
+    assert registry.find("maps_schema_personal_map") is None
+
+
 async def test_react_loop_rejects_write_tool_even_when_native_tools_exist() -> None:
     hotel_tool = _fliggy_hotel_tool()
     client = FakeMCPClient({"fliggy": [hotel_tool]})

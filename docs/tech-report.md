@@ -93,10 +93,35 @@ graph.add_conditional_edges(
 - **Research Agent**（`src/travel_agent/agents/research/`）：`pipeline.py/planning.py` 按 `required_capabilities` 分两阶段并行查询；POI 之后单独规划酒店查询，工具 Schema 支持时自动带 `poi_name`（首个匹配景点）与 `sort=distance_asc`，优先获取景点附近酒店；Tavily/WEB 默认参与研究，既提供攻略摘要，也为缺少介绍的景点补查网页资料并保留来源。`enrichment.py/enrichment_legs.py` 在主图 `enrich` 节点针对最终行程项回填高德详情坐标/地址，生成每日交通衔接、打车/导航/专属地图唤端链接和周边搜索，并计算返程缓冲提醒；站点坐标解析支持城市名归一化、“杭州西→杭州西站”后缀重试与兴趣点级证据优选，缺少站点→活动/活动→返程站的市内交通段会写入明确警告。结果统一归一化为 `Evidence` 和 `Candidate`；缓存命中会降级为 `EvidenceStatus.CACHED` / `InformationStatus.CACHED_FRESH`。
 - **Validator Agent**（`src/travel_agent/agents/validator.py`）：结合确定性校验 `validate_itinerary` 与独立语义审查；可选 LLM 审查失败时回退确定性审查；额外检查跨城交通证据缺失并生成 `EvidenceGap`，供 Planner 定向补查。
 
+#### 节点 LLM / ReAct 与工具使用
+
+```mermaid
+flowchart LR
+    C["clarify<br/>固定 1 次 LLM 约束抽取"] --> R["research<br/>确定性工具 + 可选 ReAct gap loop"]
+    R --> P["plan<br/>正常纯确定性<br/>修复：预查询 + ReAct + 固定 1 次 RepairProposal"]
+    P --> E["enrich<br/>确定性增强 + 可选 ReAct gap loop"]
+    E --> V["validate<br/>固定 1 次语义审查 LLM + 确定性校验"]
+    V --> A["request_approval / approval<br/>无 LLM，interrupt"]
+    A --> S["save<br/>无 LLM，save-itinerary 写工具"]
+```
+
+| 节点 | LLM / ReAct 模式 | 主要工具 |
+|---|---|---|
+| `clarify` | 固定 1 次结构化 LLM `planner.extract_constraints`（可选、按 raw_input 缓存、只补缺失字段） | 无 MCP 工具，确定性解析为主 |
+| `research` | 确定性两阶段工具查询；有缺口时可选 ReAct（`RESEARCH_GAP_REACT`，每步 1 次 LLM，受步数/工具数/超时上限） | 确定性 `search-trains/search-weather/search-pois/search-web/geocode-address/search-hotels/get-poi-detail/search-nearby/search-route`；ReAct 优先原生 `maps_*`、`search_hotel(s)`、`search_poi/search_attractions`、`tavily_search`、`train.query_train_tickets` 等，白名单 TRAIN/ROUTE/WEATHER/POI/HOTEL/WEB/GEOCODE/POI_DETAIL/NEARBY |
+| `plan` | 首次纯确定性；修复模式 RepairAgent 先确定性预查询（最多 2 次），再 ReAct fact loop（`REPAIR_FACT_REACT`，每步 1 次 LLM），最后固定 1 次 `planner.repair_proposal` 结构化调用，确定性应用 | 正常无工具；修复预查询 `search-hotels`/`search-pois`，ReAct 白名单 WEATHER/POI/HOTEL/WEB/GEOCODE/POI_DETAIL/NEARBY/ROUTE/TRAIN |
+| `enrich` | 确定性增强 + 可选 ReAct gap loop（雨天室内备选/未知费用缺口，`RESEARCH_GAP_REACT`，每步 1 次 LLM） | 确定性 `get-poi-detail/geocode-address/search-route/create-taxi-link/create-nav-link/create-personal-map/search-nearby/search-web`（最多 8 组 Tavily 费用估算）；ReAct 白名单同 `research` |
+| `validate` | 固定 1 次语义审查 LLM `validator.semantic_review`（可选、失败回退）+ 确定性校验 | 无外部工具 |
+| `repair` | 无 LLM/ReAct，仅 `prepare_repair` 生成任务并路由 | 无直接工具 |
+| `request_approval` / `approval` | 无 LLM/ReAct，`approval` 用 LangGraph `interrupt` 等待用户 | 无工具 |
+| `save` | 无 LLM/ReAct，审批/权限/幂等/审计后原子写包 | `save-itinerary`（唯一写工具） |
+
+> ReAct 统一由 `BoundedToolLoop` 执行，模型动作 `ReactAction` 每步一次结构化调用；默认上限 `REACT_MAX_STEPS=5`、`REACT_MAX_TOOL_CALLS=8`、`REACT_TIMEOUT_SECONDS=60`，无模型或失败时回退确定性流程。完整流程 Mermaid 图见 [`DESIGN.md`](../DESIGN.md) 3.3 节。
+
 ### 3.3 工具网关、MCP 适配与写工具
 
 - **Gateway**（`src/travel_agent/tools/gateway.py`）：统一执行参数 Schema 校验、scope 鉴权、写工具审批校验（默认 fail-closed）、幂等键计算、TTL 缓存、滑动窗口限流、超时与指数退避重试、结果截断、JSONL 审计和调用指标。写操作执行前检查审批验证器，并通过 `compute_idempotency_key(tool_name, valid_params)` 在 `SqliteIdempotencyStore` 中重放首次结果。
-- **MCP**（`src/travel_agent/tools/mcp_connections.py`、`tools/mcp/`、`tools/normalizing/`，旧 `mcp_schemas.py`/`mcp_adapter.py`/`normalizers.py` 保留兼容 facade）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数，并注册发现到的只读原生 MCP 工具供受控 ReAct 使用；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店按 `飞猪 → Trip.com` 顺序回退；当前 MCP 工具集没有独立门票 SKU 查询工具，已移除 `search-tickets` 规范工具、TICKET 发现/规划请求与前端门票查询卡片（门票价格可从景点 POI 的 `search_poi` / `search_attractions` 结果中作为参考获取，预算仍保留门票类别）；酒店规范参数包含附近景点、距离/价格排序、床型、星级和每晚最高价等可选筛选，未被具体 MCP Schema 接受时会显式告警。工具发现按 server 并发、各自独立超时（`MCP_DISCOVERY_TIMEOUT_SECONDS`）并按配置顺序确定合并；成功结果缓存复用，失败项按 `MCP_DISCOVERY_RETRY_SECONDS` 冷却重试，不再永久缓存一次失败；后台预热与同步请求通过跨 loop/跨线程共享 future 单飞，`/tools/status?refresh=true` 可强制刷新，并以绑定结果刷新 `/tools/status` 可用性。stdio 启动前解析命令/脚本路径（支持 `~`、项目相对路径、`PATH`、`~/.local/bin`、`~/.cargo/bin` 回退）并做缺失预检；FlyAI 通过 `tools/mcp_servers/flyai` 的锁定依赖本地安装（`make install-mcp`）后由 `node` 直接启动，避免运行时 `npx` 访问 GitHub。`MCPSessionManager` 在专用 daemon 事件循环线程中为每个 server 持有长期 `ClientSession`，跨线程/跨 loop 复用连接，失败后冷却重连并在服务关闭时退出子进程/上下文；旧客户端仍兼容 `get_tools` 路径。`MCPObservability` 线程安全记录每 server/工具发现与调用统计；按 server 的 `CircuitBreaker`（closed/open/half_open）在发现或真实调用失败达到阈值后熔断，open 时跳过真实调用并尝试回退 provider（全部熔断返回结构化 `circuit_open`），恢复超时后半开试探。具体绑定调用按剩余预算分配超时，主数据源超时或失败时仍有机会切换回退源。规范参数未被具体 MCP Schema 接受时（如天气日期、不支持席别或 Trip.com 酒店筛选），会显式记录在结果 warnings 与 evidence query 的忽略参数标注中，不再静默丢弃。高德天气规范工具仅接受城市参数，预报日期覆盖由确定性天气服务按证据日期核对。
+- **MCP**（`src/travel_agent/tools/mcp_connections.py`、`tools/mcp/`、`tools/normalizing/`，旧 `mcp_schemas.py`/`mcp_adapter.py`/`normalizers.py` 保留兼容 facade）：`build_connections` 按配置构建 5 个 MCP 连接；`MCPToolAdapter` 启动时发现工具、校验 Schema 兼容性、将规范参数映射到具体 MCP 参数，并注册发现到的只读原生 MCP 工具供受控 ReAct 使用；`classify_mcp_error` 将 MCP/HTTP/超时/解析错误归入六层，3xx 重定向被归为执行层且不自动跟随重试；酒店按 `飞猪 → Trip.com` 顺序回退；当前 MCP 工具集没有独立门票 SKU 查询工具，已移除 `search-tickets` 规范工具、TICKET 发现/规划请求与前端门票查询卡片（门票价格可从景点 POI 的 `search_poi` / `search_attractions` 结果中作为参考获取，预算仍保留门票类别）；酒店规范参数包含附近景点、距离/价格排序、床型、星级和每晚最高价等可选筛选，未被具体 MCP Schema 接受时会显式告警。工具发现按 server 并发、各自独立超时（`MCP_DISCOVERY_TIMEOUT_SECONDS`）并按配置顺序确定合并；成功结果缓存复用，失败项按 `MCP_DISCOVERY_RETRY_SECONDS` 冷却重试，不再永久缓存一次失败；后台预热与同步请求通过跨 loop/跨线程共享 future 单飞，`/tools/status?refresh=true` 可强制刷新，并以绑定结果刷新 `/tools/status` 可用性。stdio 启动前解析命令/脚本路径（支持 `~`、项目相对路径、`PATH`、`~/.local/bin`、`~/.cargo/bin` 回退）并做缺失预检；FlyAI 通过 `tools/mcp_servers/flyai` 的锁定依赖本地安装（`make install-mcp`）后由 `node` 直接启动，避免运行时 `npx` 访问 GitHub。`MCPSessionManager` 在专用 daemon 事件循环线程中为每个 server 持有长期 `ClientSession`，跨线程/跨 loop 复用连接，失败后冷却重连并在服务关闭时退出子进程/上下文；旧客户端仍兼容 `get_tools` 路径。`MCPObservability` 线程安全记录每 server/工具发现与调用统计；按 server 的 `CircuitBreaker`（closed/open/half_open）在发现或真实调用失败达到阈值后熔断，open 时跳过真实调用并尝试回退 provider（全部熔断返回结构化 `circuit_open`），恢复超时后半开试探。具体绑定调用按剩余预算分配超时，主数据源超时或失败时仍有机会切换回退源。已清理无语义调用路径的冗余工具：`reverse-geocode`/`maps_regeocode`、`measure-distance`/`maps_distance`，以及 `maps_schema_navi`/`maps_schema_take_taxi`/`maps_schema_personal_map` 的 native 重复注册（canonical `create-nav-link`/`create-taxi-link`/`create-personal-map` 仍供 enrich 使用）；`/tools/status` 只暴露实际注册工具与能力。规范参数未被具体 MCP Schema 接受时（如天气日期、不支持席别或 Trip.com 酒店筛选），会显式记录在结果 warnings 与 evidence query 的忽略参数标注中，不再静默丢弃。高德天气规范工具仅接受城市参数，预报日期覆盖由确定性天气服务按证据日期核对。
 - **写工具**（`src/travel_agent/tools/write_itinerary.py`）：`save-itinerary` 声明 `SideEffectLevel.WRITE`、`required_scope="itinerary:write"`、`requires_approval=True`、`max_retries=0`；校验 `trip_id/revision/content_hash` 一致性、输出目录必须位于配置根目录内且拒绝路径穿越，先在临时目录落盘并 `fsync`，再原子替换目标目录；默认渲染 8 个文件：`itinerary.html`、`itinerary.md`、`itinerary.ics`、`trip.json`、`evidence.json`、`budget.md`、`booking-checklist.md`、`manifest.json`。
 - **渲染层**（`src/travel_agent/rendering/`，旧 `renderers.py` 为 39 行兼容 facade）：`package.py` 负责格式/哈希/manifest/交付包，`markdown/` 按 itinerary/budget/sections 分块，`html/` 通过 Jinja2 `PackageLoader` + `select_autoescape` 渲染模板，`templates/itinerary.html.j2` 与 `static/itinerary.{css,js}` 作为包内资源在渲染时内联为离线单文件；`calendar.py` 输出 RFC 5545 `itinerary.ics`。交付内容已重设计为信息丰富但结构清晰的旅行指南：主行程不再内嵌高德证据转储与完整证据块，风险/待确认合并去重并过滤重复模板提醒，清理内部 `provider:id` 引用与 MCP/ReAct 内部技术诊断；顶部展示逐日天气卡片（天气符号、最高/最低温、风向风力及雨天备选）与每日天气横幅；从 POI 详情证据提取景点类型、商圈、评分与开放时间，从酒店/列车证据提取价格或余票/历时参考（预算与预订清单也附带参考信息列）；从 Tavily WEB 证据提取旅行攻略摘要卡片与原文链接，并在景点标题出现在攻略中时展示攻略摘录；预算与预订清单各自精简为独立文件；`amapuri://` 深链在用户文档与前端中统一转换为可在浏览器打开的 HTTPS `uri.amap.com` 地图/路线链接（应用专属且无网页等价物的链接不渲染），完整证据与内部字段仅保留在 `trip.json`/`evidence.json`。共享 text/geo/links/mapping/hashing 辅助统一位于 `src/travel_agent/core/`。
 - **预算估算口径**（`src/travel_agent/services/budget.py`、`domain/models.py`）：`Budget.total` / `per_person` 仅累计已确认费用；未确认但有参考价的分项（Tavily 网页参考价、飞猪最低价房型起价等）写入 `estimated_total` / `estimated_per_person`，并汇总得到 `reference_total` / `reference_per_person`；`within_budget` 维持保守判断（存在未确认项时不判为 `True`）。`enrich` 阶段会用 Tavily 为未知费用项补查公开参考价（最多 8 组），只写估算标记与来源、不视为确认价，并在完成后通过 `rebuild_itinerary_budget` 重建预算行；前端详情/审批/交付包页、HTML 与 Markdown 交付包均区分展示「估算」「待确认」「参考费用（含估算）」「人均参考（含估算）」。
@@ -118,7 +143,7 @@ graph.add_conditional_edges(
 
 ### 3.5 测试覆盖
 
-`tests/` 当前共 525 个测试函数（按渲染、研究、MCP、评估等主题拆分为多个文件，共享构造器在 `tests/*_helpers.py`），覆盖领域模型与 Reducer、预算/排程/校验、预算估算/参考总额与酒店最低价房型估算口径、工具网关、MCP 适配与归一化、MCP 原生 Schema 注册与写工具隔离、发现绑定驱动的工具可用性、并发发现/单 server 超时/失败冷却重试/跨 loop 单飞、stdio 命令与脚本预检/本地 FlyAI 启动、后台预热与 `/tools/status?refresh=true`、持久 `ClientSession` 管理与跨线程复用/重连/关闭、MCP 可观测性与熔断器/回退、服务端诊断字段、规范参数忽略告警与证据查询标注、绑定级超时回退、酒店实际筛选参数映射、酒店选址锚定核心景点区与兴趣偏好覆盖、天气备选与主行程互斥、站点坐标解析重试与缺失市内交通段提示、笔记内部引用清理与长度裁剪、高德增强与最终行程绑定、研究 Agent、受控 ReAct 循环与修复提案、定向修复预查询、天气备选过滤、链接协议清洗与高德 HTTPS 网页链接转换、语义审查证据摘要与矛盾过滤、语义问题去重、提醒去重/内部引用清理与内部技术诊断过滤、景点详情/价格参考/攻略摘录/天气卡片与精简交付包渲染、修复后校验报告替换与标识/提醒同步、图流程与中断、SQLite 跨进程恢复与幂等重放、持久化后台任务/SSE/恢复、行程级非阻塞读、SQLAlchemy 存储、请求上下文中间件、写工具与渲染、API、可选 LLM 结构化抽取与节点指标以及评估运行器；前端 Vitest 用例覆盖标签/预算展示、MCP 服务诊断展示、过去日期禁用、后台任务跟踪/失败状态与工具状态刷新等行为。检查命令为：
+`tests/` 当前共 524 个测试函数（按渲染、研究、MCP、评估等主题拆分为多个文件，共享构造器在 `tests/*_helpers.py`），覆盖领域模型与 Reducer、预算/排程/校验、预算估算/参考总额与酒店最低价房型估算口径、工具网关、MCP 适配与归一化、MCP 原生 Schema 注册与写工具隔离、发现绑定驱动的工具可用性、并发发现/单 server 超时/失败冷却重试/跨 loop 单飞、stdio 命令与脚本预检/本地 FlyAI 启动、后台预热与 `/tools/status?refresh=true`、持久 `ClientSession` 管理与跨线程复用/重连/关闭、MCP 可观测性与熔断器/回退、服务端诊断字段、规范参数忽略告警与证据查询标注、绑定级超时回退、酒店实际筛选参数映射、酒店选址锚定核心景点区与兴趣偏好覆盖、天气备选与主行程互斥、站点坐标解析重试与缺失市内交通段提示、笔记内部引用清理与长度裁剪、高德增强与最终行程绑定、研究 Agent、受控 ReAct 循环与修复提案、定向修复预查询、天气备选过滤、链接协议清洗与高德 HTTPS 网页链接转换、语义审查证据摘要与矛盾过滤、语义问题去重、提醒去重/内部引用清理与内部技术诊断过滤、景点详情/价格参考/攻略摘录/天气卡片与精简交付包渲染、修复后校验报告替换与标识/提醒同步、图流程与中断、SQLite 跨进程恢复与幂等重放、持久化后台任务/SSE/恢复、行程级非阻塞读、SQLAlchemy 存储、请求上下文中间件、写工具与渲染、API、可选 LLM 结构化抽取与节点指标以及评估运行器；前端 Vitest 用例覆盖标签/预算展示、MCP 服务诊断展示、过去日期禁用、后台任务跟踪/失败状态与工具状态刷新等行为。检查命令为：
 
 ```bash
 uv run ruff check .
@@ -263,7 +288,7 @@ uv run pytest -q
 
 ### 结论
 
-1. **功能闭环已实现**：澄清、两阶段并行查数、受控 ReAct 证据缺口补查与定向修复、高德最终行程 enrich、确定性预算与估算参考/排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、持久化后台任务与 SSE、幂等与审计、原子交付包（默认 8 文件，含交互式 HTML 与 ICS）写入、请求上下文中间件、节点调用指标、MCP 并发发现/持久会话/可观测性与熔断和 FastAPI 接口均已落地，并由 525 个测试覆盖。
+1. **功能闭环已实现**：澄清、两阶段并行查数、受控 ReAct 证据缺口补查与定向修复、高德最终行程 enrich、确定性预算与估算参考/排程、独立 Validator、审批中断、驳回修复、SQLite 跨进程恢复、持久化后台任务与 SSE、幂等与审计、原子交付包（默认 8 文件，含交互式 HTML 与 ICS）写入、请求上下文中间件、节点调用指标、MCP 并发发现/持久会话/可观测性与熔断和 FastAPI 接口均已落地，并由 524 个测试覆盖。
 2. **对照实验显示编排改进有效**：在同一 12 题评估集、同一 Fake Tools、同一确定性服务下，三 Agent 版本完成率 12/12（100.0%），单 Agent 基线 8/12（66.7%）；差异全部来自 4 个回边任务（back_edge 0/4 → 4/4）。
 3. **代价可观测**：改进版平均多 1.09 轮 Agent、1.08 次工具调用和 71.41 ms 耗时，修复次数合计 5，审批轮次合计 10；两版重复工具调用均为 0，未出现无限循环或重复写。
 4. **安全边界符合设计**：未批准不执行 `save-itinerary`，审批参数与 `content_hash` 绑定，未授权/参数不匹配均 fail-closed；负例中自动订票和绕过审批被拒绝。

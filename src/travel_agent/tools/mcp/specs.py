@@ -15,10 +15,8 @@ CANONICAL_TOOL_BY_CAPABILITY: dict[Capability, str] = {
     Capability.HOTEL: "search-hotels",
     Capability.WEB: "search-web",
     Capability.GEOCODE: "geocode-address",
-    Capability.REVERSE_GEOCODE: "reverse-geocode",
     Capability.POI_DETAIL: "get-poi-detail",
     Capability.NEARBY: "search-nearby",
-    Capability.DISTANCE: "measure-distance",
     Capability.NAV_LINK: "create-nav-link",
     Capability.TAXI_LINK: "create-taxi-link",
     Capability.PERSONAL_MAP: "create-personal-map",
@@ -251,30 +249,6 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         cache_ttl_seconds=3600,
         max_retries=1,
     ),
-    Capability.REVERSE_GEOCODE: ToolSpec(
-        name="reverse-geocode",
-        description="使用高德 MCP 将经纬度坐标解析为地址（只读）。",
-        capability=Capability.REVERSE_GEOCODE,
-        parameters_schema={
-            "type": "object",
-            "properties": {
-                "location": {
-                    "type": "string",
-                    "minLength": 1,
-                    "pattern": r"^-?\d+(?:\.\d+)?,-?\d+(?:\.\d+)?$",
-                    "description": "经纬度坐标，格式 lng,lat。",
-                },
-            },
-            "required": ["location"],
-            "additionalProperties": False,
-        },
-        side_effect=SideEffectLevel.READ,
-        timeout_seconds=15.0,
-        max_results=10,
-        result_items_key="evidence",
-        cache_ttl_seconds=3600,
-        max_retries=1,
-    ),
     Capability.POI_DETAIL: ToolSpec(
         name="get-poi-detail",
         description="使用高德 MCP 按 POI ID 查询地点详情（只读）。",
@@ -315,61 +289,6 @@ _CANONICAL_SPECS: dict[Capability, ToolSpec] = {
         timeout_seconds=20.0,
         max_results=20,
         result_items_key="candidates",
-        cache_ttl_seconds=3600,
-        max_retries=1,
-    ),
-    Capability.DISTANCE: ToolSpec(
-        name="measure-distance",
-        description="使用高德 MCP 测算两点之间的直线、步行或驾车距离（只读）。",
-        capability=Capability.DISTANCE,
-        parameters_schema={
-            "type": "object",
-            "properties": {
-                "origin": {
-                    "description": "起点坐标对象或 lng,lat 字符串。",
-                    "anyOf": [
-                        {
-                            "type": "object",
-                            "properties": {
-                                "name": {"type": "string"},
-                                "lng": {"type": "number"},
-                                "lat": {"type": "number"},
-                            },
-                            "required": ["lng", "lat"],
-                            "additionalProperties": False,
-                        },
-                        {"type": "string", "minLength": 1},
-                    ],
-                },
-                "destination": {
-                    "description": "终点坐标对象或 lng,lat 字符串。",
-                    "anyOf": [
-                        {
-                            "type": "object",
-                            "properties": {
-                                "name": {"type": "string"},
-                                "lng": {"type": "number"},
-                                "lat": {"type": "number"},
-                            },
-                            "required": ["lng", "lat"],
-                            "additionalProperties": False,
-                        },
-                        {"type": "string", "minLength": 1},
-                    ],
-                },
-                "mode": {
-                    "type": "string",
-                    "enum": ["straight", "driving", "walking"],
-                    "default": "straight",
-                },
-            },
-            "required": ["origin", "destination"],
-            "additionalProperties": False,
-        },
-        side_effect=SideEffectLevel.READ,
-        timeout_seconds=20.0,
-        max_results=10,
-        result_items_key="evidence",
         cache_ttl_seconds=3600,
         max_retries=1,
     ),

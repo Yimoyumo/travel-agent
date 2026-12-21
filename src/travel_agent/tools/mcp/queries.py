@@ -67,18 +67,10 @@ def build_query(capability: Capability, params: Mapping[str, Any]) -> str:
         return " ".join([base, *filters])
     if capability is Capability.GEOCODE:
         return f"{params.get('address', '')} {params.get('city', '')}".strip()
-    if capability is Capability.REVERSE_GEOCODE:
-        return str(params.get("location", ""))
     if capability is Capability.POI_DETAIL:
         return str(params.get("poi_id", ""))
     if capability is Capability.NEARBY:
         return f"{params.get('keyword', '')} @{params.get('location', '')}"
-    if capability is Capability.DISTANCE:
-        return (
-            f"{params.get('mode', 'straight')}: "
-            f"{json.dumps(params.get('origin'), ensure_ascii=False, sort_keys=True)}->"
-            f"{json.dumps(params.get('destination'), ensure_ascii=False, sort_keys=True)}"
-        )
     if capability is Capability.NAV_LINK:
         return f"navi {params.get('lon', '')},{params.get('lat', '')}"
     if capability is Capability.TAXI_LINK:

@@ -136,10 +136,8 @@ _AMAP_CAPABILITIES: frozenset[Capability] = frozenset(
         Capability.WEATHER,
         Capability.POI,
         Capability.GEOCODE,
-        Capability.REVERSE_GEOCODE,
         Capability.POI_DETAIL,
         Capability.NEARBY,
-        Capability.DISTANCE,
         Capability.NAV_LINK,
         Capability.TAXI_LINK,
         Capability.PERSONAL_MAP,
@@ -155,7 +153,7 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
     if server_name == SERVER_TRIP and name == "search_attractions":
         return Capability.POI
     if any(token in name for token in ("regeocode", "reverse_geocode", "reverse-geocode")):
-        return Capability.REVERSE_GEOCODE
+        return None
     if any(token in name for token in ("personal_map", "personalmap", "personal-map")):
         return Capability.PERSONAL_MAP
     if any(
@@ -174,10 +172,8 @@ def _infer_capability(server_name: str, tool_name: str, description: str) -> Cap
         return Capability.POI_DETAIL
     if any(token in name for token in ("around_search", "around-search", "nearby")):
         return Capability.NEARBY
-    if "distance" in name and (server_name == SERVER_AMAP or "maps_distance" in name):
-        return Capability.DISTANCE
-    if "maps_distance" in name:
-        return Capability.DISTANCE
+    if "maps_distance" in name or name == "distance":
+        return None
     if any(token in name for token in ("maps_geo", "geocode", "geo_code")) or (
         server_name == SERVER_AMAP and "geo" in name
     ):
@@ -269,10 +265,8 @@ def _tool_priority(capability: Capability, tool_name: str) -> int:
         Capability.HOTEL: ("hotel", "search", "酒店"),
         Capability.WEB: ("search", "tavily"),
         Capability.GEOCODE: ("maps_geo", "geo"),
-        Capability.REVERSE_GEOCODE: ("regeocode",),
         Capability.POI_DETAIL: ("search_detail", "detail"),
         Capability.NEARBY: ("around_search", "nearby"),
-        Capability.DISTANCE: ("distance",),
         Capability.NAV_LINK: ("navi",),
         Capability.TAXI_LINK: ("taxi",),
         Capability.PERSONAL_MAP: ("personal_map",),

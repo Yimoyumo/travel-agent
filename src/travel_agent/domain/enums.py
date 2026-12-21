@@ -226,6 +226,14 @@ class ToolSource(StrEnum):
     MCP_NATIVE = "mcp_native"
 
 
+class CircuitState(StrEnum):
+    """Lifecycle state of a per-key circuit breaker."""
+
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
 class RepairOperationType(StrEnum):
     """Supported deterministic operations in a ReAct repair proposal."""
 

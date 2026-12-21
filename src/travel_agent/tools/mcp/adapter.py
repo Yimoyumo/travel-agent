@@ -10,32 +10,27 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from travel_agent.config import Settings
 from travel_agent.domain.enums import Capability, ErrorLayer, EvidenceStatus
 from travel_agent.domain.models import utc_now
 from travel_agent.tools.base import ToolContext, ToolError, ToolFailure, ToolSpec
-from travel_agent.tools.mcp.compatibility import check_schema_compatibility
 from travel_agent.tools.mcp.discovery import (
     MCPClientProtocol,
     MCPDiscoveryResult,
     MCPToolBinding,
-    MCPToolInfo,
-    _binding_sort_key,
-    _extract_schema_from_tool,
-    _infer_capability,
-    _infer_route_modes,
-    _provider_for_server,
+)
+from travel_agent.tools.mcp.discovery_cache import (
+    ConfiguredServer,
+    InflightDiscovery,
+    MCPDiscoveryCache,
+    await_shared_future,
 )
 from travel_agent.tools.mcp.errors import classify_mcp_error
-from travel_agent.tools.mcp.native import (
-    is_generic_hotel_binding,
-    is_write_like_tool_name,
-)
 from travel_agent.tools.mcp.native import register_native_tools as _register_native_tools
 from travel_agent.tools.mcp.params import (
     map_canonical_params,
@@ -43,11 +38,7 @@ from travel_agent.tools.mcp.params import (
     validate_canonical_params,
 )
 from travel_agent.tools.mcp.queries import annotate_dropped_params, build_query
-from travel_agent.tools.mcp.specs import (
-    _CANONICAL_SPECS,
-    CANONICAL_TOOL_BY_CAPABILITY,
-    canonical_tool_specs,
-)
+from travel_agent.tools.mcp.specs import _CANONICAL_SPECS, canonical_tool_specs
 from travel_agent.tools.mcp_connections import build_connections
 from travel_agent.tools.normalizing import NormalizedMCPResult, normalize_mcp_result
 
@@ -111,12 +102,38 @@ class MCPToolAdapter:
         self._server_names = list(server_names) if server_names is not None else None
         self._now = now if callable(now) else utc_now
         self._native_registry = native_registry
-        self.discovery_timeout_seconds = max(0.1, float(discovery_timeout_seconds))
-        self.discovery_retry_seconds = max(0.0, float(discovery_retry_seconds))
         self._clock = clock
+        self._discovery_cache = MCPDiscoveryCache(
+            get_tools_for_server=self._get_tools_for_server,
+            now=self._now,
+            clock=self._clock,
+            discovery_timeout_seconds=discovery_timeout_seconds,
+            discovery_retry_seconds=discovery_retry_seconds,
+        )
+        self._discovery_state_lock = threading.Lock()
+        self._inflight_discovery: InflightDiscovery | None = None
+        self._active_discovery_force = False
         self.discovery: MCPDiscoveryResult | None = None
-        self._discovery_lock: asyncio.Lock | None = None
-        self._discovery_lock_loop: asyncio.AbstractEventLoop | None = None
+
+    @property
+    def discovery_timeout_seconds(self) -> float:
+        """Return the per-server discovery timeout in seconds."""
+        return self._discovery_cache.timeout_seconds
+
+    @discovery_timeout_seconds.setter
+    def discovery_timeout_seconds(self, value: float) -> None:
+        """Update the per-server discovery timeout in seconds."""
+        self._discovery_cache.timeout_seconds = max(0.1, float(value))
+
+    @property
+    def discovery_retry_seconds(self) -> float:
+        """Return the failed-server retry cooldown in seconds."""
+        return self._discovery_cache.retry_seconds
+
+    @discovery_retry_seconds.setter
+    def discovery_retry_seconds(self, value: float) -> None:
+        """Update the failed-server retry cooldown in seconds."""
+        self._discovery_cache.retry_seconds = max(0.0, float(value))
 
     def _resolve_server_names(self) -> list[str | None]:
         """Resolve server names from explicit config, client connections or settings."""
@@ -141,130 +158,79 @@ class MCPToolAdapter:
             return cast(Sequence[Any], await get_tools(server_name=server_name))
         return cast(Sequence[Any], await get_tools())
 
-    async def discover(self, *, force: bool = False) -> MCPDiscoveryResult:
-        """Discover tools once, sharing a single cold start across parallel calls."""
+    def _configured_servers(self) -> list[ConfiguredServer]:
+        """Resolve configured MCP servers as raw/display name pairs."""
+        return [
+            (raw_server, raw_server or "default")
+            for raw_server in self._resolve_server_names()
+        ]
 
-        if self.discovery is not None and not force:
-            return self.discovery
-        loop = asyncio.get_running_loop()
-        if self._discovery_lock is None or self._discovery_lock_loop is not loop:
-            self._discovery_lock = asyncio.Lock()
-            self._discovery_lock_loop = loop
-        async with self._discovery_lock:
-            if self.discovery is not None and not force:
-                return self.discovery
-            return await self._discover_uncached()
+    async def discover(self, *, force: bool = False) -> MCPDiscoveryResult:
+        """Discover tools with per-server caching and cross-loop single-flight."""
+        while True:
+            configured = self._configured_servers()
+            with self._discovery_state_lock:
+                if (
+                    not force
+                    and self._discovery_cache.is_fresh(
+                        configured,
+                        now_clock=self._clock(),
+                    )
+                ):
+                    cached = self._discovery_cache.result
+                    if cached is not None:
+                        self.discovery = cached
+                        return cached
+                inflight = self._inflight_discovery
+                if inflight is None:
+                    inflight = InflightDiscovery(force=force)
+                    self._inflight_discovery = inflight
+                    owner = True
+                else:
+                    owner = False
+            if owner:
+                return await self._run_discovery_owner(inflight)
+            result = await await_shared_future(inflight.future)
+            if force and not inflight.force:
+                continue
+            return result
+
+    async def _run_discovery_owner(
+        self,
+        inflight: InflightDiscovery,
+    ) -> MCPDiscoveryResult:
+        """Run one owned discovery refresh and resolve or fail all waiters."""
+        try:
+            self._active_discovery_force = inflight.force
+            result = await self._discover_uncached()
+        except BaseException as exc:
+            with self._discovery_state_lock:
+                if self._inflight_discovery is inflight:
+                    self._inflight_discovery = None
+            if not inflight.future.done():
+                inflight.future.set_exception(exc)
+            raise
+        finally:
+            self._active_discovery_force = False
+        with self._discovery_state_lock:
+            if self._inflight_discovery is inflight:
+                self._inflight_discovery = None
+            if not inflight.future.done():
+                inflight.future.set_result(result)
+        return result
 
     async def _discover_uncached(self) -> MCPDiscoveryResult:
-        """Discover all servers and build sorted capability bindings."""
-        tools_by_server: dict[str, list[MCPToolInfo]] = {}
-        bindings: dict[Capability, list[MCPToolBinding]] = {
-            capability: [] for capability in CANONICAL_TOOL_BY_CAPABILITY
-        }
-        failed_servers: dict[str, str] = {}
-        warnings: list[str] = []
-        order = 0
-
-        for raw_server in self._resolve_server_names():
-            server_name = raw_server or "default"
-            try:
-                tools = await asyncio.wait_for(
-                    self._get_tools_for_server(raw_server),
-                    timeout=self.discovery_timeout_seconds,
-                )
-            except Exception as exc:  # noqa: BLE001 - isolate broken servers at startup
-                error = classify_mcp_error(exc, server_name=server_name)
-                failed_servers[server_name] = f"{error.code}: {error.message}"
-                warnings.append(f"MCP server {server_name} 发现失败: {error.code}: {error.message}")
-                continue
-
-            info_list: list[MCPToolInfo] = []
-            for tool in tools:
-                name = str(getattr(tool, "name", "") or "").strip()
-                if not name:
-                    continue
-                description = str(getattr(tool, "description", "") or "")
-                input_schema = _extract_schema_from_tool(tool)
-                if is_write_like_tool_name(name):
-                    warnings.append(
-                        f"MCP 工具 {server_name}/{name} 疑似写操作，已忽略且不会暴露给 Agent"
-                    )
-                    info_list.append(
-                        MCPToolInfo(
-                            server_name=server_name,
-                            name=name,
-                            description=description,
-                            input_schema=input_schema,
-                            capability=None,
-                        )
-                    )
-                    continue
-                capability = _infer_capability(server_name, name, description)
-                info = MCPToolInfo(
-                    server_name=server_name,
-                    name=name,
-                    description=description,
-                    input_schema=input_schema,
-                    capability=capability,
-                )
-                info_list.append(info)
-                if capability is None:
-                    continue
-                compatibility = check_schema_compatibility(capability, input_schema)
-                if not compatibility.compatible:
-                    message = (
-                        f"MCP 工具 {server_name}/{name} 与 {capability.value} 不兼容: "
-                        + "; ".join(compatibility.errors)
-                    )
-                    warnings.append(message)
-                    continue
-                if capability is Capability.HOTEL and not is_generic_hotel_binding(
-                    name,
-                    compatibility.property_map,
-                ):
-                    warnings.append(
-                        f"MCP 工具 {server_name}/{name} 缺少通用酒店核心参数或为专用品牌/套餐工具，"
-                        "已忽略该酒店绑定"
-                    )
-                    continue
-                for warning in compatibility.warnings:
-                    warnings.append(f"MCP 工具 {server_name}/{name}: {warning}")
-                modes = (
-                    _infer_route_modes(name, description)
-                    if capability is Capability.ROUTE
-                    else ()
-                )
-                provider = _provider_for_server(server_name, tool)
-                order += 1
-                bindings[capability].append(
-                    MCPToolBinding(
-                        capability=capability,
-                        server_name=server_name,
-                        provider=provider,
-                        tool_name=name,
-                        tool=tool,
-                        input_schema=input_schema,
-                        modes=modes,
-                        schema_warnings=list(compatibility.warnings),
-                        order=order,
-                    )
-                )
-            tools_by_server[server_name] = info_list
-
-        for capability in CANONICAL_TOOL_BY_CAPABILITY:
-            if not bindings[capability]:
-                warnings.append(f"未发现可用于 {capability.value} 的 MCP 工具")
-            bindings[capability].sort(key=partial(_binding_sort_key, capability))
-
-        self.discovery = MCPDiscoveryResult(
-            tools_by_server=tools_by_server,
-            bindings=bindings,
-            failed_servers=failed_servers,
-            warnings=warnings,
+        """Refresh due servers through the cache and apply resulting bindings."""
+        configured = self._configured_servers()
+        plan = await self._discovery_cache.compute(
+            configured,
+            force=self._active_discovery_force,
         )
+        self.discovery = plan.result
         if self._native_registry is not None:
-            self.register_native_tools(self._native_registry)
-        return self.discovery
+            self.register_native_tools(self._native_registry, replace=True)
+        self._discovery_cache.commit(plan)
+        return plan.result
 
     def register_native_tools(
         self,

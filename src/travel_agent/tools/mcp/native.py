@@ -212,6 +212,7 @@ def register_native_tools(
     """Register discovered read-only MCP tools using their native schemas."""
 
     specs: dict[str, ToolSpec] = {}
+    claimed: set[str] = set()
     for bindings in discovery.bindings.values():
         for binding in bindings:
             if is_write_like_tool_name(binding.tool_name):
@@ -223,6 +224,8 @@ def register_native_tools(
                     if not replace:
                         specs[base_name] = existing.spec
                         continue
+                    if base_name in claimed:
+                        continue
                     name = base_name
                 else:
                     name = f"{binding.server_name}.{base_name}"
@@ -230,6 +233,8 @@ def register_native_tools(
                         name = f"{binding.provider}.{binding.server_name}.{base_name}"
             else:
                 name = base_name
+            if name in claimed:
+                continue
             existing = registry.find(name)
             if existing is not None and existing.spec.source is not ToolSource.MCP_NATIVE:
                 continue
@@ -249,6 +254,7 @@ def register_native_tools(
                     and existing.spec.source is ToolSource.MCP_NATIVE
                 ),
             )
+            claimed.add(name)
             specs[name] = spec
     return specs
 

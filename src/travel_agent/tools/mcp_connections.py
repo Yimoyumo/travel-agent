@@ -6,8 +6,11 @@ All external travel data sources are accessed through existing MCP servers and
 
 from __future__ import annotations
 
+import os
 import shlex
-from collections.abc import Mapping
+import shutil
+from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -39,6 +42,10 @@ PROVIDER_BY_SERVER: dict[str, str] = {
     SERVER_TRIP: "trip.com",
 }
 
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+_SCRIPT_SUFFIXES = frozenset({".js", ".mjs", ".cjs"})
+_USER_TOOL_DIRS = ("~/.local/bin", "~/.cargo/bin")
+
 
 def split_command_args(raw: str) -> list[str]:
     """Split a settings string containing command-line arguments."""
@@ -47,6 +54,175 @@ def split_command_args(raw: str) -> list[str]:
     if not raw:
         return []
     return shlex.split(raw)
+
+
+def _looks_like_url(value: str) -> bool:
+    """Return whether ``value`` is a URL/package spec rather than a local path."""
+
+    lowered = value.casefold()
+    return "://" in value or lowered.startswith(
+        ("git+", "github:", "http:", "https:", "ssh:", "file:")
+    )
+
+
+def _is_path_like_arg(raw: str) -> bool:
+    """Return whether a stdio argument refers to a local filesystem path."""
+
+    if not raw or raw.startswith("-"):
+        return False
+    if _looks_like_url(raw):
+        return False
+    if raw.startswith(("~", ".", "/", "\\")):
+        return True
+    if "/" in raw or "\\" in raw:
+        return True
+    return Path(raw).suffix.lower() in _SCRIPT_SUFFIXES
+
+
+def _project_path(value: str, project_root: Path) -> Path:
+    """Expand ``~`` and resolve relative paths from the project root."""
+
+    path = Path(os.path.expanduser(value))
+    if not path.is_absolute():
+        path = project_root / path
+    return path.resolve()
+
+
+def resolve_executable(
+    command: str,
+    *,
+    project_root: Path | None = None,
+) -> str | None:
+    """Resolve an executable from explicit paths, PATH or user-local bin dirs."""
+
+    raw = command.strip()
+    if not raw:
+        return None
+    root = PROJECT_ROOT if project_root is None else project_root
+    expanded = os.path.expanduser(raw)
+    has_separator = os.sep in expanded or (os.altsep is not None and os.altsep in expanded)
+    candidate = Path(expanded)
+    if has_separator or candidate.is_absolute():
+        resolved = candidate if candidate.is_absolute() else root / candidate
+        if resolved.is_file() and os.access(resolved, os.X_OK):
+            return str(resolved.resolve())
+        return None
+
+    search_paths = [entry for entry in os.environ.get("PATH", "").split(os.pathsep) if entry]
+    for directory in _USER_TOOL_DIRS:
+        fallback = str(Path(os.path.expanduser(directory)))
+        if fallback not in search_paths:
+            search_paths.append(fallback)
+    found = shutil.which(expanded, path=os.pathsep.join(search_paths))
+    if found is None:
+        return None
+    return str(Path(found).resolve())
+
+
+def _resolve_arg(raw: str, project_root: Path) -> str:
+    """Resolve one stdio argument, preserving flags and non-path tokens."""
+
+    if raw.startswith("-"):
+        if "=" in raw:
+            flag, value = raw.split("=", 1)
+            if value and _is_path_like_arg(value):
+                return f"{flag}={_project_path(value, project_root)}"
+        return raw
+    if not _is_path_like_arg(raw):
+        return raw
+    return str(_project_path(raw, project_root))
+
+
+def resolve_stdio_args(
+    args: Sequence[str],
+    *,
+    project_root: Path | None = None,
+) -> list[str]:
+    """Expand ``~`` and resolve file-like stdio args from the project root."""
+
+    root = PROJECT_ROOT if project_root is None else project_root
+    return [_resolve_arg(str(arg), root) for arg in args]
+
+
+def resolve_stdio_connection(
+    connection: Mapping[str, Any],
+    *,
+    project_root: Path | None = None,
+) -> dict[str, Any]:
+    """Return a stdio connection with command/script paths resolved."""
+
+    resolved = dict(connection)
+    if resolved.get("transport") != "stdio":
+        return resolved
+    root = PROJECT_ROOT if project_root is None else project_root
+    raw_command = resolved.get("command")
+    if isinstance(raw_command, str):
+        executable = resolve_executable(raw_command, project_root=root)
+        resolved["command"] = executable or raw_command.strip()
+    raw_args = resolved.get("args")
+    if isinstance(raw_args, (list, tuple)):
+        resolved["args"] = resolve_stdio_args(
+            [str(arg) for arg in raw_args],
+            project_root=root,
+        )
+    return resolved
+
+
+def resolve_connections(
+    connections: Mapping[str, Connection],
+    *,
+    project_root: Path | None = None,
+) -> dict[str, Connection]:
+    """Return a copy of all MCP connections with local stdio paths resolved."""
+
+    resolved: dict[str, Connection] = {}
+    for name, connection in connections.items():
+        item = resolve_stdio_connection(
+            cast(Mapping[str, Any], connection),
+            project_root=project_root,
+        )
+        resolved[str(name)] = cast(Connection, item)
+    return resolved
+
+
+def _local_script_path(raw: str, project_root: Path) -> Path | None:
+    """Return the resolved path when an arg targets a local script file."""
+
+    value = raw.split("=", 1)[1] if raw.startswith("-") and "=" in raw else raw
+    if not value or value.startswith("-") or _looks_like_url(value):
+        return None
+    if not _is_path_like_arg(value):
+        return None
+    suffix = Path(value).suffix.lower()
+    explicit = value.startswith(("~", "./", "../", "/"))
+    if suffix not in _SCRIPT_SUFFIXES and not explicit:
+        return None
+    return _project_path(value, project_root)
+
+
+def stdio_connection_issue(
+    connection: Mapping[str, Any],
+    *,
+    label: str = "MCP",
+    project_root: Path | None = None,
+) -> str | None:
+    """Return a clear reason when a stdio server cannot start locally."""
+
+    if connection.get("transport") != "stdio":
+        return None
+    root = PROJECT_ROOT if project_root is None else project_root
+    raw_command = str(connection.get("command") or "").strip()
+    if not raw_command:
+        return f"{label} MCP 命令不可用: <empty>"
+    if resolve_executable(raw_command, project_root=root) is None:
+        return f"{label} MCP 命令不可用: {raw_command}"
+    raw_args = connection.get("args")
+    args: Sequence[Any] = raw_args if isinstance(raw_args, (list, tuple)) else ()
+    for item in args:
+        script = _local_script_path(str(item), root)
+        if script is not None and not script.is_file():
+            return f"{label} MCP 脚本不存在: {script}（请运行 make install-mcp）"
+    return None
 
 
 def _with_api_key(url: str, key: str, *, param_name: str = "key") -> str:
@@ -158,11 +334,13 @@ def create_mcp_client(
     error messages so the adapter can classify them into project error layers.
     """
 
-    resolved = dict(connections) if connections is not None else build_connections(settings)
+    raw = connections if connections is not None else build_connections(settings)
+    resolved = resolve_connections(raw)
     return MultiServerMCPClient(resolved, handle_tool_errors=False)
 
 
 __all__ = [
+    "PROJECT_ROOT",
     "PROVIDER_BY_SERVER",
     "SERVER_AMAP",
     "SERVER_FLIGGY",
@@ -172,5 +350,10 @@ __all__ = [
     "SERVER_TRIP",
     "build_connections",
     "create_mcp_client",
+    "resolve_connections",
+    "resolve_executable",
+    "resolve_stdio_args",
+    "resolve_stdio_connection",
     "split_command_args",
+    "stdio_connection_issue",
 ]

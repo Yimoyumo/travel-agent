@@ -44,8 +44,11 @@ class Settings(BaseSettings):
     flyai_api_key: str = ""
     # Backward-compatible alias for early project configurations.
     fliggy_api_key: str = ""
-    fliggy_mcp_command: str = "npx"
-    fliggy_mcp_args: str = "-y https://github.com/ptbsare/flyai-mcp-server"
+    # Installed locally by `make install-mcp`; relative paths resolve from the repo root.
+    fliggy_mcp_command: str = "node"
+    fliggy_mcp_args: str = (
+        "tools/mcp_servers/flyai/node_modules/flyai-mcp-server/src/index.js"
+    )
 
     trip_mcp_command: str = "uvx"
     trip_mcp_args: str = "china-travel-mcp==1.0.2"

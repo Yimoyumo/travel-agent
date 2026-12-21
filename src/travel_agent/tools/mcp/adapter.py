@@ -19,11 +19,8 @@ from travel_agent.config import Settings
 from travel_agent.domain.enums import Capability, ErrorLayer, EvidenceStatus
 from travel_agent.domain.models import utc_now
 from travel_agent.tools.base import ToolContext, ToolError, ToolFailure, ToolSpec
-from travel_agent.tools.mcp.discovery import (
-    MCPClientProtocol,
-    MCPDiscoveryResult,
-    MCPToolBinding,
-)
+from travel_agent.tools.mcp.circuit_breaker import CircuitBreaker
+from travel_agent.tools.mcp.discovery import MCPClientProtocol, MCPDiscoveryResult, MCPToolBinding
 from travel_agent.tools.mcp.discovery_cache import (
     ConfiguredServer,
     InflightDiscovery,
@@ -31,7 +28,11 @@ from travel_agent.tools.mcp.discovery_cache import (
     await_shared_future,
 )
 from travel_agent.tools.mcp.errors import classify_mcp_error
+from travel_agent.tools.mcp.native import _invoke_mcp_tool as _invoke_mcp_tool
+from travel_agent.tools.mcp.native import _result_is_error as _result_is_error
+from travel_agent.tools.mcp.native import circuit_open_message
 from travel_agent.tools.mcp.native import register_native_tools as _register_native_tools
+from travel_agent.tools.mcp.observability import MCPObservability
 from travel_agent.tools.mcp.params import (
     map_canonical_params,
     normalize_canonical_params,
@@ -45,78 +46,6 @@ from travel_agent.tools.normalizing import NormalizedMCPResult, normalize_mcp_re
 
 if TYPE_CHECKING:
     from travel_agent.tools.registry import ToolRegistry
-
-
-async def _invoke_mcp_tool(tool: Any, arguments: Mapping[str, Any]) -> Any:
-    """Invoke an MCP tool through its async, sync or callable interface."""
-    ainvoke = getattr(tool, "ainvoke", None)
-    if callable(ainvoke):
-        result = ainvoke(dict(arguments))
-        if inspect.isawaitable(result):
-            return await result
-        return result
-    invoke = getattr(tool, "invoke", None)
-    if callable(invoke):
-        result = invoke(dict(arguments))
-        if inspect.isawaitable(result):
-            return await result
-        return result
-    if callable(tool):
-        result = tool(dict(arguments))
-        if inspect.isawaitable(result):
-            return await result
-        return result
-    raise TypeError(f"MCP tool {type(tool).__name__} is not callable")
-
-
-def _content_message(content: Any) -> str:
-    """Render MCP content blocks into a readable error message."""
-    if isinstance(content, str):
-        return content
-    blocks: Sequence[Any]
-    if isinstance(content, Mapping):
-        blocks = [content]
-    elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
-        blocks = content
-    else:
-        return str(content) if content else ""
-    texts: list[str] = []
-    for block in blocks:
-        if isinstance(block, Mapping):
-            text = block.get("text")
-        else:
-            text = getattr(block, "text", None)
-        if isinstance(text, str) and text.strip():
-            texts.append(text.strip())
-    if texts:
-        return "\n".join(texts)
-    return str(content) if content else ""
-
-
-def _result_is_error(raw: Any) -> tuple[bool, str]:
-    """Detect MCP error envelopes and return their error message."""
-    if isinstance(raw, Mapping):
-        if raw.get("isError") is True or raw.get("is_error") is True:
-            message = _content_message(raw.get("content")) or raw.get("message")
-            return True, str(message or raw.get("error") or "MCP error")
-    is_error = getattr(raw, "isError", None)
-    if is_error is None:
-        is_error = getattr(raw, "is_error", None)
-    if is_error is True:
-        message = (
-            _content_message(getattr(raw, "content", None))
-            or _content_message(getattr(raw, "structuredContent", None))
-            or "MCP error"
-        )
-        return True, message
-    status = getattr(raw, "status", None)
-    if status == "error":
-        message = (
-            _content_message(getattr(raw, "content", None))
-            or "MCP tool returned error status"
-        )
-        return True, message
-    return False, ""
 
 
 class MCPToolAdapter:
@@ -140,6 +69,8 @@ class MCPToolAdapter:
         clock: Callable[[], float] = time.monotonic,
         session_manager: MCPSessionManagerProtocol | None = None,
         owns_session_manager: bool = False,
+        observability: MCPObservability | None = None,
+        circuit_breaker: CircuitBreaker | None = None,
     ) -> None:
         self.client = client
         self.settings = settings
@@ -149,12 +80,16 @@ class MCPToolAdapter:
         self._clock = clock
         self._session_manager = session_manager
         self._owns_session_manager = owns_session_manager
+        self._observability = observability or MCPObservability()
+        self._circuit_breaker = circuit_breaker or CircuitBreaker(clock=clock)
         self._discovery_cache = MCPDiscoveryCache(
             get_tools_for_server=self._get_tools_for_server,
             now=self._now,
             clock=self._clock,
             discovery_timeout_seconds=discovery_timeout_seconds,
             discovery_retry_seconds=discovery_retry_seconds,
+            observability=self._observability,
+            circuit_breaker=self._circuit_breaker,
         )
         self._discovery_state_lock = threading.Lock()
         self._inflight_discovery: InflightDiscovery | None = None
@@ -169,6 +104,37 @@ class MCPToolAdapter:
     def owns_session_manager(self) -> bool:
         """Return whether ``shutdown`` closes the injected session manager."""
         return self._owns_session_manager
+
+    @property
+    def observability(self) -> MCPObservability:
+        """Return the shared MCP discovery/call observability recorder."""
+        return self._observability
+
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        """Return the shared per-server MCP circuit breaker."""
+        return self._circuit_breaker
+
+    def _allow_binding_call(self, binding: MCPToolBinding) -> bool:
+        """Check the shared per-server breaker; denials surface as ROUTING circuit_open."""
+        return self._circuit_breaker.allow(binding.server_name)
+
+    def _observe_binding_call(
+        self,
+        binding: MCPToolBinding,
+        success: bool,
+        latency_ms: float,
+        error: str | None,
+    ) -> None:
+        """Record one real MCP binding call in observability and the server breaker."""
+        self._observability.record_call(
+            binding.server_name,
+            binding.tool_name,
+            success=success,
+            latency_ms=latency_ms,
+            error=error,
+        )
+        self._circuit_breaker.record(binding.server_name, success)
 
     def shutdown(self) -> None:
         """Shut down the owned session manager, if any (idempotent)."""
@@ -310,6 +276,9 @@ class MCPToolAdapter:
             is_result_error=_result_is_error,
             now=self._now,
             replace=replace,
+            guard_call=self._allow_binding_call,
+            observe_call=self._observe_binding_call,
+            clock=self._clock,
         )
 
     async def register_tools(
@@ -389,11 +358,27 @@ class MCPToolAdapter:
         for index, binding in enumerate(bindings):
             if first_provider is None:
                 first_provider = binding.provider
-            remaining_bindings = max(1, len(bindings) - index)
-            remaining_budget = deadline - loop.time()
-            binding_timeout = max(0.05, remaining_budget / remaining_bindings)
+            skipped = False
             dropped: list[str] = []
             try:
+                if not self._allow_binding_call(binding):
+                    skipped = True
+                    raise ToolFailure(
+                        ToolError(
+                            layer=ErrorLayer.ROUTING,
+                            code="circuit_open",
+                            message=circuit_open_message(binding.server_name),
+                            retryable=True,
+                            details={
+                                "capability": capability.value,
+                                "server": binding.server_name,
+                                "tool": binding.tool_name,
+                            },
+                        )
+                    )
+                remaining_bindings = max(1, len(bindings) - index)
+                remaining_budget = deadline - loop.time()
+                binding_timeout = max(0.05, remaining_budget / remaining_bindings)
                 arguments = map_canonical_params(
                     capability,
                     resolved_params,
@@ -402,12 +387,24 @@ class MCPToolAdapter:
                 )
                 if capability is Capability.ROUTE:
                     dropped = [key for key in dropped if key != "mode"]
-                raw = await asyncio.wait_for(
-                    _invoke_mcp_tool(binding.tool, arguments),
-                    timeout=binding_timeout,
-                )
+                started_clock = self._clock()
+                try:
+                    raw = await asyncio.wait_for(
+                        _invoke_mcp_tool(binding.tool, arguments),
+                        timeout=binding_timeout,
+                    )
+                except Exception as exc:
+                    latency_ms = max(0.0, (self._clock() - started_clock) * 1000.0)
+                    self._observe_binding_call(
+                        binding, False, latency_ms, f"{type(exc).__name__}: {exc}"
+                    )
+                    raise
+                latency_ms = max(0.0, (self._clock() - started_clock) * 1000.0)
                 is_error, error_message = _result_is_error(raw)
                 if is_error:
+                    self._observe_binding_call(
+                        binding, False, latency_ms, f"mcp_tool_error: {error_message}"
+                    )
                     raise ToolFailure(
                         ToolError(
                             layer=ErrorLayer.EXECUTION,
@@ -421,6 +418,7 @@ class MCPToolAdapter:
                             },
                         )
                     )
+                self._observe_binding_call(binding, True, latency_ms, None)
                 warnings = list(binding.schema_warnings)
                 if dropped:
                     warnings.append(
@@ -466,6 +464,8 @@ class MCPToolAdapter:
                 }
                 if dropped:
                     attempt["ignored_params"] = list(dict.fromkeys(dropped))
+                if skipped:
+                    attempt["skipped"] = True
                 attempts.append(attempt)
                 continue
 

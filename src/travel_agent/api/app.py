@@ -165,6 +165,7 @@ def create_app(
         return {
             "registered": service.registry.names(),
             "availability": service.tool_availability,
+            "servers": service.mcp_server_diagnostics(),
         }
 
     @app.get("/trips", response_model=list[TripSummary])

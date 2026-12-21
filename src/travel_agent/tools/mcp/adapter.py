@@ -38,6 +38,7 @@ from travel_agent.tools.mcp.params import (
     validate_canonical_params,
 )
 from travel_agent.tools.mcp.queries import annotate_dropped_params, build_query
+from travel_agent.tools.mcp.session_models import MCPSessionManagerProtocol
 from travel_agent.tools.mcp.specs import _CANONICAL_SPECS, canonical_tool_specs
 from travel_agent.tools.mcp_connections import build_connections
 from travel_agent.tools.normalizing import NormalizedMCPResult, normalize_mcp_result
@@ -68,22 +69,63 @@ async def _invoke_mcp_tool(tool: Any, arguments: Mapping[str, Any]) -> Any:
     raise TypeError(f"MCP tool {type(tool).__name__} is not callable")
 
 
+def _content_message(content: Any) -> str:
+    """Render MCP content blocks into a readable error message."""
+    if isinstance(content, str):
+        return content
+    blocks: Sequence[Any]
+    if isinstance(content, Mapping):
+        blocks = [content]
+    elif isinstance(content, Sequence) and not isinstance(content, (str, bytes)):
+        blocks = content
+    else:
+        return str(content) if content else ""
+    texts: list[str] = []
+    for block in blocks:
+        if isinstance(block, Mapping):
+            text = block.get("text")
+        else:
+            text = getattr(block, "text", None)
+        if isinstance(text, str) and text.strip():
+            texts.append(text.strip())
+    if texts:
+        return "\n".join(texts)
+    return str(content) if content else ""
+
+
 def _result_is_error(raw: Any) -> tuple[bool, str]:
     """Detect MCP error envelopes and return their error message."""
-    if isinstance(raw, Mapping) and raw.get("isError") is True:
-        message = raw.get("message") or raw.get("error") or raw.get("content") or "MCP error"
-        return True, str(message)
+    if isinstance(raw, Mapping):
+        if raw.get("isError") is True or raw.get("is_error") is True:
+            message = _content_message(raw.get("content")) or raw.get("message")
+            return True, str(message or raw.get("error") or "MCP error")
     is_error = getattr(raw, "isError", None)
+    if is_error is None:
+        is_error = getattr(raw, "is_error", None)
     if is_error is True:
-        return True, str(getattr(raw, "content", "") or "MCP error")
+        message = (
+            _content_message(getattr(raw, "content", None))
+            or _content_message(getattr(raw, "structuredContent", None))
+            or "MCP error"
+        )
+        return True, message
     status = getattr(raw, "status", None)
     if status == "error":
-        return True, str(getattr(raw, "content", "") or "MCP tool returned error status")
+        message = (
+            _content_message(getattr(raw, "content", None))
+            or "MCP tool returned error status"
+        )
+        return True, message
     return False, ""
 
 
 class MCPToolAdapter:
-    """Discover MCP tools and expose them through canonical registered tools."""
+    """Discover MCP tools and expose them through canonical registered tools.
+
+    A supplied ``session_manager`` lists tools and runs wrappers through one
+    persistent session per server. Without it the adapter keeps the legacy
+    ``client.get_tools`` path; it never auto-creates a manager (bootstrap does).
+    """
 
     def __init__(
         self,
@@ -96,6 +138,8 @@ class MCPToolAdapter:
         discovery_timeout_seconds: float = 30.0,
         discovery_retry_seconds: float = 30.0,
         clock: Callable[[], float] = time.monotonic,
+        session_manager: MCPSessionManagerProtocol | None = None,
+        owns_session_manager: bool = False,
     ) -> None:
         self.client = client
         self.settings = settings
@@ -103,6 +147,8 @@ class MCPToolAdapter:
         self._now = now if callable(now) else utc_now
         self._native_registry = native_registry
         self._clock = clock
+        self._session_manager = session_manager
+        self._owns_session_manager = owns_session_manager
         self._discovery_cache = MCPDiscoveryCache(
             get_tools_for_server=self._get_tools_for_server,
             now=self._now,
@@ -113,6 +159,27 @@ class MCPToolAdapter:
         self._discovery_state_lock = threading.Lock()
         self._inflight_discovery: InflightDiscovery | None = None
         self.discovery: MCPDiscoveryResult | None = None
+
+    @property
+    def session_manager(self) -> MCPSessionManagerProtocol | None:
+        """Return the injected persistent session manager, if any."""
+        return self._session_manager
+
+    @property
+    def owns_session_manager(self) -> bool:
+        """Return whether ``shutdown`` closes the injected session manager."""
+        return self._owns_session_manager
+
+    def shutdown(self) -> None:
+        """Shut down the owned session manager, if any (idempotent)."""
+        manager = self._session_manager
+        if manager is None or not self._owns_session_manager:
+            return
+        manager.shutdown()
+
+    def close(self) -> None:
+        """Alias for :meth:`shutdown`."""
+        self.shutdown()
 
     @property
     def discovery_timeout_seconds(self) -> float:
@@ -146,7 +213,9 @@ class MCPToolAdapter:
         return [None]
 
     async def _get_tools_for_server(self, server_name: str | None) -> Sequence[Any]:
-        """Call ``get_tools`` with a server filter when the client supports it."""
+        """List tools via the session manager or legacy ``client.get_tools``."""
+        if self._session_manager is not None:
+            return await self._session_manager.list_tools(server_name or "default")
         get_tools = self.client.get_tools
         signature = inspect.signature(get_tools)
         accepts_server = "server_name" in signature.parameters or any(

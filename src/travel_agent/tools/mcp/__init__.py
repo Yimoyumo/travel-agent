@@ -28,6 +28,7 @@ from travel_agent.tools.mcp.session_manager import (
     MCPSessionUnavailableError,
     PersistentMCPTool,
 )
+from travel_agent.tools.mcp.session_models import MCPSessionManagerProtocol
 from travel_agent.tools.mcp.specs import (
     CANONICAL_TOOL_BY_CAPABILITY,
     CAPABILITY_BY_CANONICAL_TOOL,
@@ -47,6 +48,7 @@ __all__ = [
     "MCPServerDiscoveryStatus",
     "MCPSessionClientProtocol",
     "MCPSessionManager",
+    "MCPSessionManagerProtocol",
     "MCPSessionProtocol",
     "MCPSessionUnavailableError",
     "MCPToolAdapter",

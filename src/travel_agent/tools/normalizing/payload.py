@@ -35,7 +35,16 @@ def _parse_content_blocks(blocks: Any) -> Any:
 
     texts: list[str] = []
     other_blocks: list[Any] = []
-    for block in blocks:
+    for raw_block in blocks:
+        block: Any = raw_block
+        model_dump = getattr(block, "model_dump", None)
+        if callable(model_dump):
+            block = model_dump(mode="json")
+        elif not isinstance(block, (Mapping, str)):
+            block_type = getattr(block, "type", None)
+            block_text = getattr(block, "text", None)
+            if isinstance(block_text, str):
+                block = {"type": block_type or "text", "text": block_text}
         if isinstance(block, Mapping) and block.get("type") in {
             "text",
             "input_text",
@@ -48,7 +57,7 @@ def _parse_content_blocks(blocks: Any) -> Any:
         if isinstance(block, str):
             texts.append(block)
             continue
-        other_blocks.append(_jsonable(block))
+        other_blocks.append(_jsonable(raw_block))
 
     if texts and not other_blocks:
         return _try_parse_json_text("\n".join(texts))
@@ -75,6 +84,8 @@ def extract_structured_payload(raw: Any) -> Any:
             return _jsonable(structured)
 
     structured_content = getattr(raw, "structuredContent", None)
+    if structured_content is None:
+        structured_content = getattr(raw, "structured_content", None)
     if structured_content is not None:
         return _jsonable(structured_content)
 
@@ -89,12 +100,16 @@ def extract_structured_payload(raw: Any) -> Any:
         return _try_parse_json_text(raw)
 
     if isinstance(raw, Mapping):
-        if "structuredContent" in raw and raw["structuredContent"] is not None:
-            return _jsonable(raw["structuredContent"])
+        structured = raw.get("structuredContent")
+        if structured is None:
+            structured = raw.get("structured_content")
+        if structured is not None:
+            return _jsonable(structured)
         if (
             "content" in raw
             and isinstance(raw["content"], (list, tuple, Mapping, str))
-            and set(raw) <= {"content", "isError", "structuredContent", "type"}
+            and set(raw)
+            <= {"content", "isError", "is_error", "structuredContent", "structured_content", "type"}
         ):
             return _parse_content_blocks(raw["content"])
         if raw.get("type") in {"text", "input_text", "output_text"} and "text" in raw:

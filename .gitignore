@@ -9,6 +9,7 @@ htmlcov/
 dist/
 build/
 node_modules/
+tools/mcp_servers/flyai/node_modules/
 *.egg-info/
 .env
 .env.*

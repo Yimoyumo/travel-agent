@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -37,6 +36,8 @@ from travel_agent.tools.mcp_connections import (
     SERVER_TRIP,
     build_connections,
     create_mcp_client,
+    split_command_args,
+    stdio_connection_issue,
 )
 from travel_agent.tools.registry import ToolRegistry
 from travel_agent.tools.write_itinerary import (
@@ -132,18 +133,18 @@ class BootstrapMixin:
             if cfg.tavily_api_key.strip() and cfg.tavily_mcp_url.strip()
             else "未配置 TAVILY_API_KEY 或 TAVILY_MCP_URL"
         )
-        fliggy_command = cfg.fliggy_mcp_command.strip()
-        reasons[SERVER_FLIGGY] = (
-            None
-            if fliggy_command and shutil.which(fliggy_command)
-            else f"FlGIGY MCP 命令不可用: {fliggy_command or '<empty>'}"
-        )
-        trip_command = cfg.trip_mcp_command.strip()
-        reasons[SERVER_TRIP] = (
-            None
-            if trip_command and shutil.which(trip_command)
-            else f"Trip.com MCP 命令不可用: {trip_command or '<empty>'}"
-        )
+        fliggy_connection: dict[str, Any] = {
+            "transport": "stdio",
+            "command": cfg.fliggy_mcp_command.strip(),
+            "args": split_command_args(cfg.fliggy_mcp_args),
+        }
+        reasons[SERVER_FLIGGY] = stdio_connection_issue(fliggy_connection, label="FlyAI")
+        trip_connection: dict[str, Any] = {
+            "transport": "stdio",
+            "command": cfg.trip_mcp_command.strip(),
+            "args": split_command_args(cfg.trip_mcp_args),
+        }
+        reasons[SERVER_TRIP] = stdio_connection_issue(trip_connection, label="Trip.com")
         return reasons
 
     def _register_mcp_read_tools(

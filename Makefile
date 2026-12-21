@@ -1,7 +1,10 @@
-.PHONY: install test lint type pylint check
+.PHONY: install install-mcp test lint type pylint check
 
 install:
 	uv sync --all-extras
+
+install-mcp:
+	bash scripts/install_mcp_servers.sh
 
 test:
 	uv run pytest

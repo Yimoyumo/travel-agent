@@ -1,0 +1,9 @@
+{
+  "name": "travel-agent-mcp-servers-flyai",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Pinned local install for the FlyAI MCP stdio server",
+  "dependencies": {
+    "flyai-mcp-server": "github:ptbsare/flyai-mcp-server"
+  }
+}

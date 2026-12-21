@@ -16,7 +16,7 @@
 
 - Python + uv 环境，依赖精确锁定；
 - 3 Agent 多 Agent 图编排（clarify → research → plan → enrich → validate → approval → save）；
-- 12306、高德、飞猪、Trip.com、Tavily MCP 接入；
+- 12306、高德、飞猪、Trip.com、Tavily MCP 接入；MCP 模块支持本地固定依赖启动（`make install-mcp` 安装 FlyAI）、可执行文件与脚本路径解析、按 server 并发发现与独立超时、失败冷却重试、后台预热与 `/tools/status?refresh=true` 强制刷新；每个 server 由独立事件循环线程持有常驻 `ClientSession` 复用连接（跨线程/跨 loop 调度、失败冷却重连、关闭时清理子进程），并记录发现/调用耗时与失败次数，接入按 server 熔断与 `/tools/status` 服务诊断；
 - 高德 MCP 增强：POI 详情/坐标回填、路线与每日交通衔接、打车/导航/专属地图唤端、返程缓冲提醒、天气范围校验与雨天备选；
 - 确定性预算、排程、证据与校验服务：`total` / `per_person` 只统计已确认费用，未确认但有参考价的分项（含 Tavily 网页估算与飞猪最低价房型起价）计入 `estimated_total` / `estimated_per_person`，并汇总为 `reference_total` / `reference_per_person` 供页面与交付包标注「参考费用（含估算）」「人均参考（含估算）」；未知费用显示「待确认」、已知免费标注「免费」，估算不视为确认价；Research/Enrich/Repair 均开放只读搜索工具，可用 Tavily 为费用待确认项补查公开参考价并保留来源；内部工具/模型报错不展示给用户，仅保留在内部 warnings 与日志中；
 - 受控 ReAct 闭环：Research/Enrich 根据失败与证据缺口补查只读工具，校验失败/用户驳回时 Repair Agent 补查事实并输出结构化修复提案，由确定性代码应用与复核（支持步数、工具次数、超时上限与无模型回退）；ReAct 工具描述与参数 Schema 直接使用 MCP 原生 Schema，写操作工具在 discovery 阶段被过滤且不会暴露给模型；
@@ -40,16 +40,17 @@
 - 12306：托管 Streamable HTTP MCP
 - 高德：官方 Streamable HTTP MCP
 - Tavily：官方远程 MCP
-- 飞猪：FlyAI MCP Server（stdio，需要 Node.js/npx；正式 Key 使用 `FLYAI_API_KEY`）
-- Trip.com：`china-travel-mcp==1.0.2`（stdio，需要 uvx；固定版本避免上游启动回归）
+- 飞猪：FlyAI MCP Server（stdio，`make install-mcp` 安装固定版本到 `tools/mcp_servers/flyai/`，由本地 `node` 脚本直接启动；正式 Key 使用 `FLYAI_API_KEY`）
+- Trip.com：`china-travel-mcp==1.0.2`（stdio，需要 uvx，可在 PATH、`~/.local/bin` 或 `~/.cargo/bin`；固定版本避免上游启动回归；首次冷启动可能较慢，预热/重试会自动恢复）
 
-具体端点和环境变量见 `.env.example`。
+具体端点和环境变量见 `.env.example`。首次安装依赖后执行一次 `make install-mcp`（需要 Node.js/npm，且可走本地代理）。发现超时、重试冷却和后台预热可通过 `MCP_DISCOVERY_TIMEOUT_SECONDS`、`MCP_DISCOVERY_RETRY_SECONDS`、`MCP_WARMUP_ENABLED` 调整。
 
 ## 快速开始
 
 ```bash
 uv sync --all-extras
 cp .env.example .env
+make install-mcp
 uv run uvicorn travel_agent.api.app:app --reload
 ```
 
@@ -96,7 +97,7 @@ pnpm build
 | `/trips/:tripId/agents` | Agent 执行状态：Planner / Research / Validator、节点轨迹、最近动态 |
 | `/trips/:tripId/approval` | 校验与审批：校验报告、批准/驳回/取消/重新规划 |
 | `/trips/:tripId/package` | 行程交付包：`itinerary.html` 预览与 8 个文件下载 |
-| `/tools` | 工具状态：已注册工具与能力可用性 |
+| `/tools` | 工具状态：已注册工具、能力可用性与 MCP 服务诊断（发现/调用耗时、错误、熔断状态，可强制刷新） |
 
 ```text
 frontend/
@@ -141,7 +142,7 @@ pnpm build       # 类型检查 + Vite 生产构建
 | `GET` | `/trips/{trip_id}/events` | SSE 事件流；支持 `Last-Event-ID` / `after_seq` 断线续传，`?follow=false` 仅回放已持久化事件 |
 | `GET` | `/trips/{trip_id}/package` | 查询已批准的交付包 |
 | `GET` | `/trips/{trip_id}/package/files/{filename}` | 读取或预览交付包文件；`?download=1` 以附件下载 |
-| `GET` | `/tools/status` | 查看 MCP 工具可用性 |
+| `GET` | `/tools/status` | 查看 MCP 工具可用性与 `servers` 服务诊断；`?refresh=true` 强制重新发现 |
 
 > 后台任务状态持久化在 `RUN_DB_PATH`（默认 `./data/runs.sqlite`），任务先以 `queued` 状态入库再调度执行；同一行程的任务由行程级锁串行化，不同行程可并发。任务因进程崩溃/强制退出中断时，下次启动会把遗留的 `running` 任务标记为 `interrupted`，并恢复 `queued`/`interrupted` 且 `recoverable=1` 的任务，从 LangGraph SQLite Checkpoint 继续执行（`failed` 或超过 `max_attempts=3` 不再自动恢复）；等待澄清/审批的任务保持等待，不会自动重跑。前端页面在刷新或 SSE 断线后会通过 `Last-Event-ID` 与 `/runs/latest` 恢复状态并继续接收实时事件。
 

@@ -384,13 +384,15 @@ Evidence
 | 市内交通 | 高德官方 MCP | Streamable HTTP：`https://mcp.amap.com/mcp?key=...` | 直线距离估算并标记 |
 | 天气 | 高德官方 MCP | 同上，调用天气工具 | 新鲜缓存；无数据则不输出天气结论 |
 | 景点 / POI | 高德官方 MCP | 同上，调用 POI 工具 | Tavily MCP 补充，标记来源 |
-| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：`npx -y https://github.com/ptbsare/flyai-mcp-server` | `china-travel-mcp==1.0.2`（Trip.com） |
+| 酒店 / 门票 | 飞猪 FlyAI MCP | stdio：本地固定安装（`make install-mcp`）后由 `node` 直接运行 `flyai-mcp-server` | `china-travel-mcp==1.0.2`（Trip.com） |
 | 攻略 | Tavily 官方 MCP | Streamable HTTP：`https://mcp.tavily.com/mcp/` | 仅使用结构化数据，标记攻略缺失 |
 
 实现约束：
 
-- 使用 `langchain-mcp-adapters` 的 `MultiServerMCPClient` 统一连接 HTTP 与 stdio MCP。
-- 创建行程前预发现 MCP 工具和输入 Schema；并发首次发现通过锁共享一次冷启动，按能力映射到项目规范工具名。
+- 使用 `langchain-mcp-adapters` 的 `MultiServerMCPClient` 统一连接 HTTP 与 stdio MCP；每个 server 由一个独立 daemon 事件循环线程持有长期 `ClientSession`（`MCPSessionManager`），跨线程/跨 loop 调用复用到同一会话，异常后按冷却时间重连，关闭时退出会话上下文并清理 stdio 子进程。`MCPToolAdapter` 在注入 session manager 时通过 `manager.list_tools` 发现并通过 `PersistentMCPTool.ainvoke` 调用，保留无 `.session` 的旧客户端 `get_tools` 兼容路径。
+- 按 server 并发发现 MCP 工具（每 server 独立超时），单点超时/失败不影响其他 server，结果按配置顺序确定合并并映射到项目规范工具名；成功结果缓存复用，失败项按冷却时间重试，`/tools/status?refresh=true` 可强制全量刷新，`ensure_mcp_discovery` 每次触发受冷却约束的发现。FastAPI lifespan 后台预热 discovery（`MCP_WARMUP_ENABLED`），不阻塞 `/health`；同步节点与后台预热之间的跨 loop/跨线程发现由共享 future 单飞。
+- stdio 启动前解析命令与脚本路径（支持 `~`、项目相对路径、PATH 与 `~/.local/bin` / `~/.cargo/bin` 回退）并做缺失预检；飞猪固定依赖安装在 `tools/mcp_servers/flyai`，由本地 `node` 脚本启动，避免运行时 `npx` 拉取 GitHub；`make install-mcp` 安装锁定依赖。
+- 可观测性与熔断：`MCPObservability` 线程安全记录每 server / 工具发现与调用次数、失败、耗时；`CircuitBreaker` 按 server 实现 closed/open/half_open 状态机，发现与真实工具调用失败计入熔断，circuit open 时跳过真实调用并尝试回退 provider（全部熔断返回结构化 `circuit_open`），恢复超时后 half-open 试探；`/tools/status` 返回 `servers` 诊断（可用性、最近错误/重试时间、发现/调用统计、工具快照、熔断状态与剩余冷却）。
 - 飞猪正式 Key 使用 `FLYAI_API_KEY`（兼容旧名 `FLIGGY_API_KEY`），由 MCP wrapper 转交给 `flyai-cli`。
 - 不手写高德、飞猪、Trip.com、Tavily 的 HTTP 接口。
 - MCP 返回结果由项目 Normalizer 转为 `Evidence` 和 `Candidate`。
@@ -633,7 +635,7 @@ travel-agent/
 - 后台任务通过心跳/租约续期；服务启动时先执行 `reset_running_runs()` 将遗留 `running` 任务标记为 `interrupted`，再只恢复 `queued` / `interrupted` 且 `recoverable=1` 的任务，`attempt` 上限为 3。`failed` 以及等待用户输入的 `waiting_approval` / `waiting_clarification` 不会自动重跑。
 - 前端 store 在 `liveTrips` 中按行程跟踪后台状态与 SSE 事件，使用 `trackedTripId` 防止其他任务的静默刷新覆盖当前详情；`AppShell` 全局监听 `run_status === "failed"`，无论用户停留在哪个页面都会弹出可关闭的失败通知（按 `run_id + error` 去重）。
 - 服务层存储（`run_store.py`、`approval_store.py`、`idempotency.py`）统一通过 `services/database.py` 创建 SQLAlchemy 2.1 Core SQLite Engine（`check_same_thread=False`、WAL、`busy_timeout`、内存库 `StaticPool`），使用事务提交；LangGraph 自身检查点继续使用 `SqliteSaver` 连接方式。
-- 行程级锁按 `trip_id` 隔离：同一行程的创建/恢复/重规划串行执行，不同行程可并发；`get_trip`、`get_package`、`list_trips`、`current_interrupts` 等只读接口不获取行程锁，不被长时间规划/补查任务阻塞；MCP discovery 使用独立初始化锁。
+- 行程级锁按 `trip_id` 隔离：同一行程的创建/恢复/重规划串行执行，不同行程可并发；`get_trip`、`get_package`、`list_trips`、`current_interrupts` 等只读接口不获取行程锁，不被长时间规划/补查任务阻塞；MCP discovery 使用跨 loop/跨线程共享 future 单飞与每 server 冷却缓存，后台预热与请求共享同一次发现；持久 MCP session 由独立事件循环线程管理并在服务关闭时回收。
 - 副作用动作集中在 `save-itinerary` 工具节点，节点本身保持幂等；幂等结果单独持久化在 `data/idempotency.sqlite`，写入键由 `tool_name + canonical_json_params` 计算，恢复重跑时重复工具调用返回首次结果，审批与控制计划写入 `data/approvals.sqlite` 与 `data/checkpoints.sqlite`。
 
 跨进程演示流程：

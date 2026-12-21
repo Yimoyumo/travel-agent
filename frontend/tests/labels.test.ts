@@ -10,6 +10,7 @@ import {
   formatDateRange,
   formatMoney,
   infoStatusTone,
+  isDateBeforeToday,
   statusCategory,
   tripDayCount,
   workflowStatusLabel,
@@ -28,6 +29,18 @@ describe('labels utilities', () => {
     expect(formatMoney(4344)).toContain('4,344');
     expect(formatDateRange('2026-12-26', '2026-12-28')).toContain('2026年12月26日');
     expect(formatDateRange(null, null)).toBe('日期待确定');
+  });
+
+  it('disables calendar dates before today while keeping today selectable', () => {
+    const now = new Date(2026, 11, 21, 15, 30);
+    const startOfToday = new Date(2026, 11, 21, 0, 0).getTime();
+    const startOfYesterday = new Date(2026, 11, 20, 0, 0).getTime();
+    const startOfTomorrow = new Date(2026, 11, 22, 0, 0).getTime();
+
+    expect(isDateBeforeToday(startOfYesterday, now)).toBe(true);
+    expect(isDateBeforeToday(startOfToday - 1, now)).toBe(true);
+    expect(isDateBeforeToday(startOfToday, now)).toBe(false);
+    expect(isDateBeforeToday(startOfTomorrow, now)).toBe(false);
   });
 
   it('calculates inclusive trip days and info tones', () => {

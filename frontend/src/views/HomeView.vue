@@ -24,6 +24,7 @@ import { useRouter } from 'vue-router';
 import type { CreateTripPayload } from '@/api/types';
 import TripCard from '@/components/TripCard.vue';
 import { useTripsStore } from '@/stores/trips';
+import { isDateBeforeToday } from '@/utils/labels';
 import { enhanceMotion } from '@/utils/motion';
 
 const router = useRouter();
@@ -64,6 +65,10 @@ const ideas = [
 
 function applyIdea(prompt: string): void {
   rawInput.value = prompt;
+}
+
+function disablePastDate(timestamp: number): boolean {
+  return isDateBeforeToday(timestamp);
 }
 
 function formatTimestamp(value: number): string {
@@ -204,6 +209,7 @@ onMounted(async () => {
               type="daterange"
               clearable
               size="small"
+              :is-date-disabled="disablePastDate"
               start-placeholder="开始日期"
               end-placeholder="结束日期"
               style="width: 100%"

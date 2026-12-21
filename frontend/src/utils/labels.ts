@@ -261,6 +261,11 @@ export function relativeTime(iso?: string | null): string {
   return `${formatDate(iso)} 更新`;
 }
 
+export function isDateBeforeToday(timestamp: number, now: Date = new Date()): boolean {
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  return timestamp < startOfToday;
+}
+
 export function formatDateRange(start?: string | null, end?: string | null): string {
   if (!start && !end) return '日期待确定';
   if (start && end) {

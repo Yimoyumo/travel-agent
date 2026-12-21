@@ -26,6 +26,7 @@ import {
   budgetLineAmountText,
   budgetVerdict,
   formatMoney,
+  isDateBeforeToday,
   statusCategory,
   tripDayCount,
   workflowStatusLabel,
@@ -58,6 +59,10 @@ function resetAnswers(): void {
   for (const key of Object.keys(answers)) delete answers[key];
   departureDateValue.value = null;
   for (const question of questions.value) answers[question.field] = '';
+}
+
+function disablePastDate(timestamp: number): boolean {
+  return isDateBeforeToday(timestamp);
 }
 
 function onDepartureDateChange(value: string | [string, string] | null): void {
@@ -262,6 +267,7 @@ const cta = computed(() => {
                   type="date"
                   value-format="yyyy-MM-dd"
                   :formatted-value="departureDateValue"
+                  :is-date-disabled="disablePastDate"
                   placeholder="请选择出发日期"
                   clearable
                   style="width: 100%"

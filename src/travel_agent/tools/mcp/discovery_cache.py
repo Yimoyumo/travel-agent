@@ -59,12 +59,25 @@ class DiscoveryPlan:
     configured: tuple[ConfiguredServer, ...]
 
 
+def _retrieve_shared_future_exception(
+    future: ConcurrentFuture[MCPDiscoveryResult],
+) -> None:
+    """Retrieve shared future exceptions so failures without waiters are not leaked."""
+
+    if not future.cancelled():
+        future.exception()
+
+
 @dataclass(slots=True)
 class InflightDiscovery:
     """Shared single-flight discovery operation spanning threads and event loops."""
 
     force: bool
     future: ConcurrentFuture[MCPDiscoveryResult] = field(default_factory=ConcurrentFuture)
+
+    def __post_init__(self) -> None:
+        """Attach exception retrieval to the shared concurrent future."""
+        self.future.add_done_callback(_retrieve_shared_future_exception)
 
 
 def _consume_future_result(future: asyncio.Future[MCPDiscoveryResult]) -> None:

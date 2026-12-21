@@ -112,7 +112,6 @@ class MCPToolAdapter:
         )
         self._discovery_state_lock = threading.Lock()
         self._inflight_discovery: InflightDiscovery | None = None
-        self._active_discovery_force = False
         self.discovery: MCPDiscoveryResult | None = None
 
     @property
@@ -201,17 +200,14 @@ class MCPToolAdapter:
     ) -> MCPDiscoveryResult:
         """Run one owned discovery refresh and resolve or fail all waiters."""
         try:
-            self._active_discovery_force = inflight.force
-            result = await self._discover_uncached()
+            result = await self._discover_uncached(force=inflight.force)
         except BaseException as exc:
             with self._discovery_state_lock:
                 if self._inflight_discovery is inflight:
                     self._inflight_discovery = None
-            if not inflight.future.done():
-                inflight.future.set_exception(exc)
+                if not inflight.future.done():
+                    inflight.future.set_exception(exc)
             raise
-        finally:
-            self._active_discovery_force = False
         with self._discovery_state_lock:
             if self._inflight_discovery is inflight:
                 self._inflight_discovery = None
@@ -219,13 +215,10 @@ class MCPToolAdapter:
                 inflight.future.set_result(result)
         return result
 
-    async def _discover_uncached(self) -> MCPDiscoveryResult:
+    async def _discover_uncached(self, *, force: bool = False) -> MCPDiscoveryResult:
         """Refresh due servers through the cache and apply resulting bindings."""
         configured = self._configured_servers()
-        plan = await self._discovery_cache.compute(
-            configured,
-            force=self._active_discovery_force,
-        )
+        plan = await self._discovery_cache.compute(configured, force=force)
         self.discovery = plan.result
         if self._native_registry is not None:
             self.register_native_tools(self._native_registry, replace=True)

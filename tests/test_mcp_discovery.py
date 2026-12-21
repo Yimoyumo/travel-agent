@@ -562,7 +562,9 @@ async def test_force_discovery_refreshes_all_servers_even_within_cooldown() -> N
     assert refreshed.server_status["trip"].last_checked_at == FIXED_NOW
 
 
-async def test_force_during_normal_inflight_runs_forced_refresh_after_join() -> None:
+async def test_force_during_normal_inflight_runs_forced_refresh_after_join(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = _BlockingClient(
         {
             "train": [_train_tool()],
@@ -570,7 +572,14 @@ async def test_force_during_normal_inflight_runs_forced_refresh_after_join() -> 
         }
     )
     adapter = MCPToolAdapter(client, server_names=["train", "tavily"])
+    recorded_forces: list[bool] = []
+    original_discover = adapter._discover_uncached
 
+    async def recording_discover(*, force: bool = False) -> Any:
+        recorded_forces.append(force)
+        return await original_discover(force=force)
+
+    monkeypatch.setattr(adapter, "_discover_uncached", recording_discover)
     owner = asyncio.create_task(adapter.discover())
     for _ in range(100):
         if client.started.is_set():
@@ -585,6 +594,7 @@ async def test_force_during_normal_inflight_runs_forced_refresh_after_join() -> 
     forced_result = await forced
 
     assert forced_result is not owner_result
+    assert recorded_forces == [False, True]
     assert sorted(
         name for name in client.calls if name is not None
     ) == ["tavily", "tavily", "train", "train"]
@@ -694,7 +704,8 @@ async def test_owner_exception_resolves_waiters_and_clears_inflight(
 ) -> None:
     adapter = MCPToolAdapter(_build_client())
 
-    async def failing_discovery() -> Any:
+    async def failing_discovery(*, force: bool = False) -> Any:
+        del force
         await asyncio.sleep(0.01)
         raise RuntimeError("discovery boom")
 
@@ -707,6 +718,30 @@ async def test_owner_exception_resolves_waiters_and_clears_inflight(
         await owner
     with pytest.raises(RuntimeError, match="discovery boom"):
         await waiter
+    assert adapter._inflight_discovery is None
+
+
+async def test_owner_failure_without_waiters_clears_state_for_next_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = MCPToolAdapter(_build_client())
+    recorded_forces: list[bool] = []
+    original_discover = adapter._discover_uncached
+
+    async def flaky_discovery(*, force: bool = False) -> Any:
+        recorded_forces.append(force)
+        if len(recorded_forces) == 1:
+            raise RuntimeError("boom once")
+        return await original_discover(force=force)
+
+    monkeypatch.setattr(adapter, "_discover_uncached", flaky_discovery)
+    with pytest.raises(RuntimeError, match="boom once"):
+        await adapter.discover(force=True)
+    assert adapter._inflight_discovery is None
+
+    result = await adapter.discover()
+    assert recorded_forces == [True, False]
+    assert result.failed_servers == {}
     assert adapter._inflight_discovery is None
 
 

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import {
+  Activity,
   BedDouble,
   CircleCheck,
   Cloud,
@@ -12,6 +13,7 @@ import {
   RefreshCw,
   Route,
   Search,
+  Server,
   Shield,
   Ticket,
   TrainFront,
@@ -20,6 +22,7 @@ import {
 } from '@lucide/vue';
 import { computed, nextTick, onMounted } from 'vue';
 import { useAppStore } from '@/stores/app';
+import { serverDiagnosticsRows } from '@/utils/mcpDiagnostics';
 import { enhanceMotion } from '@/utils/motion';
 
 const appStore = useAppStore();
@@ -55,15 +58,18 @@ const capabilityRows = computed(() =>
 );
 
 const registeredCount = computed(() => appStore.toolsStatus?.registered.length ?? 0);
+const serverRows = computed(() =>
+  serverDiagnosticsRows(appStore.toolsStatus?.servers, Date.now()),
+);
 
-async function refresh(): Promise<void> {
-  await appStore.fetchToolsStatus();
+async function refresh(force: boolean): Promise<void> {
+  await appStore.fetchToolsStatus(force);
   await nextTick();
   enhanceMotion(document);
 }
 
 onMounted(async () => {
-  await refresh();
+  await refresh(false);
 });
 </script>
 
@@ -75,14 +81,20 @@ onMounted(async () => {
         <h1><layers :size="28" />工具状态</h1>
         <p>查看已注册的工具能力与 MCP 数据源可用性，数据来自后端 `/tools/status`。</p>
       </div>
-      <button class="btn btn-ghost" type="button" :disabled="appStore.toolsLoading" @click="refresh">
+      <button
+        class="btn btn-ghost"
+        type="button"
+        :disabled="appStore.toolsLoading"
+        title="强制重新发现 MCP 工具"
+        @click="refresh(true)"
+      >
         <refresh-cw :size="15" :class="{ spin: appStore.toolsLoading }" />刷新状态
       </button>
     </div>
 
     <div v-if="appStore.toolsError" class="error-banner">
       <span>{{ appStore.toolsError }}</span>
-      <button class="btn btn-ghost btn-sm" type="button" @click="refresh">重试</button>
+      <button class="btn btn-ghost btn-sm" type="button" @click="refresh(true)">重试</button>
     </div>
 
     <section class="metric-strip" aria-label="工具概览">
@@ -142,6 +154,121 @@ onMounted(async () => {
           </article>
         </div>
         <p v-else class="empty-hint">后端暂未返回能力可用性信息。</p>
+      </section>
+
+      <section class="panel-card" style="margin-top: 22px" aria-labelledby="servers-title">
+        <div class="panel-title">
+          <h2 id="servers-title"><server :size="20" />MCP 服务诊断</h2>
+          <span class="panel-sub">
+            {{ serverRows.length ? `共 ${serverRows.length} 个服务` : '暂无诊断数据' }}
+          </span>
+        </div>
+        <div v-if="serverRows.length" class="server-grid">
+          <article
+            v-for="row in serverRows"
+            :key="row.key"
+            class="server-card"
+            :class="{ 'is-unavailable': !row.available }"
+          >
+            <div class="server-card-head">
+              <div class="server-identity">
+                <span class="tile" :class="row.tileClass">
+                  <server :size="18" />
+                </span>
+                <div class="server-name">
+                  <strong>{{ row.label }}</strong>
+                  <small>{{ row.key }}</small>
+                </div>
+              </div>
+              <div class="server-badges">
+                <span class="pill" :class="row.statusTone">
+                  <circle-check v-if="row.available" :size="12" />
+                  <triangle-exclamation-point v-else :size="12" />
+                  {{ row.statusLabel }}
+                </span>
+                <span class="pill" :class="row.circuitTone">
+                  <shield :size="12" />{{ row.circuitLabel }}
+                </span>
+              </div>
+            </div>
+
+            <div class="server-meta">
+              <div class="server-meta-item">
+                <span>发现工具</span>
+                <b class="num">{{ row.toolCount }} 个</b>
+              </div>
+              <div class="server-meta-item">
+                <span>发现耗时</span>
+                <b class="num">{{ row.discoveryLatencyLabel }}</b>
+              </div>
+              <div class="server-meta-item">
+                <span>最近检查</span>
+                <b :title="row.lastCheckedTitle">{{ row.lastCheckedLabel }}</b>
+              </div>
+              <div class="server-meta-item">
+                <span>调用次数</span>
+                <b class="num">{{ row.callCount }} 次</b>
+              </div>
+              <div class="server-meta-item">
+                <span>调用失败</span>
+                <b class="num">{{ row.callFailures }} 次</b>
+              </div>
+              <div class="server-meta-item">
+                <span>平均耗时</span>
+                <b class="num">{{ row.callLatencyAvgLabel }}</b>
+              </div>
+            </div>
+
+            <div class="server-subline">
+              <span>{{ row.discoverySummary }}</span>
+              <span v-if="row.circuitFailureCount">熔断计数 {{ row.circuitFailureCount }}</span>
+              <span v-if="row.cooldownLabel">冷却剩余 {{ row.cooldownLabel }}</span>
+              <span v-if="row.nextRetryLabel">下次重试 {{ row.nextRetryLabel }}</span>
+            </div>
+
+            <ul v-if="row.errors.length" class="server-errors">
+              <li v-for="entry in row.errors" :key="entry.key" class="server-error">
+                <b>{{ entry.label }}</b>
+                <span>{{ entry.message }}</span>
+              </li>
+            </ul>
+
+            <div v-if="row.tools.length" class="server-tools">
+              <div class="server-tools-head">
+                <span><activity :size="13" />工具调用</span>
+                <span>{{ row.tools.length }} 个</span>
+              </div>
+              <ul class="server-tool-list">
+                <li v-for="tool in row.topTools" :key="tool.key" class="server-tool-row">
+                  <code>{{ tool.toolName }}</code>
+                  <span class="server-tool-metrics">
+                    {{ tool.callCount }} 次<template v-if="tool.callFailures > 0">
+                      · {{ tool.callFailures }} 失败</template>
+                    · {{ tool.avgLatencyLabel }}
+                  </span>
+                  <small v-if="tool.lastError" class="server-tool-error">{{ tool.lastError }}</small>
+                </li>
+              </ul>
+              <details v-if="row.restTools.length" class="server-tools-more">
+                <summary>展开其余 {{ row.restTools.length }} 个工具</summary>
+                <ul class="server-tool-list">
+                  <li v-for="tool in row.restTools" :key="tool.key" class="server-tool-row">
+                    <code>{{ tool.toolName }}</code>
+                    <span class="server-tool-metrics">
+                      {{ tool.callCount }} 次<template v-if="tool.callFailures > 0">
+                        · {{ tool.callFailures }} 失败</template>
+                      · {{ tool.avgLatencyLabel }}
+                    </span>
+                    <small v-if="tool.lastError" class="server-tool-error">{{ tool.lastError }}</small>
+                  </li>
+                </ul>
+              </details>
+            </div>
+          </article>
+        </div>
+        <p v-else class="empty-hint">
+          后端暂未返回 MCP 服务诊断信息（旧版本后端或尚未执行发现）。
+        </p>
       </section>
 
       <section class="panel-card" style="margin-top: 22px">

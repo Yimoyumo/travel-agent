@@ -391,9 +391,42 @@ export interface ToolAvailability {
   status?: string;
 }
 
+export interface ToolCallSnapshot {
+  tool_name: string;
+  call_count: number;
+  call_failures: number;
+  last_call_at: string | null;
+  last_call_success_at: string | null;
+  last_error: string | null;
+  call_latency_ms: number | null;
+  call_latency_total_ms: number;
+  call_latency_avg_ms: number | null;
+}
+
+export interface ToolServerDiagnostics {
+  available: boolean;
+  tool_count: number;
+  last_checked_at: string | null;
+  last_error: string | null;
+  next_retry_at: string | null;
+  discovery_latency_ms: number | null;
+  discovery_count: number;
+  discovery_failures: number;
+  call_count: number;
+  call_failures: number;
+  last_call_error: string | null;
+  call_latency_ms: number | null;
+  call_latency_avg_ms: number | null;
+  tools: Record<string, ToolCallSnapshot>;
+  circuit_state: string;
+  circuit_failure_count: number;
+  circuit_remaining_cooldown_seconds: number | null;
+}
+
 export interface ToolsStatus {
   registered: string[];
   availability: Record<string, ToolAvailability>;
+  servers?: Record<string, ToolServerDiagnostics>;
 }
 
 export interface CreateTripPayload {

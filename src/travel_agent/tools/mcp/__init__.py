@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from travel_agent.tools.mcp.adapter import MCPAdapter, MCPToolAdapter
 from travel_agent.tools.mcp.aliases import PARAM_ALIASES
+from travel_agent.tools.mcp.circuit_breaker import CircuitBreaker, CircuitBreakerConfig
 from travel_agent.tools.mcp.compatibility import SchemaCompatibility, check_schema_compatibility
 from travel_agent.tools.mcp.discovery import (
     MCPClientProtocol,
@@ -29,6 +30,8 @@ from travel_agent.tools.mcp.specs import (
 __all__ = [
     "CANONICAL_TOOL_BY_CAPABILITY",
     "CAPABILITY_BY_CANONICAL_TOOL",
+    "CircuitBreaker",
+    "CircuitBreakerConfig",
     "MCPAdapter",
     "MCPClientProtocol",
     "MCPDiscoveryResult",

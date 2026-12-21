@@ -14,6 +14,7 @@ from travel_agent.tools.mcp.discovery import (
     MCPToolInfo,
 )
 from travel_agent.tools.mcp.errors import classify_mcp_error
+from travel_agent.tools.mcp.observability import MCPObservability
 from travel_agent.tools.mcp.params import (
     map_canonical_params,
     normalize_canonical_params,
@@ -35,6 +36,7 @@ __all__ = [
     "MCPAdapter",
     "MCPClientProtocol",
     "MCPDiscoveryResult",
+    "MCPObservability",
     "MCPServerDiscoveryStatus",
     "MCPToolAdapter",
     "MCPToolBinding",

@@ -8,6 +8,7 @@ from travel_agent.tools.mcp.compatibility import SchemaCompatibility, check_sche
 from travel_agent.tools.mcp.discovery import (
     MCPClientProtocol,
     MCPDiscoveryResult,
+    MCPServerDiscoveryStatus,
     MCPToolBinding,
     MCPToolInfo,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "MCPAdapter",
     "MCPClientProtocol",
     "MCPDiscoveryResult",
+    "MCPServerDiscoveryStatus",
     "MCPToolAdapter",
     "MCPToolBinding",
     "MCPToolInfo",

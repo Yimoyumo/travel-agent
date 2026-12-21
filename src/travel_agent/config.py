@@ -34,6 +34,10 @@ class Settings(BaseSettings):
 
     train_mcp_url: str = "https://mcp.pianam.cn/train-mcp/mcp"
 
+    mcp_discovery_timeout_seconds: float = 15.0
+    mcp_discovery_retry_seconds: float = 30.0
+    mcp_warmup_enabled: bool = True
+
     amap_api_key: str = ""
     amap_mcp_url: str = "https://mcp.amap.com/mcp"
 

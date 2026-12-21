@@ -188,6 +188,8 @@ class BootstrapMixin:
                 settings=self.settings,
                 server_names=adapter_server_names,
                 native_registry=registry,
+                discovery_timeout_seconds=self.settings.mcp_discovery_timeout_seconds,
+                discovery_retry_seconds=self.settings.mcp_discovery_retry_seconds,
             )
         self.mcp_adapter = adapter
         if mcp_client is not None:
@@ -275,12 +277,12 @@ class BootstrapMixin:
                 "status": "unavailable",
             }
 
-    async def discover_mcp_tools(self) -> MCPDiscoveryResult | None:
+    async def discover_mcp_tools(self, *, force: bool = False) -> MCPDiscoveryResult | None:
         """Discover MCP tools and update discovery-backed availability."""
 
         if self.mcp_adapter is None:
             return None
-        discovery = await self.mcp_adapter.discover()
+        discovery = await self.mcp_adapter.discover(force=force)
         self._update_tool_availability_from_discovery(discovery)
         return discovery
 

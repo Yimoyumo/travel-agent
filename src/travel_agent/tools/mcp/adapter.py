@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import inspect
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
@@ -102,6 +103,8 @@ class MCPToolAdapter:
         now: Any | None = None,
         native_registry: ToolRegistry | None = None,
         discovery_timeout_seconds: float = 30.0,
+        discovery_retry_seconds: float = 30.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.client = client
         self.settings = settings
@@ -109,6 +112,8 @@ class MCPToolAdapter:
         self._now = now if callable(now) else utc_now
         self._native_registry = native_registry
         self.discovery_timeout_seconds = max(0.1, float(discovery_timeout_seconds))
+        self.discovery_retry_seconds = max(0.0, float(discovery_retry_seconds))
+        self._clock = clock
         self.discovery: MCPDiscoveryResult | None = None
         self._discovery_lock: asyncio.Lock | None = None
         self._discovery_lock_loop: asyncio.AbstractEventLoop | None = None

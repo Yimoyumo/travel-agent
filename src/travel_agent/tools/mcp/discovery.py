@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Protocol, cast
 
 from pydantic import BaseModel
@@ -54,6 +55,19 @@ class MCPToolBinding:
 
 
 @dataclass(slots=True)
+class MCPServerDiscoveryStatus:
+    """Per-server discovery status used for retries and diagnostics."""
+
+    server_name: str
+    available: bool
+    tool_count: int = 0
+    last_checked_at: datetime | None = None
+    last_error: str | None = None
+    next_retry_at: datetime | None = None
+    latency_ms: float | None = None
+
+
+@dataclass(slots=True)
 class MCPDiscoveryResult:
     """Outcome of discovering MCP tools and binding canonical capabilities."""
 
@@ -61,6 +75,7 @@ class MCPDiscoveryResult:
     bindings: dict[Capability, list[MCPToolBinding]]
     failed_servers: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    server_status: dict[str, MCPServerDiscoveryStatus] = field(default_factory=dict)
 
 
 def _extract_schema_from_tool(tool: Any) -> dict[str, Any]:

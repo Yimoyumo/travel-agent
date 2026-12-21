@@ -87,9 +87,13 @@ def create_app(
         del application
         active = _get_coordinator()
         active.ensure_started()
+        if hasattr(service, "start_mcp_warmup"):
+            service.start_mcp_warmup()
         try:
             yield
         finally:
+            if hasattr(service, "stop_mcp_warmup"):
+                await service.stop_mcp_warmup()
             active.shutdown()
             service.close()
 
@@ -156,8 +160,8 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/tools/status")
-    async def tools_status() -> dict[str, object]:
-        await service.discover_mcp_tools()
+    async def tools_status(refresh: bool = False) -> dict[str, object]:
+        await service.discover_mcp_tools(force=refresh)
         return {
             "registered": service.registry.names(),
             "availability": service.tool_availability,

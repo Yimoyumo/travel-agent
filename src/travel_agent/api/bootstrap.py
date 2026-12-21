@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -44,6 +46,8 @@ from travel_agent.tools.write_itinerary import (
     SAVE_ITINERARY_TOOL_NAME,
     register_write_tool,
 )
+
+logger = logging.getLogger(__name__)
 
 ChatModelFactory = Callable[[Settings | None], BaseChatModel]
 
@@ -106,6 +110,7 @@ class BootstrapMixin:
     registry: ToolRegistry
     gateway: ToolGateway
     metrics: MetricsRecorder
+    _mcp_warmup_task: asyncio.Task[None] | None
 
     def _build_default_registry(self, mcp_client: Any | None) -> ToolRegistry:
         registry = ToolRegistry()
@@ -287,18 +292,48 @@ class BootstrapMixin:
         self._update_tool_availability_from_discovery(discovery)
         return discovery
 
+    def start_mcp_warmup(self) -> asyncio.Task[None] | None:
+        """Schedule non-blocking MCP discovery when warmup is enabled."""
+
+        if not self.settings.mcp_warmup_enabled or self.mcp_adapter is None:
+            return None
+        existing: asyncio.Task[None] | None = getattr(self, "_mcp_warmup_task", None)
+        if existing is not None and not existing.done():
+            return existing
+        task = asyncio.create_task(self._run_mcp_warmup(), name="mcp-warmup")
+        self._mcp_warmup_task = task
+        return task
+
+    async def _run_mcp_warmup(self) -> None:
+        """Run background MCP discovery without crashing the application."""
+
+        try:
+            await self.discover_mcp_tools()
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - warmup must stay non-fatal
+            logger.warning("MCP warmup failed: %s", type(exc).__name__)
+
+    async def stop_mcp_warmup(self) -> None:
+        """Cancel any pending warmup task and clear its reference."""
+
+        task: asyncio.Task[None] | None = getattr(self, "_mcp_warmup_task", None)
+        self._mcp_warmup_task = None
+        if task is None:
+            return
+        if not task.done():
+            task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
     def ensure_mcp_discovery(self) -> None:
         """Warm MCP discovery before a graph run that may call read tools."""
 
-        if self.mcp_adapter is None or self.mcp_adapter.discovery is not None:
+        if self.mcp_adapter is None:
             return
-        lock = getattr(self, "_lock", None)
-        if lock is None:
-            run_coroutine_sync(self.discover_mcp_tools())
-            return
-        with lock:
-            if self.mcp_adapter is not None and self.mcp_adapter.discovery is None:
-                run_coroutine_sync(self.discover_mcp_tools())
+        run_coroutine_sync(self.discover_mcp_tools())
 
     def _make_mcp_handler(
         self,

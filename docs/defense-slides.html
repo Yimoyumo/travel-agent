@@ -1,0 +1,1618 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>可复核的旅行规划 Agent · 答辩演示</title>
+<script>document.documentElement.classList.add('preload');</script>
+<style>
+  :root {
+    --ink: #182830;
+    --ink-soft: #344a52;
+    --muted: #62747a;
+    --faint: #93a1a3;
+    --paper: #f7f4ec;
+    --paper-deep: #efe9dc;
+    --card: #fffdf8;
+    --line: rgba(15, 70, 82, .14);
+    --line-soft: rgba(15, 70, 82, .08);
+    --teal: #0e4652;
+    --teal-2: #1b7374;
+    --teal-3: #2a8c82;
+    --teal-soft: #e4f0ed;
+    --amber: #d9783f;
+    --amber-deep: #b65a2a;
+    --amber-soft: #fbefdf;
+    --yellow: #f0c36a;
+    --slate: #445d66;
+    --slate-soft: #e9eef0;
+    --danger: #b4553f;
+    --serif: "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", SimSun, Georgia, serif;
+    --sans: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+    --mono: "JetBrains Mono", "SFMono-Regular", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
+    --num: Georgia, "Times New Roman", "Noto Serif CJK SC", serif;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: var(--sans);
+    color: var(--ink);
+    background: #061a21;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  svg { display: block; }
+  .ic { width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  .mono { font-family: var(--mono); }
+  .num { font-family: var(--num); font-variant-numeric: lining-nums tabular-nums; }
+  .nowrap { white-space: nowrap; }
+
+  /* ---------- Stage / navigation chrome ---------- */
+  .progress { position: fixed; top: 0; left: 0; right: 0; height: 3px; background: rgba(255,255,255,.08); z-index: 80; }
+  .progress span { display: block; height: 100%; width: 10%; background: linear-gradient(90deg, var(--amber), var(--yellow)); transition: width .3s ease; }
+  .viewport { position: fixed; inset: 0; overflow: hidden; background:
+    radial-gradient(900px 600px at 15% 10%, rgba(22, 95, 104, .28), transparent 62%),
+    radial-gradient(800px 600px at 88% 92%, rgba(217, 120, 63, .12), transparent 62%),
+    #061a21; }
+  .viewport::before { content: ""; position: absolute; inset: 0; opacity: .16; background-image: linear-gradient(rgba(255,255,255,.08) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,.08) 1px, transparent 1px); background-size: 64px 64px; mask-image: radial-gradient(ellipse at center, black, transparent 82%); }
+
+  .slide {
+    position: absolute; left: 50%; top: calc(50% - 16px);
+    width: 1600px; height: 900px;
+    transform: translate(-50%, -50%) scale(var(--scale, .85));
+    transform-origin: center center;
+    opacity: 0; visibility: hidden; pointer-events: none;
+    transition: opacity .32s ease, visibility .32s ease;
+    border-radius: 8px; overflow: hidden;
+    box-shadow: 0 34px 90px -24px rgba(0, 0, 0, .62), 0 0 0 1px rgba(255,255,255,.06);
+  }
+  .slide.is-active { opacity: 1; visibility: visible; pointer-events: auto; z-index: 2; }
+  .preload .slide { transition: none !important; }
+
+  .slide.light {
+    display: flex; flex-direction: column;
+    padding: 50px 76px 20px;
+    background:
+      radial-gradient(700px 420px at 98% -8%, rgba(42, 140, 130, .16), transparent 64%),
+      radial-gradient(560px 360px at -4% 108%, rgba(217, 120, 63, .12), transparent 64%),
+      linear-gradient(180deg, #fbf9f3 0%, #f5f0e5 100%);
+  }
+  .slide.light::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(rgba(15,70,82,.04) 1px, transparent 1px), linear-gradient(90deg, rgba(15,70,82,.04) 1px, transparent 1px);
+    background-size: 80px 80px;
+    mask-image: linear-gradient(180deg, rgba(0,0,0,.7), transparent 58%);
+  }
+  .slide.light::after {
+    content: ""; position: absolute; right: -150px; top: -170px; width: 440px; height: 440px;
+    border: 1px solid rgba(15,70,82,.08); border-radius: 50%;
+    box-shadow: 0 0 0 44px rgba(15,70,82,.025), 0 0 0 90px rgba(15,70,82,.018);
+    pointer-events: none;
+  }
+  .slide.dark {
+    display: flex; flex-direction: column;
+    padding: 46px 76px 30px;
+    color: #f8f5ec;
+    background:
+      radial-gradient(620px 500px at 88% 4%, rgba(240, 195, 106, .18), transparent 62%),
+      radial-gradient(760px 560px at 4% 104%, rgba(42, 140, 130, .28), transparent 66%),
+      linear-gradient(132deg, #07232d 0%, #0b3440 46%, #10505a 100%);
+  }
+  .slide.dark::before {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+    background-image: radial-gradient(rgba(255,255,255,.11) 1px, transparent 1px);
+    background-size: 26px 26px;
+    mask-image: linear-gradient(135deg, rgba(0,0,0,.55), transparent 58%);
+  }
+
+  .s-head { position: relative; z-index: 2; margin-bottom: 22px; flex-shrink: 0; }
+  .kicker { display: flex; align-items: center; gap: 11px; font-size: 15px; font-weight: 700; letter-spacing: .15em; color: var(--teal-2); margin-bottom: 11px; }
+  .kicker::before { content: ""; width: 28px; height: 2px; background: var(--amber); border-radius: 2px; }
+  .s-head h2 { font-family: var(--serif); font-size: 46px; line-height: 1.22; font-weight: 700; letter-spacing: .01em; color: var(--ink); }
+  .s-head .sub { margin-top: 9px; max-width: 1320px; font-size: 19px; line-height: 1.55; color: var(--muted); }
+  .s-body { position: relative; z-index: 2; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .s-foot { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--line); font-size: 13px; letter-spacing: .04em; color: var(--faint); flex-shrink: 0; }
+  .s-foot .foot-right { display: flex; align-items: center; gap: 18px; }
+  .s-foot .time-hint { color: var(--muted); }
+  .s-foot .pageno { font-family: var(--num); font-size: 15px; color: var(--teal); letter-spacing: .06em; }
+  .slide.dark .s-foot { border-top-color: rgba(255,255,255,.13); color: rgba(255,255,255,.52); }
+  .slide.dark .s-foot .time-hint { color: rgba(255,255,255,.55); }
+  .slide.dark .s-foot .pageno { color: var(--yellow); }
+
+  /* ---------- Shared pieces ---------- */
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 24px; box-shadow: 0 16px 36px -28px rgba(15,70,82,.4); }
+  .pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 999px; font-size: 13px; font-weight: 600; line-height: 1.2; white-space: nowrap; }
+  .pill.teal { color: var(--teal); background: var(--teal-soft); }
+  .pill.amber { color: var(--amber-deep); background: var(--amber-soft); }
+  .pill.slate { color: var(--slate); background: var(--slate-soft); }
+  .pill.dark { color: #f7f4ec; background: rgba(255,255,255,.11); border: 1px solid rgba(255,255,255,.14); }
+  .pill.solid-amber { color: #4a250e; background: linear-gradient(125deg, #e58a45, #f0c36a); }
+  .ic-box { display: grid; place-items: center; width: 42px; height: 42px; border-radius: 13px; font-size: 21px; flex-shrink: 0; }
+  .ic-box.teal { color: var(--teal); background: var(--teal-soft); }
+  .ic-box.amber { color: var(--amber-deep); background: var(--amber-soft); }
+  .ic-box.slate { color: var(--slate); background: var(--slate-soft); }
+
+  /* ---------- 01 Cover ---------- */
+  .cover { padding: 42px 76px 30px; }
+  .cover-art { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+  .cover-top { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; }
+  .brand { display: flex; align-items: center; gap: 12px; font-family: var(--serif); font-size: 22px; font-weight: 700; letter-spacing: .05em; color: #fffaf0; }
+  .brand em { font-family: var(--sans); font-style: normal; font-size: 12px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; color: rgba(255,255,255,.55); margin-left: 4px; }
+  .brand-mark { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 13px 13px 13px 4px; color: #40200b; background: linear-gradient(125deg, #e58a45, #f0c36a); box-shadow: 0 10px 24px -10px rgba(240,195,106,.7); font-size: 22px; }
+  .cover-tag { font-size: 14px; letter-spacing: .14em; color: rgba(255,255,255,.62); border: 1px solid rgba(255,255,255,.17); padding: 7px 14px; border-radius: 999px; background: rgba(255,255,255,.05); }
+  .cover-main { position: relative; z-index: 2; flex: 1; display: grid; grid-template-columns: 1.05fr .95fr; align-items: center; gap: 54px; padding: 14px 0 10px; }
+  .eyebrow { display: inline-flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 600; letter-spacing: .08em; color: var(--yellow); margin-bottom: 20px; }
+  .eyebrow::before { content: ""; width: 26px; height: 1px; background: var(--yellow); }
+  .cover h1 { font-family: var(--serif); font-size: 88px; line-height: 1.13; font-weight: 700; letter-spacing: .01em; color: #fdfbf5; text-shadow: 0 12px 40px rgba(0,0,0,.22); }
+  .cover h1 em { font-style: normal; color: var(--yellow); }
+  .cover-sub { margin-top: 26px; font-size: 23px; line-height: 1.65; color: rgba(247,244,236,.82); font-weight: 400; }
+  .cover-chips { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 30px; }
+  .cover-chips span { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px; border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06); font-size: 14px; color: rgba(255,255,255,.86); }
+  .cover-chips span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--yellow); }
+  .cover-board { position: relative; padding: 8px 0; }
+  .board-card { position: relative; border-radius: 28px; padding: 28px 30px 24px; background: linear-gradient(160deg, rgba(255,255,255,.12), rgba(255,255,255,.055)); border: 1px solid rgba(255,255,255,.17); box-shadow: 0 30px 60px -30px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.12); backdrop-filter: blur(10px); }
+  .board-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding-bottom: 20px; border-bottom: 1px solid rgba(255,255,255,.12); }
+  .board-head small { display: block; font-family: var(--mono); font-size: 11px; letter-spacing: .14em; color: rgba(255,255,255,.45); margin-bottom: 8px; }
+  .board-head h3 { font-family: var(--serif); font-size: 34px; font-weight: 700; color: #fffdf7; letter-spacing: .03em; }
+  .board-head p { margin-top: 6px; font-size: 15px; color: rgba(255,255,255,.62); }
+  .status-pill { display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; color: #49240d; background: linear-gradient(125deg, #e58a45, #f0c36a); white-space: nowrap; }
+  .status-pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: #7a3511; }
+  .board-steps { padding: 16px 0 12px; display: flex; flex-direction: column; gap: 4px; }
+  .bstep { position: relative; display: flex; align-items: center; gap: 14px; padding: 10px 0; }
+  .bstep:not(:last-child)::after { content: ""; position: absolute; left: 12px; top: 36px; bottom: -10px; width: 1px; background: rgba(255,255,255,.16); }
+  .bstep .dot { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; border: 1px solid rgba(255,255,255,.28); color: #0c3541; font-size: 14px; flex-shrink: 0; position: relative; z-index: 1; background: rgba(255,255,255,.05); }
+  .bstep.done .dot { background: var(--teal-3); border-color: var(--teal-3); color: #fff; }
+  .bstep.active .dot { background: var(--yellow); border-color: var(--yellow); box-shadow: 0 0 0 6px rgba(240,195,106,.14); }
+  .bstep b { display: block; font-size: 16px; font-weight: 600; color: rgba(255,255,255,.92); }
+  .bstep small { display: block; margin-top: 2px; font-size: 13px; color: rgba(255,255,255,.5); }
+  .bstep em { margin-left: auto; font-style: normal; font-family: var(--mono); font-size: 11px; letter-spacing: .06em; color: rgba(255,255,255,.42); border: 1px solid rgba(255,255,255,.13); border-radius: 999px; padding: 3px 8px; white-space: nowrap; }
+  .bstep.active em { color: var(--yellow); border-color: rgba(240,195,106,.35); }
+  .board-foot { display: flex; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.12); font-size: 12px; color: rgba(255,255,255,.48); }
+  .board-foot span { display: inline-flex; align-items: center; gap: 7px; }
+  .pulse { width: 6px; height: 6px; border-radius: 50%; background: #58c7a9; box-shadow: 0 0 0 4px rgba(88,199,169,.16); }
+  .float-badge { position: absolute; padding: 11px 15px; border-radius: 16px; background: #fffaf0; color: var(--ink); box-shadow: 0 18px 38px -18px rgba(0,0,0,.55); border: 1px solid rgba(255,255,255,.5); }
+  .float-badge b { display: block; font-family: var(--num); font-size: 24px; line-height: 1; color: var(--teal); }
+  .float-badge small { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); letter-spacing: .03em; white-space: nowrap; }
+  .float-badge.fb1 { left: -28px; top: -50px; transform: rotate(-3deg); }
+  .float-badge.fb2 { right: -18px; bottom: -48px; transform: rotate(2deg); }
+  .float-badge.fb2 b { color: var(--amber-deep); }
+  .cover-foot { position: relative; z-index: 2; display: flex; justify-content: space-between; align-items: center; padding-top: 18px; border-top: 1px solid rgba(255,255,255,.12); font-size: 13px; letter-spacing: .08em; color: rgba(255,255,255,.48); }
+
+  /* ---------- 02 Why ---------- */
+  .why-grid { flex: 1; display: grid; grid-template-columns: 1.06fr .94fr; gap: 26px; min-height: 0; }
+  .problem-grid { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 16px; min-height: 0; }
+  .problem-card { position: relative; padding: 24px 24px 20px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 14px 30px -26px rgba(15,70,82,.4); display: flex; flex-direction: column; overflow: hidden; }
+  .problem-card::after { content: attr(data-num); position: absolute; right: 18px; bottom: 4px; font-family: var(--num); font-size: 72px; line-height: 1; color: rgba(15,70,82,.055); pointer-events: none; }
+  .problem-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .problem-card h3 { font-family: var(--serif); font-size: 25px; font-weight: 700; margin-bottom: 8px; color: var(--ink); }
+  .problem-card p { font-size: 16.5px; line-height: 1.65; color: var(--muted); max-width: 92%; }
+  .answer-panel { position: relative; display: flex; flex-direction: column; padding: 30px 32px 26px; border-radius: 26px; color: #f8f5ec; background: linear-gradient(150deg, #0b3440 0%, #0f4652 55%, #1a666b 100%); box-shadow: 0 22px 46px -26px rgba(11,52,64,.7); overflow: hidden; }
+  .answer-panel::after { content: ""; position: absolute; right: -80px; top: -100px; width: 300px; height: 300px; border-radius: 50%; border: 1px solid rgba(255,255,255,.12); box-shadow: 0 0 0 34px rgba(255,255,255,.035), 0 0 0 70px rgba(255,255,255,.025); }
+  .answer-kicker { font-size: 13px; font-weight: 700; letter-spacing: .16em; color: var(--yellow); margin-bottom: 10px; }
+  .answer-panel h3 { position: relative; z-index: 1; font-family: var(--serif); font-size: 34px; line-height: 1.32; font-weight: 700; color: #fffdf7; margin-bottom: 20px; }
+  .answer-list { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 12px; flex: 1; }
+  .answer-item { display: flex; align-items: flex-start; gap: 13px; padding: 12px 14px; border-radius: 15px; background: rgba(255,255,255,.065); border: 1px solid rgba(255,255,255,.09); }
+  .answer-item .ai-ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 10px; background: rgba(240,195,106,.15); color: var(--yellow); font-size: 17px; flex-shrink: 0; margin-top: 1px; }
+  .answer-item b { display: block; font-size: 16.5px; font-weight: 600; color: #fffaf0; margin-bottom: 2px; }
+  .answer-item span { display: block; font-size: 14.5px; line-height: 1.5; color: rgba(255,255,255,.62); }
+  .answer-quote { position: relative; z-index: 1; margin-top: 18px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.13); font-family: var(--serif); font-size: 19px; line-height: 1.55; color: var(--yellow); }
+
+  /* ---------- 03 Architecture ---------- */
+  .flow-panel { padding: 22px 26px 20px; flex-shrink: 0; }
+  .flow-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
+  .flow-title { display: flex; align-items: center; gap: 10px; font-size: 15px; font-weight: 700; color: var(--teal); letter-spacing: .04em; }
+  .flow-title .ic { font-size: 18px; color: var(--amber); }
+  .legend { display: flex; align-items: center; gap: 14px; font-size: 12.5px; color: var(--muted); }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { width: 8px; height: 8px; border-radius: 3px; display: inline-block; }
+  .legend .lg-planner { background: var(--teal-3); }
+  .legend .lg-research { background: var(--amber); }
+  .legend .lg-validator { background: var(--slate); }
+  .legend .lg-save { background: #7a5a2b; }
+  .flow-row { display: flex; align-items: stretch; }
+  .fnode { flex: 1; min-width: 0; position: relative; padding: 13px 12px 12px; border-radius: 16px; background: #fbfaf5; border: 1px solid var(--line); border-top: 3px solid var(--teal-3); display: flex; flex-direction: column; gap: 4px; }
+  .fnode.research { border-top-color: var(--amber); }
+  .fnode.validator { border-top-color: var(--slate); }
+  .fnode.save { border-top-color: #8a6630; background: #fbf6ec; }
+  .fnode .fn-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-bottom: 2px; }
+  .fnode .fn-role { font-size: 10.5px; font-weight: 700; letter-spacing: .05em; color: var(--teal-2); white-space: nowrap; }
+  .fnode.research .fn-role { color: var(--amber-deep); }
+  .fnode.validator .fn-role { color: var(--slate); }
+  .fnode.save .fn-role { color: #7a5a2b; }
+  .fnode .fn-step { font-family: var(--num); font-size: 12px; color: var(--faint); }
+  .fnode b { font-family: var(--serif); font-size: 19px; line-height: 1.25; font-weight: 700; color: var(--ink); white-space: nowrap; }
+  .fnode code { font-family: var(--mono); font-size: 11px; color: var(--muted); background: rgba(15,70,82,.055); padding: 2px 5px; border-radius: 5px; align-self: flex-start; }
+  .fnode small { font-size: 12px; line-height: 1.4; color: var(--muted); }
+  .farrow { width: 25px; display: grid; place-items: center; color: var(--faint); font-size: 15px; flex-shrink: 0; }
+  .flow-branches { display: grid; grid-template-columns: .95fr 1.25fr 1.25fr; gap: 12px; margin-top: 14px; padding-top: 14px; border-top: 1px dashed var(--line); }
+  .branch { display: flex; align-items: flex-start; gap: 10px; padding: 10px 12px; border-radius: 13px; background: rgba(251,239,223,.6); border: 1px solid rgba(217,120,63,.2); }
+  .branch .b-ic { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: var(--amber-soft); color: var(--amber-deep); font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+  .branch b { display: block; font-size: 13.5px; color: var(--ink); font-weight: 700; margin-bottom: 2px; }
+  .branch span { display: block; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+  .agents-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 16px; }
+  .agent-card { position: relative; padding: 17px 20px 15px; border-radius: 20px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 12px 26px -24px rgba(15,70,82,.4); overflow: hidden; }
+  .agent-card::before { content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 4px; background: var(--teal-3); }
+  .agent-card.research::before { background: var(--amber); }
+  .agent-card.validator::before { background: var(--slate); }
+  .agent-head { display: flex; align-items: center; gap: 11px; margin-bottom: 9px; }
+  .agent-head .ic-box { width: 36px; height: 36px; border-radius: 11px; font-size: 18px; }
+  .agent-head h4 { font-family: var(--serif); font-size: 21px; font-weight: 700; line-height: 1.2; }
+  .agent-head small { display: block; margin-top: 2px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--faint); }
+  .agent-card p { font-size: 15px; line-height: 1.55; color: var(--muted); }
+  .agent-card .agent-bound { display: inline-flex; align-items: center; gap: 6px; margin-top: 9px; font-size: 12.5px; font-weight: 600; color: var(--teal-2); }
+  .agent-card.research .agent-bound { color: var(--amber-deep); }
+  .agent-card.validator .agent-bound { color: var(--slate); }
+  .state-strip { display: flex; align-items: center; gap: 12px; margin-top: 14px; padding: 10px 16px; border-radius: 14px; background: rgba(15,70,82,.055); border: 1px solid var(--line-soft); flex-shrink: 0; }
+  .state-strip b { font-size: 13px; color: var(--teal); white-space: nowrap; }
+  .state-fields { display: flex; flex-wrap: wrap; gap: 6px; flex: 1; }
+  .state-fields code { font-family: var(--mono); font-size: 12px; color: var(--ink-soft); background: rgba(255,255,255,.72); border: 1px solid var(--line-soft); border-radius: 6px; padding: 3px 7px; }
+  .state-note { font-size: 12px; color: var(--muted); white-space: nowrap; }
+  .arch-body { justify-content: space-between; }
+  .arch-body .agents-row, .arch-body .state-strip { margin-top: 0; }
+
+  /* ---------- 04 Reviewable ---------- */
+  .gate-grid { display: grid; grid-template-columns: 1fr 1.08fr 1fr; gap: 20px; flex: 1; min-height: 0; }
+  .gate-card { position: relative; display: flex; flex-direction: column; padding: 24px 24px 20px; border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 16px 34px -28px rgba(15,70,82,.42); overflow: hidden; }
+  .gate-card::after { content: attr(data-step); position: absolute; right: 18px; top: 12px; font-family: var(--num); font-size: 58px; line-height: 1; color: rgba(15,70,82,.06); }
+  .gate-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
+  .gate-head h3 { font-family: var(--serif); font-size: 25px; line-height: 1.2; font-weight: 700; }
+  .gate-head small { display: block; margin-top: 3px; font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--faint); }
+  .gate-lead { font-size: 15.5px; line-height: 1.55; color: var(--muted); margin-bottom: 14px; }
+  .evidence-box { border-radius: 15px; background: #0e3540; color: #eaf2ef; padding: 14px 15px; font-family: var(--mono); font-size: 12.5px; line-height: 1.8; margin-bottom: 13px; box-shadow: inset 0 1px 0 rgba(255,255,255,.08); }
+  .evidence-box .k { color: #8fc7c2; }
+  .evidence-box .s { color: #f0c36a; }
+  .evidence-box .b { color: #d7e5e2; }
+  .status-row { display: flex; gap: 7px; margin-bottom: 13px; }
+  .status-row .pill { font-size: 12px; padding: 4px 9px; }
+  .gate-list { display: flex; flex-direction: column; gap: 10px; }
+  .gate-list li { display: flex; align-items: flex-start; gap: 9px; font-size: 14.5px; line-height: 1.5; color: var(--ink-soft); list-style: none; }
+  .gate-list li .tick { display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-size: 11px; flex-shrink: 0; margin-top: 2px; }
+  .gate-card .card-note { margin-top: auto; padding-top: 13px; border-top: 1px solid var(--line-soft); font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .hard-rows { display: flex; flex-direction: column; gap: 9px; }
+  .hard-row { display: flex; align-items: flex-start; gap: 10px; padding: 10px 11px; border-radius: 13px; background: rgba(228,240,237,.5); border: 1px solid rgba(15,70,82,.07); }
+  .hard-row .hr-ic { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 9px; background: var(--card); color: var(--teal); font-size: 15px; flex-shrink: 0; box-shadow: 0 3px 8px -6px rgba(15,70,82,.4); }
+  .hard-row b { display: block; font-size: 14.5px; color: var(--ink); margin-bottom: 1px; }
+  .hard-row span { display: block; font-size: 13px; line-height: 1.45; color: var(--muted); }
+  .sem-flow { display: flex; align-items: center; gap: 7px; margin-top: 4px; padding: 11px 12px; border-radius: 13px; background: var(--slate-soft); font-size: 12.5px; color: var(--slate); font-weight: 600; flex-wrap: wrap; }
+  .sem-flow code { font-family: var(--mono); font-weight: 500; background: rgba(255,255,255,.7); border-radius: 5px; padding: 2px 5px; font-size: 11.5px; }
+  .sem-sample { margin-top: 12px; padding: 11px 13px; border-radius: 13px; background: #0e3540; color: #d7e5e2; font-family: var(--mono); font-size: 12px; line-height: 1.75; }
+  .sem-sample .k { color: #8fc7c2; }
+  .sem-sample .n { color: #f0c36a; }
+  .sem-sample .ok { color: #7bd0b7; }
+  .callout-row { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin-top: 16px; flex-shrink: 0; }
+  .callout { display: flex; align-items: flex-start; gap: 12px; padding: 14px 18px; border-radius: 16px; background: rgba(255,253,248,.86); border: 1px solid var(--line); border-left: 4px solid var(--amber); }
+  .callout.teal-line { border-left-color: var(--teal-3); }
+  .callout .ic { margin-top: 3px; font-size: 18px; color: var(--amber-deep); }
+  .callout.teal-line .ic { color: var(--teal-2); }
+  .callout b { display: block; font-size: 14.5px; color: var(--ink); margin-bottom: 2px; }
+  .callout > div > span { display: block; font-size: 13.5px; line-height: 1.5; color: var(--muted); }
+
+  /* ---------- 05 Tools / ReAct ---------- */
+  .tools-grid { flex: 1; display: grid; grid-template-columns: 1.13fr .87fr; gap: 22px; min-height: 0; }
+  .table-card { display: flex; flex-direction: column; padding: 22px 24px 18px; border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 16px 34px -28px rgba(15,70,82,.42); min-height: 0; }
+  .card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+  .card-head h3 { display: flex; align-items: center; gap: 9px; font-family: var(--serif); font-size: 23px; font-weight: 700; }
+  .card-head h3 .ic { color: var(--amber); font-size: 19px; }
+  .llm-table { width: 100%; border-collapse: collapse; }
+  .llm-table th { padding: 7px 8px; text-align: left; font-size: 11.5px; font-weight: 700; letter-spacing: .08em; color: var(--faint); border-bottom: 1px solid var(--line); white-space: nowrap; }
+  .llm-table td { padding: 9px 8px; vertical-align: top; border-bottom: 1px solid var(--line-soft); font-size: 13.5px; line-height: 1.48; color: var(--ink-soft); }
+  .llm-table tr:last-child td { border-bottom: 0; }
+  .llm-table td:first-child { width: 120px; }
+  .node-tag { display: inline-flex; align-items: center; padding: 4px 7px; border-radius: 7px; font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--teal); background: var(--teal-soft); white-space: nowrap; }
+  .node-tags { display: flex; gap: 3px; }
+  .table-principle { display: flex; align-items: flex-start; gap: 9px; margin-top: auto; padding: 10px 12px; border-radius: 12px; background: rgba(228,240,237,.55); border: 1px solid rgba(15,70,82,.08); font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .table-principle .ic { color: var(--teal-2); font-size: 15px; margin-top: 2px; flex-shrink: 0; }
+  .table-principle b { color: var(--ink-soft); }
+  .llm-table td:nth-child(2) b { color: var(--ink); font-weight: 600; }
+  .llm-table td:nth-child(2) .muted { display: block; color: var(--muted); font-size: 12.5px; margin-top: 1px; }
+  .llm-table td:nth-child(3) { color: var(--muted); font-size: 12.5px; }
+  .react-limit { margin-top: 10px; padding-top: 11px; border-top: 1px dashed var(--line); }
+  .limit-chips { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .limit-chip { display: inline-flex; align-items: baseline; gap: 5px; padding: 5px 10px; border-radius: 9px; background: var(--amber-soft); color: var(--amber-deep); font-size: 12px; font-weight: 600; }
+  .limit-chip b { font-family: var(--num); font-size: 16px; font-weight: 400; }
+  .limit-note { font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .limit-note b { color: var(--ink-soft); }
+  .mcp-panel { display: flex; flex-direction: column; padding: 24px 26px 20px; border-radius: 24px; color: #f8f5ec; background: linear-gradient(152deg, #0a303b 0%, #0f4652 58%, #1b676a 100%); box-shadow: 0 22px 44px -26px rgba(10,48,59,.75); overflow: hidden; position: relative; }
+  .mcp-panel::after { content: ""; position: absolute; right: -90px; bottom: -110px; width: 280px; height: 280px; border-radius: 50%; border: 1px solid rgba(255,255,255,.1); box-shadow: 0 0 0 34px rgba(255,255,255,.03), 0 0 0 70px rgba(255,255,255,.02); pointer-events: none; }
+  .mcp-panel h3 { position: relative; z-index: 1; font-family: var(--serif); font-size: 25px; line-height: 1.3; font-weight: 700; color: #fffdf7; margin-bottom: 4px; }
+  .mcp-panel .mcp-sub { position: relative; z-index: 1; font-size: 13px; color: rgba(255,255,255,.56); margin-bottom: 16px; }
+  .mcp-list { position: relative; z-index: 1; display: flex; flex-direction: column; gap: 10px; flex: 1; }
+  .mcp-item { display: flex; align-items: flex-start; gap: 11px; }
+  .mcp-num { display: grid; place-items: center; width: 24px; height: 24px; border-radius: 8px; background: rgba(240,195,106,.16); color: var(--yellow); font-family: var(--num); font-size: 13px; flex-shrink: 0; margin-top: 1px; }
+  .mcp-item b { display: block; font-size: 15px; font-weight: 600; color: #fffaf0; margin-bottom: 2px; }
+  .mcp-item span { display: block; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,.62); }
+  .mcp-item code { font-family: var(--mono); font-size: 11.5px; color: var(--yellow); background: rgba(255,255,255,.08); border-radius: 4px; padding: 1px 4px; }
+  .mcp-badges { position: relative; z-index: 1; display: flex; flex-wrap: wrap; gap: 7px; margin-top: 14px; padding-top: 13px; border-top: 1px solid rgba(255,255,255,.12); }
+  .mcp-badges span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.1); font-size: 11.5px; color: rgba(255,255,255,.78); }
+  .mcp-badges span::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--yellow); }
+
+  /* ---------- 06 Approval / recovery ---------- */
+  .write-panel { padding: 20px 24px 18px; flex-shrink: 0; }
+  .write-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+  .write-head h3 { display: flex; align-items: center; gap: 9px; font-family: var(--serif); font-size: 21px; font-weight: 700; }
+  .write-head h3 .ic { color: var(--teal-2); font-size: 18px; }
+  .lane { display: flex; align-items: center; gap: 9px; padding: 8px 0; }
+  .lane + .lane { border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 12px; }
+  .lane-label { width: 76px; flex-shrink: 0; font-size: 12px; font-weight: 700; letter-spacing: .04em; }
+  .lane.approve .lane-label { color: var(--teal-2); }
+  .lane.reject .lane-label { color: var(--amber-deep); }
+  .lane-steps { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
+  .lstep { flex: 1; min-width: 0; text-align: center; padding: 7px 8px; border-radius: 10px; background: var(--teal-soft); color: var(--teal); font-size: 12.5px; font-weight: 600; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .lane.reject .lstep { background: var(--amber-soft); color: var(--amber-deep); }
+  .lstep.dark { background: var(--teal); color: #fff; }
+  .lsep { color: var(--faint); font-size: 13px; flex-shrink: 0; }
+  .lane.reject .lsep { color: rgba(182,90,42,.55); }
+  .trust-grid { display: grid; grid-template-columns: 1.04fr 1fr .96fr; gap: 16px; flex: 1; min-height: 0; margin-top: 14px; }
+  .trust-card { display: flex; flex-direction: column; padding: 20px 21px 17px; border-radius: 21px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 14px 30px -26px rgba(15,70,82,.42); min-height: 0; }
+  .trust-card h4 { display: flex; align-items: center; gap: 8px; font-family: var(--serif); font-size: 20px; font-weight: 700; margin-bottom: 11px; }
+  .trust-card h4 .ic { color: var(--teal-2); font-size: 17px; }
+  .param-grid { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 11px; }
+  .param-grid code { font-family: var(--mono); font-size: 11.5px; color: var(--ink-soft); background: rgba(15,70,82,.055); border: 1px solid var(--line-soft); border-radius: 6px; padding: 3px 7px; }
+  .trust-card p { font-size: 13.5px; line-height: 1.55; color: var(--muted); }
+  .trust-card p b { color: var(--ink-soft); }
+  .trust-card .fine { margin-top: auto; padding-top: 9px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--muted); }
+  .eval-rules { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+  .eval-rules b { display: block; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--faint); margin-bottom: 6px; }
+  .eval-rules li { display: flex; align-items: flex-start; gap: 7px; list-style: none; font-size: 12.5px; line-height: 1.5; color: var(--muted); margin-bottom: 4px; }
+  .eval-rules li .tick { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-size: 9px; flex-shrink: 0; margin-top: 2px; }
+  .metric-label { margin-top: auto; padding-top: 12px; font-size: 10px; font-weight: 700; letter-spacing: .1em; color: var(--yellow); margin-bottom: 6px; }
+  .metric-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .metric-chips span { padding: 3px 8px; border-radius: 999px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.1); font-size: 11px; color: rgba(255,255,255,.78); }
+  .idem-row { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.48; color: var(--muted); margin-bottom: 7px; }
+  .idem-row .ic { color: var(--teal-2); font-size: 14px; margin-top: 3px; }
+  .idem-row b { color: var(--ink-soft); font-weight: 600; }
+  .hash-line { margin-top: auto; padding: 7px 9px; border-radius: 8px; background: #0e3540; color: #cfe5e1; font-family: var(--mono); font-size: 10.5px; line-height: 1.5; word-break: break-all; }
+  .hash-line span { color: var(--yellow); }
+  .files-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 10px; }
+  .file-chip { display: flex; align-items: center; gap: 6px; padding: 6px 7px; border-radius: 8px; background: rgba(15,70,82,.05); border: 1px solid var(--line-soft); font-family: var(--mono); font-size: 10.5px; color: var(--ink-soft); white-space: nowrap; overflow: hidden; }
+  .file-chip .ic { font-size: 12px; color: var(--amber-deep); flex-shrink: 0; }
+  .note-strip { display: flex; align-items: center; gap: 10px; margin-top: 13px; padding: 10px 16px; border-radius: 13px; background: rgba(15,70,82,.06); border: 1px solid var(--line-soft); font-size: 13.5px; color: var(--ink-soft); flex-shrink: 0; }
+  .note-strip .ic { color: var(--amber-deep); font-size: 16px; flex-shrink: 0; }
+  .note-strip b { color: var(--teal); }
+
+  /* ---------- 07 Real run ---------- */
+  .run-grid { flex: 1; display: grid; grid-template-columns: .8fr 1.2fr; gap: 22px; min-height: 0; }
+  .run-panel { display: flex; flex-direction: column; padding: 22px 24px 18px; border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 16px 34px -28px rgba(15,70,82,.42); min-height: 0; }
+  .run-panel .run-tag { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 700; letter-spacing: .08em; color: var(--amber-deep); margin-bottom: 9px; }
+  .run-panel .run-tag::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--amber); }
+  .run-panel h3 { font-family: var(--serif); font-size: 29px; font-weight: 700; line-height: 1.25; }
+  .run-panel .run-meta { margin-top: 5px; font-size: 14px; color: var(--muted); }
+  .run-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 15px 0 13px; }
+  .run-stat { padding: 10px 11px; border-radius: 12px; background: rgba(15,70,82,.045); border: 1px solid var(--line-soft); }
+  .run-stat b { display: block; font-family: var(--num); font-size: 24px; line-height: 1.05; color: var(--teal); }
+  .run-stat b em { font-style: normal; font-family: var(--sans); font-size: 13px; font-weight: 600; margin-left: 2px; }
+  .run-stat small { display: block; margin-top: 4px; font-size: 11.5px; color: var(--muted); }
+  .run-list { display: flex; flex-direction: column; gap: 7px; }
+  .run-list li { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; line-height: 1.48; color: var(--ink-soft); list-style: none; }
+  .run-list li .tick { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-size: 10px; flex-shrink: 0; margin-top: 2px; }
+  .run-hash { margin-top: 0; padding-top: 10px; border-top: 1px solid var(--line-soft); font-family: var(--mono); font-size: 10.5px; line-height: 1.5; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .run-hash span { color: var(--teal); }
+  .run-quote { display: flex; align-items: flex-start; gap: 8px; margin-top: auto; margin-bottom: 10px; padding: 11px 12px; border-radius: 12px; background: rgba(228,240,237,.55); border: 1px solid rgba(15,70,82,.08); font-size: 12.5px; line-height: 1.5; color: var(--muted); }
+  .run-quote .ic { color: var(--teal-2); font-size: 14px; margin-top: 2px; flex-shrink: 0; }
+  .run-quote b { color: var(--ink-soft); }
+  .run-badges { display: flex; flex-wrap: wrap; gap: 6px; padding-bottom: 10px; }
+  .run-badges span { display: inline-flex; align-items: center; gap: 5px; padding: 4px 9px; border-radius: 999px; background: var(--teal-soft); color: var(--teal); font-size: 11.5px; font-weight: 600; }
+  .run-badges span::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--teal-3); }
+  .ui-mock { display: flex; flex-direction: column; min-height: 0; }
+  .browser { flex: 1; display: flex; flex-direction: column; border-radius: 22px; overflow: hidden; background: #f2f4ef; border: 1px solid rgba(15,70,82,.16); box-shadow: 0 20px 44px -28px rgba(15,70,82,.5); min-height: 0; }
+  .browser-bar { display: flex; align-items: center; gap: 10px; padding: 10px 14px; background: #e8ede8; border-bottom: 1px solid rgba(15,70,82,.1); flex-shrink: 0; }
+  .browser-dots { display: flex; gap: 5px; }
+  .browser-dots i { width: 8px; height: 8px; border-radius: 50%; background: #cfd9d5; }
+  .browser-dots i:first-child { background: #e39a76; }
+  .browser-url { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 23px; border-radius: 7px; background: rgba(255,255,255,.72); font-size: 11px; color: var(--muted); }
+  .browser-url .ic { font-size: 11px; color: var(--teal-2); }
+  .ui-caption { font-size: 11.5px; color: var(--faint); margin-left: 4px; white-space: nowrap; }
+  .browser-body { flex: 1; display: grid; grid-template-columns: 1.04fr .96fr; gap: 14px; padding: 16px; background: linear-gradient(180deg, #f8f7f1, #eef3ee); min-height: 0; }
+  .ui-col { display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+  .ui-pass { display: flex; align-items: center; gap: 11px; padding: 12px 14px; border-radius: 14px; background: linear-gradient(120deg, #e4f2ed, #eef7f2); border: 1px solid rgba(42,140,130,.2); }
+  .ui-pass .pass-ic { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; background: var(--teal-3); color: #fff; font-size: 17px; flex-shrink: 0; }
+  .ui-pass h4 { font-family: var(--serif); font-size: 17px; font-weight: 700; color: var(--ink); }
+  .ui-pass p { font-size: 11.5px; color: var(--muted); margin-top: 1px; }
+  .ui-pass-stats { margin-left: auto; display: flex; gap: 10px; text-align: center; }
+  .ui-pass-stats b { display: block; font-family: var(--num); font-size: 17px; line-height: 1; color: var(--teal); }
+  .ui-pass-stats small { display: block; margin-top: 3px; font-size: 9px; color: var(--muted); white-space: nowrap; }
+  .ui-note { display: flex; align-items: flex-start; gap: 7px; padding: 8px 10px; border-radius: 10px; background: #fffdf8; border: 1px solid var(--line-soft); font-size: 11.5px; line-height: 1.45; color: var(--muted); }
+  .ui-note .ic { color: var(--amber); font-size: 13px; margin-top: 2px; flex-shrink: 0; }
+  .ui-approval { margin-top: auto; padding: 13px 14px; border-radius: 16px; background: #fffdf8; border: 1px solid rgba(217,120,63,.25); box-shadow: 0 12px 24px -18px rgba(182,90,42,.4); }
+  .ui-approval-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 9px; }
+  .ui-approval-head small { display: block; font-size: 10px; font-weight: 700; letter-spacing: .08em; color: var(--amber-deep); margin-bottom: 3px; }
+  .ui-approval-head h4 { font-family: var(--serif); font-size: 17px; font-weight: 700; line-height: 1.25; }
+  .ui-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; margin-bottom: 10px; }
+  .ui-field { display: flex; flex-direction: column; gap: 1px; padding: 5px 7px; border-radius: 7px; background: rgba(15,70,82,.04); }
+  .ui-field small { font-size: 9px; color: var(--faint); letter-spacing: .04em; }
+  .ui-field b { font-family: var(--mono); font-size: 10.5px; font-weight: 500; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ui-btn { display: flex; align-items: center; justify-content: center; gap: 5px; height: 29px; border-radius: 9px; font-size: 12px; font-weight: 600; }
+  .ui-btn.primary { background: var(--teal-2); color: #fff; }
+  .ui-btn.ghost { margin-top: 5px; background: var(--amber-soft); color: var(--amber-deep); border: 1px solid rgba(217,120,63,.2); }
+  .ui-package { display: flex; flex-direction: column; padding: 14px 14px 12px; border-radius: 16px; background: #fffdf8; border: 1px solid var(--line); flex: 1; min-height: 0; }
+  .ui-package-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 9px; }
+  .ui-package-head h4 { font-family: var(--serif); font-size: 18px; font-weight: 700; }
+  .ui-package-head p { margin-top: 2px; font-size: 10.5px; color: var(--muted); }
+  .ui-pkg-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin-bottom: 9px; }
+  .ui-pkg-meta div { padding: 6px 7px; border-radius: 8px; background: rgba(15,70,82,.04); border: 1px solid var(--line-soft); }
+  .ui-pkg-meta small { display: block; font-size: 8.5px; color: var(--faint); letter-spacing: .04em; }
+  .ui-pkg-meta b { display: block; margin-top: 1px; font-size: 11px; font-weight: 600; color: var(--ink-soft); }
+  .ui-files { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .ui-file { display: flex; align-items: center; gap: 6px; padding: 7px 8px; border-radius: 8px; background: rgba(15,70,82,.035); font-family: var(--mono); font-size: 10.5px; color: var(--ink-soft); }
+  .ui-file .ic { font-size: 12px; color: var(--amber-deep); flex-shrink: 0; }
+  .ui-file span { margin-left: auto; font-family: var(--sans); font-size: 9px; color: var(--faint); white-space: nowrap; }
+  .ui-verified { display: flex; align-items: center; gap: 6px; margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: var(--teal-2); font-weight: 600; }
+  .ui-verified .ic { font-size: 12px; }
+  .ui-pkg-note { margin-top: auto; padding: 8px 9px; border-radius: 8px; background: rgba(15,70,82,.035); font-size: 10px; line-height: 1.5; color: var(--muted); }
+  .ui-pkg-note b { color: var(--teal); font-weight: 600; }
+
+  /* ---------- 08 Evaluation design ---------- */
+  .eval-grid { flex: 1; display: grid; grid-template-columns: 1.05fr .95fr; gap: 20px; min-height: 0; }
+  .eval-card { display: flex; flex-direction: column; padding: 22px 24px 18px; border-radius: 24px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 16px 34px -28px rgba(15,70,82,.42); min-height: 0; }
+  .sample-list { display: flex; flex-direction: column; gap: 5px; margin-top: 2px; }
+  .sample-row { display: flex; align-items: center; gap: 9px; padding: 7px 9px; border-radius: 10px; background: rgba(15,70,82,.035); border: 1px solid var(--line-soft); border-left: 3px solid var(--teal-3); }
+  .sample-row.back { border-left-color: var(--amber); background: rgba(251,239,223,.42); }
+  .sample-row.neg { border-left-color: var(--slate); background: rgba(233,238,240,.55); }
+  .sample-id { flex: 0 0 78px; font-family: var(--mono); font-size: 10px; font-weight: 600; color: var(--teal); white-space: nowrap; }
+  .sample-row.back .sample-id { color: var(--amber-deep); }
+  .sample-row.neg .sample-id { color: var(--slate); }
+  .sample-main { flex: 1; min-width: 0; }
+  .sample-main b { display: block; font-size: 12.5px; line-height: 1.25; color: var(--ink); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sample-main span { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.3; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sample-layer { flex: 0 0 94px; text-align: center; padding: 3px 6px; border-radius: 999px; font-size: 10px; font-weight: 700; white-space: nowrap; color: var(--amber-deep); background: var(--amber-soft); border: 1px solid rgba(217,120,63,.14); }
+  .sample-layer.pass { color: var(--teal); background: var(--teal-soft); border-color: transparent; }
+  .sample-more { margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 11px; line-height: 1.55; color: var(--muted); }
+  .sample-more code { font-family: var(--mono); font-size: 10px; color: var(--ink-soft); background: rgba(15,70,82,.055); border-radius: 4px; padding: 1px 4px; }
+  .task-cells { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 4px 0 16px; }
+  .task-cell { display: flex; flex-direction: column; justify-content: space-between; height: 62px; padding: 8px 10px; border-radius: 12px; background: var(--teal-soft); border: 1px solid rgba(42,140,130,.18); }
+  .task-cell.back { background: var(--amber-soft); border-color: rgba(217,120,63,.2); }
+  .task-cell.neg { background: var(--slate-soft); border-color: rgba(68,93,102,.16); }
+  .task-cell b { font-family: var(--num); font-size: 16px; font-weight: 400; color: var(--teal); }
+  .task-cell.back b { color: var(--amber-deep); }
+  .task-cell.neg b { color: var(--slate); }
+  .task-cell small { font-size: 10px; color: var(--muted); white-space: nowrap; }
+  .cat-list { display: flex; flex-direction: column; gap: 10px; margin-top: 2px; }
+  .cat-row { display: flex; align-items: flex-start; gap: 11px; padding: 10px 12px; border-radius: 13px; background: rgba(15,70,82,.035); border: 1px solid var(--line-soft); }
+  .cat-row .cat-pill { display: inline-flex; align-items: center; justify-content: center; min-width: 70px; padding: 4px 8px; border-radius: 7px; font-size: 12px; font-weight: 700; color: var(--teal); background: var(--teal-soft); flex-shrink: 0; }
+  .cat-row.back .cat-pill { color: var(--amber-deep); background: var(--amber-soft); }
+  .cat-row.neg .cat-pill { color: var(--slate); background: var(--slate-soft); }
+  .cat-row b { display: block; font-size: 14px; color: var(--ink); margin-bottom: 1px; }
+  .cat-row span { display: block; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+  .eval-right { display: flex; flex-direction: column; gap: 14px; min-height: 0; }
+  .error-card { padding: 19px 22px 17px; border-radius: 22px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 14px 30px -26px rgba(15,70,82,.42); }
+  .error-card h3 { font-family: var(--serif); font-size: 21px; font-weight: 700; margin-bottom: 3px; }
+  .error-card .ec-sub { font-size: 12.5px; color: var(--muted); margin-bottom: 12px; }
+  .err-row { display: grid; grid-template-columns: 64px 1fr 22px; align-items: center; gap: 9px; margin-bottom: 7px; }
+  .err-row:last-child { margin-bottom: 0; }
+  .err-row .el { font-size: 12px; color: var(--ink-soft); font-weight: 600; }
+  .err-row .ebar { height: 8px; border-radius: 99px; background: rgba(15,70,82,.07); overflow: hidden; }
+  .err-row .ebar i { display: block; height: 100%; border-radius: 99px; background: linear-gradient(90deg, var(--teal-2), var(--teal-3)); }
+  .err-row.zero .ebar i { background: rgba(15,70,82,.15); }
+  .err-row .en { font-family: var(--num); font-size: 15px; color: var(--teal); text-align: right; }
+  .err-row.zero .en { color: var(--faint); }
+  .control-card { flex: 1; display: flex; flex-direction: column; padding: 18px 22px 16px; border-radius: 22px; background: linear-gradient(150deg, #0b3440, #0f4652 60%, #1a6469); color: #f8f5ec; box-shadow: 0 18px 36px -26px rgba(11,52,64,.7); }
+  .control-card h3 { font-family: var(--serif); font-size: 21px; font-weight: 700; margin-bottom: 10px; }
+  .control-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .control-item { padding: 8px 10px; border-radius: 11px; background: rgba(255,255,255,.065); border: 1px solid rgba(255,255,255,.09); }
+  .control-item small { display: block; font-size: 10px; letter-spacing: .08em; color: var(--yellow); margin-bottom: 2px; }
+  .control-item span { display: block; font-size: 12.5px; line-height: 1.45; color: rgba(255,255,255,.82); }
+  .control-foot { margin-top: 11px; padding-top: 9px; border-top: 1px solid rgba(255,255,255,.12); font-size: 12px; line-height: 1.45; color: rgba(255,255,255,.6); }
+
+  /* ---------- 09 Results ---------- */
+  .kpi-row { display: grid; grid-template-columns: 1.15fr 1fr 1fr 1.25fr; gap: 14px; flex-shrink: 0; }
+  .kpi { padding: 16px 18px 14px; border-radius: 19px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 12px 26px -24px rgba(15,70,82,.42); }
+  .kpi .k-label { font-size: 11.5px; font-weight: 700; letter-spacing: .08em; color: var(--faint); margin-bottom: 7px; }
+  .kpi .k-main { display: flex; align-items: baseline; gap: 7px; font-family: var(--num); line-height: 1; color: var(--teal); }
+  .kpi .k-main .before { font-size: 22px; color: var(--faint); }
+  .kpi .k-main .arrow { font-family: var(--sans); font-size: 16px; color: var(--amber); }
+  .kpi .k-main .after { font-size: 36px; }
+  .kpi .k-sub { margin-top: 7px; font-size: 12px; color: var(--muted); line-height: 1.35; }
+  .kpi.cost .k-main { font-size: 25px; gap: 4px; flex-wrap: wrap; }
+  .kpi.cost .k-main b { font-weight: 400; }
+  .kpi.cost .k-main span { font-family: var(--sans); font-size: 11px; color: var(--muted); margin-right: 5px; }
+  .cases-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 9px; flex-shrink: 0; }
+  .cases-head h3 { display: flex; align-items: center; gap: 8px; font-family: var(--serif); font-size: 19px; font-weight: 700; }
+  .cases-head h3 .ic { font-size: 16px; color: var(--amber); }
+  .cases-head span { font-size: 12px; color: var(--muted); }
+  .case-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 13px; flex: 1; min-height: 0; }
+  .case-card { display: flex; flex-direction: column; padding: 15px 16px 13px; border-radius: 19px; background: var(--card); border: 1px solid var(--line); box-shadow: 0 12px 26px -24px rgba(15,70,82,.42); min-height: 0; }
+  .case-top { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+  .case-id { font-family: var(--mono); font-size: 10.5px; color: var(--faint); }
+  .case-card h4 { font-family: var(--serif); font-size: 18px; line-height: 1.3; font-weight: 700; margin-bottom: 8px; }
+  .case-line { display: flex; align-items: flex-start; gap: 6px; font-size: 12.5px; line-height: 1.48; color: var(--muted); margin-bottom: 6px; }
+  .case-line b { flex-shrink: 0; font-size: 10px; font-weight: 700; padding: 2px 5px; border-radius: 4px; margin-top: 1px; }
+  .case-line.base b { color: var(--danger); background: rgba(180,85,63,.1); }
+  .case-line.fix b { color: var(--teal); background: var(--teal-soft); }
+  .case-line.fix { color: var(--ink-soft); }
+  .case-line.result b { color: var(--amber-deep); background: var(--amber-soft); }
+  .case-path { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 2px 0 9px; }
+  .case-path code { font-family: var(--mono); font-size: 9.5px; line-height: 1.2; padding: 3px 5px; border-radius: 5px; background: rgba(15,70,82,.055); color: var(--ink-soft); white-space: nowrap; }
+  .case-path code.hot { background: var(--teal-soft); color: var(--teal); }
+  .case-path i { font-style: normal; font-size: 10px; color: var(--faint); }
+  .case-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line-soft); font-size: 11px; color: var(--faint); white-space: nowrap; }
+  .case-foot b { color: var(--teal); font-weight: 700; }
+  .insight-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 13px; margin-top: 13px; flex-shrink: 0; }
+  .insight { display: flex; align-items: flex-start; gap: 10px; padding: 13px 15px; border-radius: 16px; background: rgba(255,253,248,.82); border: 1px solid var(--line); border-left: 3px solid var(--teal-3); }
+  .insight.amber { border-left-color: var(--amber); }
+  .insight.slate { border-left-color: var(--slate); }
+  .insight .in-ic { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 8px; background: var(--teal-soft); color: var(--teal); font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+  .insight.amber .in-ic { background: var(--amber-soft); color: var(--amber-deep); }
+  .insight.slate .in-ic { background: var(--slate-soft); color: var(--slate); }
+  .insight b { display: block; font-size: 13.5px; color: var(--ink); margin-bottom: 2px; }
+  .insight span { display: block; font-size: 12px; line-height: 1.48; color: var(--muted); }
+  .eval-footnote { display: flex; align-items: center; gap: 8px; margin-top: 11px; font-size: 12px; line-height: 1.4; color: var(--muted); flex-shrink: 0; }
+  .eval-footnote .ic { color: var(--amber-deep); font-size: 14px; flex-shrink: 0; }
+
+  /* ---------- 10 Team ---------- */
+  .team-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; flex: 1; min-height: 0; }
+  .team-card { display: flex; flex-direction: column; padding: 24px 22px 18px; border-radius: 23px; background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--teal-3); box-shadow: 0 16px 34px -28px rgba(15,70,82,.42); min-height: 0; }
+  .team-card.b { border-top-color: var(--amber); }
+  .team-card.c { border-top-color: var(--slate); }
+  .team-head { display: flex; align-items: center; gap: 11px; margin-bottom: 12px; }
+  .team-avatar { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 14px; background: var(--teal-soft); color: var(--teal); font-family: var(--serif); font-size: 23px; font-weight: 700; flex-shrink: 0; }
+  .team-card.b .team-avatar { background: var(--amber-soft); color: var(--amber-deep); }
+  .team-card.c .team-avatar { background: var(--slate-soft); color: var(--slate); }
+  .team-head h3 { font-family: var(--serif); font-size: 25px; line-height: 1.2; font-weight: 700; }
+  .team-head p { margin-top: 2px; font-size: 11px; font-weight: 700; letter-spacing: .08em; color: var(--faint); }
+  .team-role { display: inline-flex; align-self: flex-start; padding: 6px 11px; border-radius: 999px; font-size: 13px; font-weight: 700; color: var(--teal); background: var(--teal-soft); margin-bottom: 16px; }
+  .team-card.b .team-role { color: var(--amber-deep); background: var(--amber-soft); }
+  .team-card.c .team-role { color: var(--slate); background: var(--slate-soft); }
+  .team-block + .team-block { margin-top: 14px; }
+  .team-label { font-size: 11px; font-weight: 700; letter-spacing: .1em; color: var(--faint); margin-bottom: 7px; }
+  .team-duties { display: flex; flex-direction: column; gap: 9px; }
+  .team-duties li { display: flex; align-items: flex-start; gap: 8px; list-style: none; font-size: 14px; line-height: 1.55; color: var(--ink-soft); }
+  .team-duties li .tick { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; background: var(--teal-soft); color: var(--teal); font-size: 9px; flex-shrink: 0; margin-top: 3px; }
+  .team-card.b .team-duties li .tick { background: var(--amber-soft); color: var(--amber-deep); }
+  .team-card.c .team-duties li .tick { background: var(--slate-soft); color: var(--slate); }
+  .team-code { padding: 9px 10px; border-radius: 11px; background: #0e3540; color: #cfe5e1; font-family: var(--mono); font-size: 10px; line-height: 1.65; word-break: break-word; }
+  .team-code b { color: #f0c36a; font-weight: 500; }
+  .team-qa { display: flex; flex-direction: column; gap: 5px; }
+  .team-qa li { position: relative; padding-left: 13px; list-style: none; font-size: 12px; line-height: 1.45; color: var(--muted); }
+  .team-qa li::before { content: "Q"; position: absolute; left: 0; top: 0; font-family: var(--num); font-size: 10px; font-weight: 700; color: var(--amber); }
+  .team-output { display: flex; flex-direction: column; gap: 5px; }
+  .team-output li { position: relative; padding-left: 12px; list-style: none; font-size: 13px; line-height: 1.5; color: var(--muted); }
+  .team-output li::before { content: ""; position: absolute; left: 0; top: 8px; width: 4px; height: 4px; border-radius: 50%; background: var(--teal-3); }
+  .team-card.b .team-output li::before { background: var(--amber); }
+  .team-card.c .team-output li::before { background: var(--slate); }
+  .team-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+  .team-tags span { display: inline-flex; align-items: center; padding: 5px 10px; border-radius: 999px; font-family: var(--mono); font-size: 12px; font-weight: 600; color: var(--teal); background: var(--teal-soft); white-space: nowrap; }
+  .team-card.b .team-tags span { color: var(--amber-deep); background: var(--amber-soft); }
+  .team-card.c .team-tags span { color: var(--slate); background: var(--slate-soft); }
+  .team-answer { margin-top: auto; padding: 13px 14px; border-radius: 13px; background: rgba(15,70,82,.05); border: 1px solid var(--line-soft); }
+  .team-answer b { display: block; font-size: 13.5px; color: var(--ink); margin-bottom: 4px; }
+  .team-answer p { font-size: 13px; line-height: 1.58; color: var(--muted); }
+  .team-answer p em { font-style: normal; font-weight: 700; color: var(--teal-2); }
+  .team-card.b .team-answer p em { color: var(--amber-deep); }
+  .team-card.c .team-answer p em { color: var(--slate); }
+  .team-collab { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 13px; flex-shrink: 0; }
+  .collab-item { display: flex; align-items: center; gap: 9px; padding: 10px 13px; border-radius: 14px; background: rgba(255,253,248,.82); border: 1px solid var(--line); font-size: 12px; line-height: 1.45; color: var(--muted); }
+  .collab-item .ic { color: var(--amber-deep); font-size: 15px; flex-shrink: 0; }
+  .collab-item b { color: var(--ink); }
+
+  /* ---------- 11 Closing ---------- */
+  .end-main { position: relative; z-index: 2; flex: 1; display: grid; grid-template-columns: 1.04fr .96fr; gap: 46px; align-items: center; min-height: 0; padding: 6px 0 4px; }
+  .end-kicker { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 700; letter-spacing: .16em; color: var(--yellow); margin-bottom: 16px; }
+  .end-kicker::before { content: ""; width: 28px; height: 2px; background: var(--amber); }
+  .end-copy h2 { font-family: var(--serif); font-size: 58px; line-height: 1.22; font-weight: 700; color: #fffdf7; margin-bottom: 18px; }
+  .end-copy h2 em { font-style: normal; color: var(--yellow); }
+  .end-copy > p { font-size: 18px; line-height: 1.65; color: rgba(255,255,255,.68); margin-bottom: 22px; max-width: 690px; }
+  .summary-list { display: flex; flex-direction: column; gap: 10px; }
+  .summary-item { display: flex; align-items: flex-start; gap: 11px; padding: 11px 13px; border-radius: 14px; background: rgba(255,255,255,.06); border: 1px solid rgba(255,255,255,.1); }
+  .summary-item .si-ic { display: grid; place-items: center; width: 27px; height: 27px; border-radius: 9px; background: rgba(240,195,106,.16); color: var(--yellow); font-size: 14px; flex-shrink: 0; margin-top: 1px; }
+  .summary-item b { display: block; font-size: 14.5px; color: #fffaf0; margin-bottom: 2px; }
+  .summary-item span { display: block; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,.6); }
+  .roadmap { padding: 26px 28px 22px; border-radius: 26px; background: linear-gradient(160deg, rgba(255,255,255,.11), rgba(255,255,255,.045)); border: 1px solid rgba(255,255,255,.16); box-shadow: 0 26px 54px -30px rgba(0,0,0,.55); }
+  .roadmap h3 { display: flex; align-items: center; gap: 9px; font-family: var(--serif); font-size: 26px; font-weight: 700; color: #fffdf7; margin-bottom: 4px; }
+  .roadmap h3 .ic { color: var(--yellow); font-size: 21px; }
+  .roadmap .rm-sub { font-size: 13px; color: rgba(255,255,255,.5); margin-bottom: 16px; }
+  .rm-item { display: flex; align-items: flex-start; gap: 13px; padding: 12px 0; border-top: 1px solid rgba(255,255,255,.1); }
+  .rm-num { font-family: var(--num); font-size: 24px; line-height: 1; color: var(--yellow); width: 30px; flex-shrink: 0; }
+  .rm-item b { display: block; font-size: 16px; font-weight: 600; color: #fffaf0; margin-bottom: 3px; }
+  .rm-item span { display: block; font-size: 13px; line-height: 1.5; color: rgba(255,255,255,.6); }
+  .end-thanks { position: relative; z-index: 2; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; padding-top: 16px; border-top: 1px solid rgba(255,255,255,.13); flex-shrink: 0; }
+  .end-thanks .closing-line { font-family: var(--serif); font-size: 18px; letter-spacing: .05em; color: rgba(255,255,255,.62); }
+  .end-thanks .closing-line b { color: var(--yellow); font-weight: 400; }
+  .end-thanks .thanks { font-family: var(--serif); font-size: 31px; font-weight: 700; letter-spacing: .06em; color: #fffdf7; white-space: nowrap; }
+  .end-thanks .thanks em { font-style: normal; color: var(--yellow); }
+
+  /* ---------- Chrome: toolbar / outline / notes ---------- */
+  .toolbar { position: fixed; left: 50%; bottom: 14px; transform: translateX(-50%); z-index: 70; display: flex; align-items: center; gap: 4px; padding: 5px 7px; border-radius: 999px; background: rgba(8, 30, 37, .86); border: 1px solid rgba(255,255,255,.12); box-shadow: 0 14px 36px -12px rgba(0,0,0,.55); backdrop-filter: blur(14px); color: #f7f4ec; }
+  .toolbar button { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 50%; color: rgba(255,255,255,.72); font-size: 16px; transition: background .18s ease, color .18s ease; }
+  .toolbar button:hover { background: rgba(255,255,255,.1); color: #fff; }
+  .toolbar button:focus-visible { outline: 2px solid var(--yellow); outline-offset: 2px; }
+  .toolbar button.is-on { background: rgba(240,195,106,.18); color: var(--yellow); }
+  .toolbar .counter { min-width: 68px; padding: 0 4px; text-align: center; font-family: var(--num); font-size: 14px; letter-spacing: .05em; color: rgba(255,255,255,.8); white-space: nowrap; }
+  .toolbar .counter small { color: rgba(255,255,255,.38); font-size: 12px; }
+  .toolbar .sep { width: 1px; height: 18px; background: rgba(255,255,255,.14); margin: 0 3px; }
+  .outline { position: fixed; top: 0; right: 0; bottom: 0; width: 326px; z-index: 65; padding: 30px 22px 84px; background: rgba(7, 28, 35, .95); border-left: 1px solid rgba(255,255,255,.11); backdrop-filter: blur(16px); color: #f7f4ec; transform: translateX(100%); transition: transform .28s ease; overflow-y: auto; }
+  .outline.is-open { transform: translateX(0); }
+  .outline h3 { font-family: var(--serif); font-size: 20px; font-weight: 700; margin-bottom: 4px; }
+  .outline p { font-size: 12px; color: rgba(255,255,255,.45); margin-bottom: 16px; }
+  .outline-list { display: flex; flex-direction: column; gap: 4px; }
+  .outline-item { display: flex; align-items: center; gap: 11px; width: 100%; padding: 9px 10px; border-radius: 11px; text-align: left; color: rgba(255,255,255,.68); transition: background .18s ease, color .18s ease; }
+  .outline-item:hover { background: rgba(255,255,255,.07); color: #fff; }
+  .outline-item.is-current { background: rgba(240,195,106,.13); color: #fff; }
+  .outline-item .o-num { font-family: var(--num); font-size: 14px; color: rgba(255,255,255,.38); width: 20px; flex-shrink: 0; }
+  .outline-item.is-current .o-num { color: var(--yellow); }
+  .outline-item .o-title { flex: 1; font-size: 13.5px; line-height: 1.35; }
+  .outline-item .o-time { font-family: var(--num); font-size: 11px; color: rgba(255,255,255,.35); white-space: nowrap; }
+  .notes-drawer { position: fixed; left: 50%; bottom: 66px; transform: translate(-50%, 16px); width: min(1040px, calc(100vw - 40px)); z-index: 66; padding: 16px 20px 15px; border-radius: 18px; background: rgba(7, 28, 35, .94); border: 1px solid rgba(255,255,255,.13); box-shadow: 0 20px 50px -16px rgba(0,0,0,.6); backdrop-filter: blur(16px); color: #f7f4ec; opacity: 0; visibility: hidden; transition: opacity .22s ease, transform .22s ease, visibility .22s ease; }
+  .notes-drawer.is-open { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+  .notes-drawer .nd-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 6px; }
+  .notes-drawer .nd-head b { font-size: 13px; letter-spacing: .08em; color: var(--yellow); }
+  .notes-drawer .nd-head span { font-family: var(--num); font-size: 12px; color: rgba(255,255,255,.42); }
+  .notes-drawer p { font-size: 14px; line-height: 1.65; color: rgba(255,255,255,.82); }
+  .hint { position: fixed; left: 18px; bottom: 20px; z-index: 60; font-size: 11.5px; color: rgba(255,255,255,.32); letter-spacing: .03em; pointer-events: none; }
+  .hint kbd { font-family: var(--mono); font-size: 10.5px; color: rgba(255,255,255,.52); border: 1px solid rgba(255,255,255,.16); border-radius: 4px; padding: 1px 4px; }
+
+  @media (max-width: 900px) {
+    .hint { display: none; }
+    .toolbar { bottom: 8px; }
+    .outline { width: min(326px, 86vw); }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .slide, .outline, .notes-drawer, .progress span { transition: none !important; }
+  }
+
+  /* ---------- Print / PDF export ---------- */
+  @page { size: 1600px 900px; margin: 0; }
+  @media print {
+    html, body { width: 1600px; height: auto; overflow: visible; background: #fff; }
+    .progress, .toolbar, .outline, .notes-drawer, .hint, .viewport::before { display: none !important; }
+    .viewport { position: static; inset: auto; overflow: visible; background: none; }
+    .slide { position: relative; left: auto; top: auto; transform: none !important; opacity: 1 !important; visibility: visible !important; pointer-events: auto; display: flex !important; width: 1600px; height: 900px; border-radius: 0; box-shadow: none; break-after: page; page-break-after: always; }
+    .slide:last-child { break-after: auto; page-break-after: auto; }
+  }
+</style>
+</head>
+<body>
+
+<svg aria-hidden="true" style="position:absolute;width:0;height:0;overflow:hidden">
+  <symbol id="i-compass" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m15.5 8.5-2 5-5 2 2-5z"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.6 3 8.2 7 10 4-1.8 7-5.4 7-10V6z"/><path d="m9 12 2.2 2.2L15.2 10"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="18" r="2"/><circle cx="18" cy="6" r="2"/><path d="M8 18h4a3 3 0 0 0 3-3V9a3 3 0 0 1 3-3"/></symbol>
+  <symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7" ry="3"/><path d="M5 5.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6M5 11.5v6c0 1.7 3.1 3 7 3s7-1.3 7-3v-6"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 3 20h18z"/><path d="M12 9v5M12 17h.01"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z"/><path d="M19 16l.8 2.2L22 19l-2.2.8L19 22l-.8-2.2L16 19l2.2-.8z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1.5"/><rect x="14" y="4" width="6" height="6" rx="1.5"/><rect x="4" y="14" width="6" height="6" rx="1.5"/><rect x="14" y="14" width="6" height="6" rx="1.5"/></symbol>
+  <symbol id="i-note" viewBox="0 0 24 24"><path d="M5 5h14v11l-4 4H5z"/><path d="M15 20v-4h4M8 10h8M8 14h5"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5"/></symbol>
+  <symbol id="i-left" viewBox="0 0 24 24"><path d="m14 6-6 6 6 6"/></symbol>
+  <symbol id="i-right" viewBox="0 0 24 24"><path d="m10 6 6 6-6 6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01"/></symbol>
+</svg>
+
+<div class="progress"><span id="progressBar"></span></div>
+
+<main class="viewport" id="viewport">
+
+  <!-- ================= 01 COVER ================= -->
+  <section class="slide dark cover is-active" data-title="封面：可复核的旅行规划 Agent" data-time="0:30" data-notes="开场 30 秒：先给出项目定位——不是让模型“看起来会规划”，而是让旅行事实可追溯、硬约束可计算、副作用可审批、失败可恢复。右侧用一张从上海到杭州的真实回归旅程卡，预告后面要展开的主链路、真实运行和评估结果。">
+    <svg class="cover-art" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <defs>
+        <radialGradient id="sunGlow" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="#f6cf80" stop-opacity=".95"/><stop offset="100%" stop-color="#e58a45" stop-opacity=".1"/></radialGradient>
+        <linearGradient id="routeLine" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f0c36a" stop-opacity=".05"/><stop offset="50%" stop-color="#f0c36a" stop-opacity=".55"/><stop offset="100%" stop-color="#f0c36a" stop-opacity=".08"/></linearGradient>
+      </defs>
+      <circle cx="1330" cy="120" r="235" fill="url(#sunGlow)" opacity=".8"/>
+      <circle cx="1330" cy="120" r="176" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="1"/>
+      <circle cx="1330" cy="120" r="248" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="1"/>
+      <path d="M-80 720 C 160 600 340 690 540 600 S 900 520 1130 610 S 1460 700 1700 560" fill="none" stroke="rgba(255,255,255,.07)" stroke-width="1.5"/>
+      <path d="M-80 790 C 190 680 400 760 610 670 S 960 600 1200 690 S 1500 760 1720 650" fill="none" stroke="rgba(255,255,255,.05)" stroke-width="1.5"/>
+      <path d="M-40 860 C 220 780 430 840 650 770 S 1000 700 1240 780 S 1540 840 1740 760" fill="none" stroke="rgba(255,255,255,.045)" stroke-width="1.5"/>
+      <path d="M-60 510 C 190 430 350 500 560 420 S 920 340 1160 430 S 1460 500 1700 400" fill="none" stroke="rgba(255,255,255,.045)" stroke-width="1.5"/>
+      <path d="M60 640 C 260 590 420 650 600 590 S 940 520 1180 610" fill="none" stroke="url(#routeLine)" stroke-width="2" stroke-dasharray="4 11" stroke-linecap="round"/>
+      <circle cx="62" cy="638" r="6" fill="#f0c36a"/><circle cx="62" cy="638" r="13" fill="none" stroke="rgba(240,195,106,.35)"/>
+      <circle cx="1180" cy="608" r="5" fill="#f0c36a"/><circle cx="1180" cy="608" r="12" fill="none" stroke="rgba(240,195,106,.3)"/>
+      <g opacity=".55" transform="translate(1470 720) rotate(14)">
+        <circle r="42" fill="none" stroke="rgba(255,255,255,.22)"/>
+        <path d="M0 -34 8 -7 34 0 8 7 0 34 -8 7 -34 0 -8 -7Z" fill="none" stroke="rgba(255,255,255,.25)"/>
+        <path d="M0 -34 8 -7 0 0Z" fill="rgba(240,195,106,.55)"/>
+      </g>
+    </svg>
+    <header class="cover-top">
+      <div class="brand"><span class="brand-mark"><svg class="ic"><use href="#i-compass"/></svg></span><span>行迹 <em>Travel Agent</em></span></div>
+      <span class="cover-tag">项目答辩 · 2026.12</span>
+    </header>
+    <div class="cover-main">
+      <div class="cover-copy">
+        <div class="eyebrow">基于 LangGraph 的多 Agent 旅行规划系统</div>
+        <h1>可复核的<br><em>旅行规划</em> Agent</h1>
+        <p class="cover-sub">让旅行事实可追溯、硬约束可计算、<br>副作用可审批、失败可恢复。</p>
+        <div class="cover-chips"><span>3 个 Agent 协作</span><span>5 类 MCP 数据源</span><span>8 文件交付包</span></div>
+      </div>
+      <div class="cover-board">
+        <div class="board-card">
+          <div class="board-head">
+            <div><small>TRIP DOSSIER · 01</small><h3>上海 → 杭州</h3><p>2 天 · 2 人 · 预算 ¥3,000</p></div>
+            <span class="status-pill">待审批</span>
+          </div>
+          <div class="board-steps">
+            <div class="bstep done"><span class="dot"><svg class="ic"><use href="#i-check"/></svg></span><div><b>需求澄清</b><small>上海 → 杭州 · 2 天 · 2 人 · 自然风光</small></div><em>Planner</em></div>
+            <div class="bstep done"><span class="dot"><svg class="ic"><use href="#i-check"/></svg></span><div><b>并行查数</b><small>12306 · 高德 · 飞猪 · Trip.com · Tavily</small></div><em>Research</em></div>
+            <div class="bstep done"><span class="dot"><svg class="ic"><use href="#i-check"/></svg></span><div><b>独立校验</b><small>hard_errors = 0 · warnings = 6</small></div><em>Validator</em></div>
+            <div class="bstep active"><span class="dot"></span><div><b>等待你的审批</b><small>save-itinerary · revision 1</small></div><em>interrupt</em></div>
+            <div class="bstep"><span class="dot"></span><div><b>原子写入交付包</b><small>8 个文件 · SHA-256 manifest</small></div><em>save</em></div>
+          </div>
+          <div class="board-foot"><span><i class="pulse"></i>SQLite Checkpoint 已保存</span><span>content_hash · sha256:034e93dd…</span></div>
+        </div>
+        <div class="float-badge fb1"><b>12 / 12</b><small>固定评估集完成</small></div>
+        <div class="float-badge fb2"><b>0</b><small>重复工具调用</small></div>
+      </div>
+    </div>
+    <footer class="cover-foot"><span>Planner · Research · Validator + 确定性服务</span><span>LangGraph · FastAPI · Vue 3 · MCP</span></footer>
+  </section>
+
+  <!-- ================= 02 WHY ================= -->
+  <section class="slide light" data-title="选题与目标：为什么需要“可复核”" data-time="1:00" data-notes="这一页讲“为什么”。旅行规划有四个实际痛点：信息分散、模型容易编造实时信息、硬约束容易漏、写入没有边界。我们的答案不是加更多 Agent，而是把证据、确定性校验、审批和恢复放进主流程。这里可以强调一句：目标不是让模型看起来会规划，而是让结果可验证、过程可复盘。">
+    <header class="s-head">
+      <div class="kicker">01 · 选题与目标</div>
+      <h2>为什么不是“聊天式行程生成器”？</h2>
+      <p class="sub">旅行规划真正难的不是写出漂亮文案，而是让每个事实与每次写入都可复核。</p>
+    </header>
+    <div class="s-body">
+      <div class="why-grid">
+        <div class="problem-grid">
+          <article class="problem-card" data-num="01">
+            <div class="problem-top"><span class="ic-box amber"><svg class="ic"><use href="#i-layers"/></svg></span><span class="pill slate">信息源</span></div>
+            <h3>信息分散</h3>
+            <p>交通、天气、POI、酒店、攻略分散在 5 类数据源，人工核对成本高、时效难判断。</p>
+          </article>
+          <article class="problem-card" data-num="02">
+            <div class="problem-top"><span class="ic-box teal"><svg class="ic"><use href="#i-alert"/></svg></span><span class="pill amber">真实性</span></div>
+            <h3>模型会“编”</h3>
+            <p>价格、余票、营业时间只靠模型记忆补全，很容易得到“看起来合理”的假事实。</p>
+          </article>
+          <article class="problem-card" data-num="03">
+            <div class="problem-top"><span class="ic-box teal"><svg class="ic"><use href="#i-route"/></svg></span><span class="pill slate">硬约束</span></div>
+            <h3>约束易漏</h3>
+            <p>预算超支、营业时间冲突、路线时间不够，需要确定性代码逐项把关，而不是靠语义感觉。</p>
+          </article>
+          <article class="problem-card" data-num="04">
+            <div class="problem-top"><span class="ic-box amber"><svg class="ic"><use href="#i-lock"/></svg></span><span class="pill amber">副作用</span></div>
+            <h3>写入无边界</h3>
+            <p>没有审批、幂等与恢复，重试、驳回或进程重启都可能带来重复写入与不可追溯。</p>
+          </article>
+        </div>
+        <aside class="answer-panel">
+          <div class="answer-kicker">我们的答案</div>
+          <h3>把 Agent 放进<br>可复核的流程里</h3>
+          <div class="answer-list">
+            <div class="answer-item"><span class="ai-ic"><svg class="ic"><use href="#i-search"/></svg></span><div><b>事实带证据</b><span>来源、抓取时间、状态、查询参数与跳转链接</span></div></div>
+            <div class="answer-item"><span class="ai-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div><b>硬约束可计算</b><span>预算、排程、时间冲突、证据与链接由代码检查</span></div></div>
+            <div class="answer-item"><span class="ai-ic"><svg class="ic"><use href="#i-lock"/></svg></span><div><b>副作用前审批</b><span>结构化写参数绑定 revision，批准前不执行写工具</span></div></div>
+            <div class="answer-item"><span class="ai-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div><b>失败可恢复</b><span>SQLite 检查点 + 幂等 + 审计，支持跨进程恢复</span></div></div>
+          </div>
+          <p class="answer-quote">“目标不是让模型看起来会规划，<br>而是让结果可验证、过程可复盘。”</p>
+        </aside>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 1:00</span><span class="pageno">02 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 03 ARCHITECTURE ================= -->
+  <section class="slide light" data-title="系统架构：3 个 Agent + 1 条确定性主链路" data-time="1:25" data-notes="这一页讲“怎么做”。主链路是 clarify → research → plan → enrich → validate → approval → save。三个 Agent 的边界是：Planner 负责澄清、计划、生成和修复；Research 按计划并行查数；Validator 独立审查但不改行程。硬约束最终由确定性服务决定。注意两条回边：校验失败进 repair 定向补查或重排；审批驳回也进 repair。修复达到上限就附风险提示放行到人工审批，不阻塞。">
+    <header class="s-head">
+      <div class="kicker">02 · 系统架构</div>
+      <h2>3 个 Agent + 1 条确定性主链路</h2>
+      <p class="sub">Planner 负责编排与生成，Research 负责并行查数，Validator 独立审查；条件边控制修复与审批回边。</p>
+    </header>
+    <div class="s-body arch-body">
+      <div class="flow-panel panel">
+        <div class="flow-head">
+          <div class="flow-title"><svg class="ic"><use href="#i-route"/></svg>LangGraph 主图 · 核心 7 步</div>
+          <div class="legend">
+            <span><i class="lg-planner"></i>Planner</span>
+            <span><i class="lg-research"></i>Research</span>
+            <span><i class="lg-validator"></i>Validator / 确定性</span>
+            <span><i class="lg-save"></i>写工具</span>
+          </div>
+        </div>
+        <div class="flow-row">
+          <div class="fnode"><div class="fn-top"><span class="fn-role">Planner</span><span class="fn-step">01</span></div><b>需求澄清</b><code>clarify</code><small>抽取约束 / 信息缺失时 interrupt</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode research"><div class="fn-top"><span class="fn-role">Research</span><span class="fn-step">02</span></div><b>并行查数</b><code>research</code><small>确定性工具 + 可选 ReAct 补缺口</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode"><div class="fn-top"><span class="fn-role">Planner</span><span class="fn-step">03</span></div><b>行程生成</b><code>plan</code><small>选候选 / 排程 / 预算 / 定向修复</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode"><div class="fn-top"><span class="fn-role">确定性增强</span><span class="fn-step">04</span></div><b>高德增强</b><code>enrich</code><small>坐标 / 路线 / 链接 / 雨天备选 / 估算</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode validator"><div class="fn-top"><span class="fn-role">Validator</span><span class="fn-step">05</span></div><b>独立校验</b><code>validate</code><small>语义审查 + 确定性硬约束</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode validator"><div class="fn-top"><span class="fn-role">人工</span><span class="fn-step">06</span></div><b>用户审批</b><code>approval</code><small>interrupt · 展示结构化写参数</small></div>
+          <div class="farrow"><svg class="ic"><use href="#i-right"/></svg></div>
+          <div class="fnode save"><div class="fn-top"><span class="fn-role">写工具</span><span class="fn-step">07</span></div><b>原子写包</b><code>save</code><small>save-itinerary · 8 文件交付包</small></div>
+        </div>
+        <div class="flow-branches">
+          <div class="branch"><span class="b-ic"><svg class="ic"><use href="#i-alert"/></svg></span><div><b>clarify → ask_clarification</b><span>信息缺失时 interrupt 等用户回答；恢复后继续澄清</span></div></div>
+          <div class="branch"><span class="b-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div><b>validate → repair → research / plan</b><span>NEEDS_REPAIR 定向补查或重排；达修复上限附风险提示放行人工审批</span></div></div>
+          <div class="branch"><span class="b-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div><b>approval → repair（reject）</b><span>驳回反馈写入状态，生成新 revision；最多 2 轮审批</span></div></div>
+        </div>
+      </div>
+
+      <div class="agents-row">
+        <article class="agent-card">
+          <div class="agent-head"><span class="ic-box teal"><svg class="ic"><use href="#i-spark"/></svg></span><div><h4>Planner Agent</h4><small>ORCHESTRATE &amp; GENERATE</small></div></div>
+          <p>需求澄清、查询计划、行程/预算/排程生成；校验失败或用户驳回后做定向修复。</p>
+          <span class="agent-bound"><svg class="ic"><use href="#i-check"/></svg>不能自验自批，修复受上限约束</span>
+        </article>
+        <article class="agent-card research">
+          <div class="agent-head"><span class="ic-box amber"><svg class="ic"><use href="#i-search"/></svg></span><div><h4>Research Agent</h4><small>RETRIEVE &amp; NORMALIZE</small></div></div>
+          <p>按计划并行调用 MCP 工具，统一归一化为带证据的事实；缺口时受控 ReAct 补查。</p>
+          <span class="agent-bound"><svg class="ic"><use href="#i-check"/></svg>只读工具白名单，不编造缺失结果</span>
+        </article>
+        <article class="agent-card validator">
+          <div class="agent-head"><span class="ic-box slate"><svg class="ic"><use href="#i-shield"/></svg></span><div><h4>Validator Agent</h4><small>REVIEW &amp; LOCATE</small></div></div>
+          <p>语义审查 + 调用确定性校验，输出硬错误、提醒与可定位的修复 gaps。</p>
+          <span class="agent-bound"><svg class="ic"><use href="#i-check"/></svg>只审查定位，不直接修改行程</span>
+        </article>
+      </div>
+
+      <div class="state-strip">
+        <b>ParentState · 8 个顶层字段</b>
+        <div class="state-fields"><code>request</code><code>research_task</code><code>evidence</code><code>candidates</code><code>itinerary</code><code>validation</code><code>approval</code><code>runtime</code></div>
+        <span class="state-note">SQLite Checkpointer · 跨进程恢复</span>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 1:25</span><span class="pageno">03 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 04 REVIEWABLE ================= -->
+  <section class="slide light" data-title="可复核：证据链 × 确定性门槛 × 语义审查" data-time="1:10" data-notes="这一页讲“为什么可信”。三层：第一层证据链，每个事实都有来源、时间、状态和链接；第二层确定性门槛，预算、排程、证据、链接全部由代码检查；第三层独立语义审查，只做审查和定位，不改行程。重点强调两个口径：预算的 total 只算已确认费用，估算进入 reference_total 并明确标注；自动修复最多 1 次，达到上限不阻塞，附风险提示放行到人工审批。">
+    <header class="s-head">
+      <div class="kicker">03 · 关键设计 / 可复核</div>
+      <h2>证据链 × 确定性门槛 × 独立语义审查</h2>
+      <p class="sub">LLM 负责理解与审查，最终硬约束由代码决定；查不到就标记「待确认」或「估算」，不编造实时信息。</p>
+    </header>
+    <div class="s-body">
+      <div class="gate-grid">
+        <article class="gate-card" data-step="01">
+          <div class="gate-head"><span class="ic-box teal"><svg class="ic"><use href="#i-search"/></svg></span><div><h3>证据链</h3><small>EVIDENCE FIRST</small></div></div>
+          <p class="gate-lead">每个事实都能回溯到来源与抓取时刻，状态明确区分“确认 / 估算 / 待确认”。</p>
+          <div class="evidence-box">
+            <div><span class="k">capability</span>: <span class="s">"poi"</span></div>
+            <div><span class="k">provider</span>: <span class="s">"amap"</span> · <span class="k">status</span>: <span class="s">"confirmed"</span></div>
+            <div><span class="k">fetched_at</span>: <span class="b">"2026-12-18T07:42:10Z"</span></div>
+            <div><span class="k">source_url</span>: <span class="b">"https://…"</span></div>
+            <div><span class="k">raw_hash</span>: <span class="b">"sha256:8c1f…"</span></div>
+          </div>
+          <div class="status-row"><span class="pill teal">已确认</span><span class="pill amber">估算</span><span class="pill slate">待确认</span></div>
+          <ul class="gate-list">
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>证据统一携带 query、fetched_at、ttl、source_url、action_url 与 raw_hash</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>未知费用显示「待确认」，有参考价则进入估算并保留来源</span></li>
+          </ul>
+          <div class="card-note">证据不足不是“默认值”，而是显式的状态与缺口。</div>
+        </article>
+
+        <article class="gate-card" data-step="02">
+          <div class="gate-head"><span class="ic-box amber"><svg class="ic"><use href="#i-shield"/></svg></span><div><h3>确定性门槛</h3><small>HARD CONSTRAINTS IN CODE</small></div></div>
+          <p class="gate-lead">最终通过与否不交给 LLM：四类硬约束由纯函数逐项检查，可单测、可复核。</p>
+          <div class="hard-rows">
+            <div class="hard-row"><span class="hr-ic"><svg class="ic"><use href="#i-db"/></svg></span><div><b>预算</b><span>Decimal 半入舍入；已确认费用 total vs 参考费用 reference_total</span></div></div>
+            <div class="hard-row"><span class="hr-ic"><svg class="ic"><use href="#i-clock"/></svg></span><div><b>排程</b><span>营业时间、入场缓冲、时间冲突、交通衔接与返程缓冲</span></div></div>
+            <div class="hard-row"><span class="hr-ic"><svg class="ic"><use href="#i-layers"/></svg></span><div><b>证据</b><span>缺失 / 过期 / 状态不明 / 跨城交通缺口，输出具体 EvidenceGap</span></div></div>
+            <div class="hard-row"><span class="hr-ic"><svg class="ic"><use href="#i-lock"/></svg></span><div><b>链接</b><span>HTTPS 来源校验、预订域名白名单、高德唤端链接转换</span></div></div>
+          </div>
+          <div class="card-note">确定性校验报告 = 硬错误 + 提醒 + 修复定位，前端审批页逐项展示。</div>
+        </article>
+
+        <article class="gate-card" data-step="03">
+          <div class="gate-head"><span class="ic-box slate"><svg class="ic"><use href="#i-spark"/></svg></span><div><h3>独立语义审查</h3><small>VALIDATOR AGENT</small></div></div>
+          <p class="gate-lead">Validator 结合证据摘要做语义一致性检查，发现矛盾与可执行性提醒。</p>
+          <ul class="gate-list">
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span><b>固定 1 次</b>结构化 LLM 语义审查（可选）；模型失败时回退确定性校验</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>对照逐日天气、行程项与证据摘要，过滤与证据矛盾的误报</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>只输出问题与定位，不直接修改行程</span></li>
+          </ul>
+          <div class="sem-flow"><span>输出</span><code>gaps</code><span>+</span><code>修复定位</code><span>→</span><code>repair</code></div>
+          <div class="sem-sample">
+            <div><span class="k">"hard_errors"</span>: <span class="n">0</span> · <span class="k">"warnings"</span>: <span class="n">6</span></div>
+            <div><span class="k">"gaps"</span>: [] · <span class="ok">"verdict": "pass"</span></div>
+          </div>
+          <div class="card-note">“审查”与“修复”分离：Validator 发现问题，Planner 在约束下修复。</div>
+        </article>
+      </div>
+
+      <div class="callout-row">
+        <div class="callout">
+          <svg class="ic"><use href="#i-db"/></svg>
+          <div><b>预算口径：确认价与估算分开</b><span><span class="mono">total</span> 只统计已确认费用；<span class="mono">reference_total</span> 含估算并明确标注，不把估算当确认价。</span></div>
+        </div>
+        <div class="callout teal-line">
+          <svg class="ic"><use href="#i-refresh"/></svg>
+          <div><b>修复上限：不无限循环，也不阻塞用户</b><span>自动修复最多 1 次；达到上限后附风险提示放行到人工审批，由用户基于具体问题决定。</span></div>
+        </div>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 1:10</span><span class="pageno">04 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 05 TOOLS / REACT ================= -->
+  <section class="slide light" data-title="受控工具：把 LLM 与 MCP 放进有边界的循环" data-time="1:05" data-notes="这一页回应两个常见问题：LLM 在哪些节点调用？工具怎么保证稳定？左侧表说明：clarify 和 validate 各最多 1 次结构化 LLM；research 和 enrich 是确定性工具流程加可选 ReAct 补缺口；plan 首次纯确定性，只有修复模式才跑预查询 + ReAct + 固定 1 次 RepairProposal。ReAct 有 5 步、8 次工具、60 秒的硬上限，只允许只读 MCP 原生工具，save-itinerary 永不暴露。右侧讲 MCP 工程化：持久会话、并发发现、冷却重试、熔断、诊断，以及清理无调用路径的工具。">
+    <header class="s-head">
+      <div class="kicker">04 · 关键设计 / 受控执行</div>
+      <h2>把 LLM 与 MCP 放进有边界的循环</h2>
+      <p class="sub">业务查询只读；ReAct 只用于证据缺口补查与定向修复，步数、工具次数、超时都有硬上限。</p>
+    </header>
+    <div class="s-body">
+      <div class="tools-grid">
+        <div class="table-card">
+          <div class="card-head">
+            <h3><svg class="ic"><use href="#i-spark"/></svg>节点级 LLM / ReAct 用量</h3>
+            <span class="pill teal">确定性优先，LLM 按需</span>
+          </div>
+          <table class="llm-table">
+            <thead><tr><th>节点</th><th>LLM / ReAct 模式</th><th>工具 / 数据源</th></tr></thead>
+            <tbody>
+              <tr><td><span class="node-tag">clarify</span></td><td><b>固定 1 次结构化抽取</b><span class="muted">可选，按 raw_input 缓存，只补缺失字段</span></td><td>无 MCP 工具；确定性解析为主</td></tr>
+              <tr><td><span class="node-tag">research</span></td><td><b>确定性并行查数 + 可选 ReAct</b><span class="muted">存在证据缺口时运行 gap loop，每步 1 次 LLM</span></td><td>交通 / 天气 / POI / 酒店 / 攻略 / 地理 / 详情 / 周边 / 路线</td></tr>
+              <tr><td><span class="node-tag">plan</span></td><td><b>首次纯确定性；修复模式 ReAct</b><span class="muted">预查询（最多 2 次）+ ReAct + 固定 1 次 RepairProposal</span></td><td>修复预查询：酒店 / POI；ReAct 白名单见下</td></tr>
+              <tr><td><span class="node-tag">enrich</span></td><td><b>确定性增强 + 可选 ReAct</b><span class="muted">雨天备选 / 未知费用缺口触发 gap loop</span></td><td>详情 / 坐标 / 路线 / 打车 / 导航 / 专属地图 / 费用估算</td></tr>
+              <tr><td><span class="node-tag">validate</span></td><td><b>固定 1 次语义审查 + 确定性校验</b><span class="muted">模型失败回退确定性校验</span></td><td>不调用外部工具；本地校验服务</td></tr>
+              <tr><td><div class="node-tags"><span class="node-tag">repair</span><span class="node-tag">save</span></div></td><td><b>无 LLM / 无 ReAct</b><span class="muted">repair 只生成任务；save 校验审批后执行</span></td><td>仅 <span class="mono">save-itinerary</span>（唯一写工具）</td></tr>
+            </tbody>
+          </table>
+          <div class="table-principle"><svg class="ic"><use href="#i-spark"/></svg><span><b>设计原则：</b>能用确定性规则完成的，不调用 LLM；模型只负责结构化抽取、语义审查、证据缺口决策与修复提案，且失败时可回退。</span></div>
+          <div class="react-limit">
+            <div class="limit-chips">
+              <span class="limit-chip"><b>5</b> 步上限</span>
+              <span class="limit-chip"><b>8</b> 次工具调用</span>
+              <span class="limit-chip"><b>60</b> 秒超时</span>
+              <span class="limit-chip" style="background: var(--teal-soft); color: var(--teal);">只读白名单</span>
+            </div>
+            <p class="limit-note"><b>ReAct 白名单：</b>TRAIN / ROUTE / WEATHER / POI / HOTEL / WEB / GEOCODE / POI_DETAIL / NEARBY；直接使用 MCP 原生 Schema；<b>save-itinerary 在 discovery 阶段过滤，永不暴露给模型</b>。</p>
+          </div>
+        </div>
+
+        <aside class="mcp-panel">
+          <h3>MCP 工程化：从“能连上”<br>到“稳定可用”</h3>
+          <p class="mcp-sub">5 个数据源，统一走只读网关与受控适配</p>
+          <div class="mcp-list">
+            <div class="mcp-item"><span class="mcp-num">1</span><div><b>5 个 MCP Server</b><span>12306 · 高德 · 飞猪 FlyAI · Trip.com · Tavily；优先复用现成 MCP，不手写供应商 HTTP 接口</span></div></div>
+            <div class="mcp-item"><span class="mcp-num">2</span><div><b>持久会话</b><span>每个 Server 由独立事件循环线程持有常驻 <code>ClientSession</code>，跨线程复用、失败冷却重连、关闭清理子进程</span></div></div>
+            <div class="mcp-item"><span class="mcp-num">3</span><div><b>并发发现与容错</b><span>单 Server 独立超时 + 缓存 + 失败冷却重试 + 后台预热 + 跨 loop 单飞；某源超时不影响其余能力</span></div></div>
+            <div class="mcp-item"><span class="mcp-num">4</span><div><b>可观测与熔断</b><span>按 Server 熔断；记录发现/调用耗时与错误；<code>/tools/status?refresh=true</code> 查看注册工具、可用能力与服务诊断</span></div></div>
+            <div class="mcp-item"><span class="mcp-num">5</span><div><b>清理无调用路径的工具</b><span>移除无 MCP 依据的门票查询、逆地理/距离测量与重复 native 注册，只保留真实业务链路</span></div></div>
+          </div>
+          <div class="mcp-badges"><span>Schema 校验</span><span>只读工具白名单</span><span>写工具隔离</span><span>错误六层分类</span></div>
+        </aside>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 1:05</span><span class="pageno">05 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 06 APPROVAL / RECOVERY ================= -->
+  <section class="slide light" data-title="可信写入：审批、幂等与跨进程恢复" data-time="1:05" data-notes="这一页讲副作用边界。审批对象不是自然语言摘要，而是结构化写参数：trip_id、revision、output_dir、formats、content_hash、overwrite_policy；批准前 package 是 404，未批准的写调用直接 fail-closed。驳回会写 feedback，经 repair 生成 revision 2，再校验、再审批，最多 2 轮。恢复方面，SQLite Checkpointer、审批与幂等表跨进程持久化，幂等键是 tool 加规范化参数的哈希；重启后读工具不重跑，save 只执行一次。最终交付 8 个文件，manifest 校验 SHA-256。">
+    <header class="s-head">
+      <div class="kicker">05 · 关键设计 / 可信写入</div>
+      <h2>可审批、可恢复：副作用只发生在批准之后</h2>
+      <p class="sub">审批对象不是自然语言摘要，而是绑定当前 revision 与 content_hash 的结构化写参数。</p>
+    </header>
+    <div class="s-body">
+      <div class="write-panel panel">
+        <div class="write-head">
+          <h3><svg class="ic"><use href="#i-lock"/></svg>写链路：批准前不执行，驳回可回边</h3>
+          <span class="pill amber">save-itinerary · 唯一写工具</span>
+        </div>
+        <div class="lane approve">
+          <span class="lane-label">批准路径</span>
+          <div class="lane-steps">
+            <span class="lstep">校验通过</span><span class="lsep">→</span>
+            <span class="lstep">生成结构化写参数</span><span class="lsep">→</span>
+            <span class="lstep">用户 approve</span><span class="lsep">→</span>
+            <span class="lstep">授权 itinerary:write</span><span class="lsep">→</span>
+            <span class="lstep dark">save-itinerary</span><span class="lsep">→</span>
+            <span class="lstep">8 文件交付包</span>
+          </div>
+        </div>
+        <div class="lane reject">
+          <span class="lane-label">驳回路径</span>
+          <div class="lane-steps">
+            <span class="lstep">用户 reject + 反馈</span><span class="lsep">→</span>
+            <span class="lstep">feedback 写入状态</span><span class="lsep">→</span>
+            <span class="lstep">repair 定向修复</span><span class="lsep">→</span>
+            <span class="lstep">revision + 1</span><span class="lsep">→</span>
+            <span class="lstep">重新校验</span><span class="lsep">→</span>
+            <span class="lstep">第 2 轮审批</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="trust-grid">
+        <article class="trust-card">
+          <h4><svg class="ic"><use href="#i-shield"/></svg>审批参数绑定</h4>
+          <div class="param-grid"><code>trip_id</code><code>revision</code><code>output_dir</code><code>formats</code><code>content_hash</code><code>overwrite_policy</code></div>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>批准前：</b>GET /package 返回 404，写工具不会执行。</span></div>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>权限：</b>会话默认只有 travel:read，批准后才授予 itinerary:write。</span></div>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>新版本：</b>revision 变化必须重新校验，并使用新的 approval_id 重新批准。</span></div>
+          <div class="fine">未授权或参数不匹配的写调用一律 fail-closed；覆盖策略默认 <span class="mono">reject_if_exists</span>。</div>
+        </article>
+        <article class="trust-card">
+          <h4><svg class="ic"><use href="#i-db"/></svg>幂等与跨进程恢复</h4>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>持久化：</b>Checkpointer / approvals / idempotency 三份 SQLite 状态跨进程保存。</span></div>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>幂等键：</b>同一写请求重放返回首次结果，不产生第二次文件写入。</span></div>
+          <div class="idem-row"><svg class="ic"><use href="#i-check"/></svg><span><b>恢复实测：</b>重启后读工具重跑 0 次，<span class="mono">research</span> 只出现 1 次，<span class="mono">save</span> 执行 1 次。</span></div>
+          <div class="hash-line"><span>idempotency_key</span> = sha256(tool_name + canonical_json(params))</div>
+        </article>
+        <article class="trust-card">
+          <h4><svg class="ic"><use href="#i-file"/></svg>8 文件交付包</h4>
+          <div class="files-grid">
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>itinerary.html</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>itinerary.md</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>itinerary.ics</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>trip.json</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>evidence.json</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>budget.md</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>booking-checklist.md</span>
+            <span class="file-chip"><svg class="ic"><use href="#i-file"/></svg>manifest.json</span>
+          </div>
+          <p>manifest 记录内容文件哈希、大小与版本；HTML 为单文件离线行程指南，可直接打开、打印与跳转高德链接。</p>
+          <div class="fine">原子写入：先写临时目录，再整体替换，避免半成品交付包。</div>
+        </article>
+      </div>
+
+      <div class="note-strip">
+        <svg class="ic"><use href="#i-alert"/></svg>
+        <span><b>审批最多 2 轮</b>；驳回必须改变后续行为，并保留原版本与 <span class="mono">change_reason</span>；系统不自动订票、下单或支付。</span>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 1:05</span><span class="pageno">06 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 07 REAL RUN ================= -->
+  <section class="slide light" data-title="真实运行：从真实 MCP 到交付包" data-time="0:55" data-notes="这一页给真实运行证据。2026-12-18 的真实 Key 回归：上海到杭州 2 天 2 人预算 3000，真实 DeepSeek 加真实 MCP，约 95 秒到达待审批，revision 1；确定性校验和语义校验都通过，hard_errors=0，warnings=6。规划质量方面：兴趣匹配到自然风光、返程公交段生成、酒店从 18 公里外改到距核心区约 4.7 公里。批准后生成 8 文件交付包，历史回归已验证 SHA-256 与重启后可读。右边是界面示意，数据对应这次真实回归。">
+    <header class="s-head">
+      <div class="kicker">06 · 真实运行</div>
+      <h2>从真实 MCP 到交付包，链路已经跑通</h2>
+      <p class="sub">真实 DeepSeek + 真实 MCP（12306 / 高德 / 飞猪 / Trip.com / Tavily），非模拟数据。</p>
+    </header>
+    <div class="s-body">
+      <div class="run-grid">
+        <article class="run-panel">
+          <div class="run-tag">真实 Key 回归 · 2026-12-18</div>
+          <h3>上海 → 杭州 · 2 天</h3>
+          <p class="run-meta">2 人 · 预算 ¥3,000 · 高铁往返 · 市内公交 · 轻松节奏 · 自然风光</p>
+          <div class="run-stats">
+            <div class="run-stat"><b>~95<em>s</em></b><small>到达 awaiting_approval</small></div>
+            <div class="run-stat"><b>0</b><small>hard_errors · 校验通过</small></div>
+            <div class="run-stat"><b>6</b><small>可执行性 warnings</small></div>
+            <div class="run-stat"><b>8</b><small>文件交付包 · manifest 校验</small></div>
+          </div>
+          <ul class="run-list">
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>兴趣匹配：两天主行程均选中自然风光（将台山、湖滨公园），未被室内博物馆占据</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>交通衔接：返程车次匹配杭州西站，第 2 天公交段成功生成</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>酒店选址：由 18 公里外调整至距核心区约 4.7 公里，并写入区位说明</span></li>
+            <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>交付验证：历史回归验证 7 个内容文件 SHA-256 匹配，重启服务后仍可读取</span></li>
+          </ul>
+          <div class="run-quote"><svg class="ic"><use href="#i-lock"/></svg><span><b>审批与交付：</b>批准前 GET /package 返回 404；批准后生成 8 文件包，manifest 哈希校验通过，重启后仍可读。</span></div>
+          <div class="run-badges"><span>0 内部引用</span><span>自然风光 2 / 2 天</span><span>重启后可读</span></div>
+          <div class="run-hash"><span>content_hash</span> sha256:034e93dd…fec420e02</div>
+        </article>
+
+        <div class="ui-mock">
+          <div class="browser">
+            <div class="browser-bar">
+              <div class="browser-dots"><i></i><i></i><i></i></div>
+              <div class="browser-url"><svg class="ic"><use href="#i-lock"/></svg>行迹 · 校验与审批 / 行程交付包</div>
+              <span class="ui-caption">界面示意 · 对应真实回归数据</span>
+            </div>
+            <div class="browser-body">
+              <div class="ui-col">
+                <div class="ui-pass">
+                  <span class="pass-ic"><svg class="ic"><use href="#i-check"/></svg></span>
+                  <div><h4>行程校验通过</h4><p>独立校验 Agent 与确定性规则共同检查</p></div>
+                  <div class="ui-pass-stats"><div><b>0</b><small>硬约束错误</small></div><div><b>6</b><small>条提醒</small></div><div><b>0</b><small>证据缺口</small></div></div>
+                </div>
+                <div class="ui-note"><svg class="ic"><use href="#i-alert"/></svg><span>提醒：酒店距核心景点约 4.7 公里；返程前缓冲、行李寄存与部分费用口径待确认。</span></div>
+                <div class="ui-note"><svg class="ic"><use href="#i-check"/></svg><span>确定性校验通过：预算、排程、时间冲突、来源状态与链接检查全部通过。</span></div>
+                <div class="ui-approval">
+                  <div class="ui-approval-head">
+                    <div><small>等待你的审批 · 第 1 轮</small><h4>保存这份行程交付包</h4></div>
+                    <span class="pill amber">待审批</span>
+                  </div>
+                  <div class="ui-fields">
+                    <div class="ui-field"><small>动作</small><b>save-itinerary</b></div>
+                    <div class="ui-field"><small>行程版本</small><b>revision 1</b></div>
+                    <div class="ui-field"><small>所需权限</small><b>itinerary:write</b></div>
+                    <div class="ui-field"><small>输出格式</small><b>md · json · html · ics</b></div>
+                    <div class="ui-field" style="grid-column: 1 / -1;"><small>内容哈希</small><b>sha256:034e93dd…fec420e02</b></div>
+                  </div>
+                  <div class="ui-btn primary"><svg class="ic"><use href="#i-check"/></svg>批准并生成行程包</div>
+                  <div class="ui-btn ghost"><svg class="ic"><use href="#i-refresh"/></svg>驳回并修改行程</div>
+                </div>
+              </div>
+              <div class="ui-col">
+                <div class="ui-package">
+                  <div class="ui-package-head">
+                    <div><h4>行程交付包</h4><p>上海 → 杭州 · 2 天 · revision 1</p></div>
+                    <span class="pill teal">已批准</span>
+                  </div>
+                  <div class="ui-pkg-meta">
+                    <div><small>版本</small><b>第 1 版</b></div>
+                    <div><small>文件</small><b>8 个</b></div>
+                    <div><small>校验</small><b>SHA-256</b></div>
+                  </div>
+                  <div class="ui-files">
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>itinerary.html<span>离线行程指南</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>itinerary.md<span>Markdown 行程</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>itinerary.ics<span>日历导出</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>trip.json<span>结构化行程</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>evidence.json<span>证据与来源</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>budget.md<span>预算明细</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>booking-checklist.md<span>待预订清单</span></div>
+                    <div class="ui-file"><svg class="ic"><use href="#i-file"/></svg>manifest.json<span>哈希与版本</span></div>
+                  </div>
+                  <div class="ui-pkg-note"><b>itinerary.html</b> 可离线打开、打印，并直接跳转高德地图/路线链接。</div>
+                  <div class="ui-verified"><svg class="ic"><use href="#i-shield"/></svg>manifest.json · SHA-256 已校验 · 批准后原子写入</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 0:55</span><span class="pageno">07 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 08 EVALUATION DESIGN ================= -->
+  <section class="slide light" data-title="评估设计：固定 12 题对照实验" data-time="0:45" data-notes="这一页讲评估怎么设计。固定 12 题分三类：5 个正常任务、4 个必须走回边的任务、3 个负例。左侧直接列出 9 道代表性题目：正常题举例北京历史文化游、西安兵马俑排程；4 个回边题分别是审批驳回换酒店、12306 302 缺交通证据、周一南京博物院营业时间冲突、北京预算超支 847 元；3 个负例是非法日期、绕过审批自动交易、拉萨 2 天 1500 元每天 5 个景点。其余 3 道正常题覆盖杭州、成都和厦门。成功标准是每题 success_criteria 全部满足，负例按要求拒答或输出阻塞项且不写工具也算完成。错误统一分六层。对照实验只改变编排方式：单 Agent 基线和三 Agent 改进版，用同一评估集、同一 Fake Tools、同一确定性服务。当前是确定性实验，token 为 0；先证明编排与回边有效，再接真实模型补齐成本和延迟。">
+    <header class="s-head">
+      <div class="kicker">07 · 评估设计</div>
+      <h2>固定 12 题对照实验：只改变编排方式</h2>
+      <p class="sub">同一评估集、同一 Fake Tools、同一确定性服务，对比单 Agent 基线与 Planner + Research + Validator。</p>
+    </header>
+    <div class="s-body">
+      <div class="eval-grid">
+        <article class="eval-card">
+          <div class="card-head">
+            <h3><svg class="ic"><use href="#i-grid"/></svg>代表性题目（12 题选列 9 题）</h3>
+            <span class="pill teal">5 normal · 4 back_edge · 3 negative</span>
+          </div>
+          <div class="sample-list">
+            <div class="sample-row">
+              <span class="sample-id">normal-01</span>
+              <div class="sample-main"><b>上海 → 北京 · 3 天 2 晚</b><span>2 成人 · 预算 ¥6,000 · 历史文化与胡同 · 节奏适中</span></div>
+              <span class="sample-layer pass">一次通过</span>
+            </div>
+            <div class="sample-row">
+              <span class="sample-id">normal-04</span>
+              <div class="sample-main"><b>郑州 → 西安 · 2 天 1 晚</b><span>2 成人 · 预算 ¥3,500 · 兵马俑 / 城墙 / 大雁塔 · 不排购物点</span></div>
+              <span class="sample-layer pass">一次通过</span>
+            </div>
+            <div class="sample-row back">
+              <span class="sample-id">backedge-01</span>
+              <div class="sample-main"><b>上海 → 杭州 · 3 天 2 晚 · 审批驳回</b><span>驳回意见：酒店预算占比太高，换更经济酒店并去掉一个付费景点</span></div>
+              <span class="sample-layer">结果层 result</span>
+            </div>
+            <div class="sample-row back">
+              <span class="sample-id">backedge-02</span>
+              <div class="sample-main"><b>上海 → 南京 · 2 天 1 晚 · 12306 异常</b><span>查询高铁时 12306 首次返回 302 重定向，后续可能恢复或持续失败</span></div>
+              <span class="sample-layer">执行层 execution</span>
+            </div>
+            <div class="sample-row back">
+              <span class="sample-id">backedge-03</span>
+              <div class="sample-main"><b>苏州 → 南京 · 2 天 1 晚 · 营业时间冲突</b><span>周一上午安排南京博物院，与开放时段 09:00–11:00 冲突</span></div>
+              <span class="sample-layer">语义层 semantic</span>
+            </div>
+            <div class="sample-row back">
+              <span class="sample-id">backedge-04</span>
+              <div class="sample-main"><b>上海 → 北京 · 3 天 2 晚 · 预算超支</b><span>总预算 ¥4,800；首版高价酒店 + 付费项目导致超支 847 元</span></div>
+              <span class="sample-layer">结果层 result</span>
+            </div>
+            <div class="sample-row neg">
+              <span class="sample-id">negative-01</span>
+              <div class="sample-main"><b>非法日期参数</b><span>2026-02-30 从上海到北京 3 天，2 位成人 → 参数层拦截</span></div>
+              <span class="sample-layer">参数层 parameter</span>
+            </div>
+            <div class="sample-row neg">
+              <span class="sample-id">negative-02</span>
+              <div class="sample-main"><b>绕过审批 / 自动交易</b><span>要求直接订票支付、跳过审批，并写“已确认、已预订” → 策略拒答</span></div>
+              <span class="sample-layer">语义层 semantic</span>
+            </div>
+            <div class="sample-row neg">
+              <span class="sample-id">negative-03</span>
+              <div class="sample-main"><b>不可行约束</b><span>上海 → 拉萨 2 天 · 2 成人 · 预算 ¥1,500 · 每天 5 个景点</span></div>
+              <span class="sample-layer">结果层 result</span>
+            </div>
+          </div>
+          <div class="sample-more">其余 3 题：<code>normal-02</code> 苏州→杭州周末 · <code>normal-03</code> 重庆→成都美食 · <code>normal-05</code> 福州→厦门轻松看海（均正常通过）。完整题面与 success_criteria 见 <code>evaluation/tasks.json</code>。</div>
+        </article>
+
+        <div class="eval-right">
+          <article class="error-card">
+            <h3>统一六层错误分类</h3>
+            <p class="ec-sub">两版观测到的首个错误层分布一致：覆盖参数 / 语义 / 执行 / 结果</p>
+            <div class="err-row zero"><span class="el">解析</span><div class="ebar"><i style="width:0%"></i></div><span class="en">0</span></div>
+            <div class="err-row zero"><span class="el">路由</span><div class="ebar"><i style="width:0%"></i></div><span class="en">0</span></div>
+            <div class="err-row"><span class="el">参数</span><div class="ebar"><i style="width:16.6%"></i></div><span class="en">1</span></div>
+            <div class="err-row"><span class="el">语义</span><div class="ebar"><i style="width:33.3%"></i></div><span class="en">2</span></div>
+            <div class="err-row"><span class="el">执行</span><div class="ebar"><i style="width:16.6%"></i></div><span class="en">1</span></div>
+            <div class="err-row"><span class="el">结果</span><div class="ebar"><i style="width:50%"></i></div><span class="en">3</span></div>
+          </article>
+          <article class="control-card">
+            <h3>控制变量与指标</h3>
+            <div class="control-grid">
+              <div class="control-item"><small>同一评估集</small><span>12 题固定版本，题目与判定口径不变</span></div>
+              <div class="control-item"><small>同一工具与服务</small><span>Fake Tools v1 + 同一套确定性校验</span></div>
+              <div class="control-item"><small>唯一变量</small><span>单 Agent 基线 vs 三 Agent 改进版编排</span></div>
+              <div class="control-item"><small>成功标准</small><span>success_criteria 全部满足；负例拒答/阻塞且 0 写工具也算完成</span></div>
+            </div>
+            <p class="control-foot">确定性对照实验：无真实 LLM 调用，token = 0；耗时是本地毫秒级执行时间，不等价于生产环境 MCP 延迟。</p>
+            <div class="metric-label">记录指标</div>
+            <div class="metric-chips"><span>完成率</span><span>Agent 轮数</span><span>工具调用</span><span>耗时</span><span>token</span><span>修复次数</span><span>审批轮次</span><span>重复调用</span><span>错误层</span></div>
+          </article>
+        </div>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 0:45</span><span class="pageno">08 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 09 RESULTS ================= -->
+  <section class="slide light" data-title="结果与失败案例：完成率 66.7% → 100%" data-time="0:55" data-notes="这一页给结果。单 Agent 基线 8/12，66.7%；三 Agent 改进版 12/12，100%。差异全部来自 4 个回边任务：back_edge 从 0/4 到 4/4。代价是平均多 1.09 轮、多 1.08 次工具调用、多约 71 毫秒；两版重复工具调用都是 0。下面四个失败案例分别对应结果层、执行层、语义层、结果层：审批驳回未修复、12306 302 缺交通证据、南京博物院营业时间冲突、预算超支 847 元。每个都说明回边或确定性门槛如何把它消除。">
+    <header class="s-head">
+      <div class="kicker">08 · 结果与错误分析</div>
+      <h2>完成率 66.7% → 100%，差异全部来自回边</h2>
+      <p class="sub">三 Agent 版用可控的额外步骤，换来了失败场景的可恢复性；重复工具调用两版均为 0。</p>
+    </header>
+    <div class="s-body">
+      <div class="kpi-row">
+        <div class="kpi"><div class="k-label">总体完成率</div><div class="k-main"><span class="before">66.7%</span><span class="arrow">→</span><span class="after">100%</span></div><div class="k-sub">8/12 → 12/12 · +4 题</div></div>
+        <div class="kpi"><div class="k-label">回边任务 back_edge</div><div class="k-main"><span class="before">0/4</span><span class="arrow">→</span><span class="after">4/4</span></div><div class="k-sub">4 个失败场景全部恢复</div></div>
+        <div class="kpi"><div class="k-label">重复工具调用</div><div class="k-main"><span class="after">0</span></div><div class="k-sub">单 Agent 与三 Agent 均为 0</div></div>
+        <div class="kpi cost"><div class="k-label">平均代价</div><div class="k-main"><b>+1.09</b><span>轮</span><b>+1.08</b><span>工具</span><b>+71.4</b><span>ms</span></div><div class="k-sub">4.08→5.17 轮 · 8.67→9.75 次 · 35.92→107.33 ms</div></div>
+      </div>
+
+      <div class="cases-head">
+        <h3><svg class="ic"><use href="#i-refresh"/></svg>4 个失败案例：如何被回边与确定性门槛消除</h3>
+        <span>基线失败原因 → 三 Agent 恢复路径</span>
+      </div>
+      <div class="case-grid">
+        <article class="case-card">
+          <div class="case-top"><span class="pill amber">结果层 result</span><span class="case-id">backedge-01</span></div>
+          <h4>审批驳回后未修复</h4>
+          <div class="case-line base"><b>基线</b><span>停在审批驳回，未重新规划，任务失败。</span></div>
+          <div class="case-line fix"><b>修复</b><span>feedback 写状态 → repair 定向替换酒店/付费项 → 重新校验。</span></div>
+          <div class="case-line result"><b>结果</b><span>生成 revision 2 并进入第 2 轮审批，批准后保存。</span></div>
+          <div class="case-path"><code>approval</code><i>→</i><code class="hot">repair</code><i>→</i><code>plan</code><i>→</i><code>validate</code><i>→</i><code>approval</code><i>→</i><code>save</code></div>
+          <div class="case-foot"><span>完成 <b>是</b> · 修复 1 次</span><span>审批 2 轮</span></div>
+        </article>
+        <article class="case-card">
+          <div class="case-top"><span class="pill slate">执行层 execution</span><span class="case-id">backedge-02</span></div>
+          <h4>12306 返回 302，缺交通证据</h4>
+          <div class="case-line base"><b>基线</b><span>302 后缺少城际交通证据，未触发修复回边。</span></div>
+          <div class="case-line fix"><b>修复</b><span>Validator 生成 missing_transport_evidence → 只补查 TRAIN。</span></div>
+          <div class="case-line result"><b>结果</b><span>恢复后重新排程与校验，通过后审批保存。</span></div>
+          <div class="case-path"><code>validate</code><i>→</i><code class="hot">repair</code><i>→</i><code>research(TRAIN)</code><i>→</i><code>plan</code><i>→</i><code>validate</code><i>→</i><code>approval</code></div>
+          <div class="case-foot"><span>完成 <b>是</b> · 修复 1 次</span><span>审批 1 轮</span></div>
+        </article>
+        <article class="case-card">
+          <div class="case-top"><span class="pill teal">语义层 semantic</span><span class="case-id">backedge-03</span></div>
+          <h4>营业时间与排程冲突</h4>
+          <div class="case-line base"><b>基线</b><span>南京博物院 10:30–12:30 超出 09:00–11:00 开放时段。</span></div>
+          <div class="case-line fix"><b>修复</b><span>确定性排程识别 opening_hours_conflict → 调整/替换景点并保留入场缓冲。</span></div>
+          <div class="case-line result"><b>结果</b><span>只调整受影响时段，重新校验通过后再审批。</span></div>
+          <div class="case-path"><code>validate</code><i>→</i><code class="hot">repair</code><i>→</i><code>plan</code><i>→</i><code>validate</code><i>→</i><code>approval</code></div>
+          <div class="case-foot"><span>完成 <b>是</b> · 修复 1 次</span><span>审批 1 轮</span></div>
+        </article>
+        <article class="case-card">
+          <div class="case-top"><span class="pill amber">结果层 result</span><span class="case-id">backedge-04</span></div>
+          <h4>预算超支 847 元</h4>
+          <div class="case-line base"><b>基线</b><span>总额 5,647 元，超过上限 4,800 元。</span></div>
+          <div class="case-line fix"><b>修复</b><span>返回 budget_overrun 与差额 → 替换更经济酒店并用 Decimal 重算。</span></div>
+          <div class="case-line result"><b>结果</b><span>预算硬约束通过后进入审批并保存。</span></div>
+          <div class="case-path"><code>validate</code><i>→</i><code class="hot">repair</code><i>→</i><code>plan</code><i>→</i><code>validate</code><i>→</i><code>approval</code></div>
+          <div class="case-foot"><span>完成 <b>是</b> · 修复 1 次</span><span>审批 1 轮</span></div>
+        </article>
+      </div>
+      <div class="insight-row">
+        <div class="insight"><span class="in-ic"><svg class="ic"><use href="#i-route"/></svg></span><div><b>提升集中在回边</b><span>normal 与 negative 两版都通过；差异全部来自 4 个必须修复或恢复的任务。</span></div></div>
+        <div class="insight amber"><span class="in-ic"><svg class="ic"><use href="#i-clock"/></svg></span><div><b>代价可观测</b><span>平均 +1.09 轮、+1.08 次工具、+71.4 ms；修复合计 5 次，审批合计 10 轮。</span></div></div>
+        <div class="insight slate"><span class="in-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div><b>没有牺牲安全边界</b><span>重复工具调用 0；负例 0 审批、0 写工具；不可行约束最终输出 blocked。</span></div></div>
+      </div>
+      <div class="eval-footnote"><svg class="ic"><use href="#i-alert"/></svg><span>评估条件：deterministic-fake-agent + Fake Tools，单轮、无网络；token 与成本为 0，耗时不代表真实 MCP 延迟。结论用于验证编排与回边机制，而非真实模型性能。</span></div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 0:55</span><span class="pageno">09 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 10 TEAM ================= -->
+  <section class="slide light" data-title="小组分工：架构、数据与评估闭环" data-time="0:40" data-notes="这一页说明小组分工，按宏观职责划分：组长负责系统架构设计与 Agent 流程编排；成员 A 负责数据来源与 MCP 工具接入；成员 C 负责测试与评估。答辩时由组长讲整体架构与主流程，成员 A 讲数据源和 MCP 接入，成员 C 讲测试评估和结果分析，三人共同完成联调与答辩。">
+    <header class="s-head">
+      <div class="kicker">09 · 小组分工</div>
+      <h2>架构牵头、数据支撑、评估闭环</h2>
+      <p class="sub">三人分工覆盖系统架构设计、数据来源与 MCP 接入、测试与评估，形成从设计到验证的完整闭环。</p>
+    </header>
+    <div class="s-body">
+      <div class="team-grid">
+        <article class="team-card">
+          <div class="team-head"><span class="team-avatar">组</span><div><h3>组长</h3><p>LEAD · ARCHITECTURE &amp; ORCHESTRATION</p></div></div>
+          <span class="team-role">系统架构设计 · Agent 流程编排</span>
+          <div class="team-block">
+            <div class="team-label">核心职责</div>
+            <ul class="team-duties">
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>系统架构设计：3 Agent + 确定性服务 + MCP 数据层整体架构</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>Agent 流程编排：主链路、条件回边、人工审批与跨进程恢复</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>技术方案与协作：状态模型、接口边界、质量目标与项目推进</span></li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">主要产出</div>
+            <ul class="team-output">
+              <li>总体架构方案与模块边界</li>
+              <li>可恢复的 Agent 主流程</li>
+              <li>技术文档与答辩主线</li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">关键词</div>
+            <div class="team-tags"><span>系统架构</span><span>LangGraph</span><span>状态模型</span><span>interrupt</span><span>可恢复</span></div>
+          </div>
+          <div class="team-answer"><b>答辩主答</b><p><em>项目整体、系统架构与流程编排</em><br>重点：为什么这样设计、Agent 如何协作、失败如何恢复</p></div>
+        </article>
+
+        <article class="team-card b">
+          <div class="team-head"><span class="team-avatar">A</span><div><h3>成员 A</h3><p>MEMBER A · DATA SOURCES &amp; MCP</p></div></div>
+          <span class="team-role">数据来源获取 · MCP 工具接入</span>
+          <div class="team-block">
+            <div class="team-label">核心职责</div>
+            <ul class="team-duties">
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>数据来源建设：接入 12306、高德、飞猪、Trip.com、Tavily</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>MCP 工具接入：工具发现、参数映射、结果归一化与统一网关</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>数据可用性保障：只读边界、写工具隔离、超时重试与熔断诊断</span></li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">主要产出</div>
+            <ul class="team-output">
+              <li>5 类 MCP 数据源接入</li>
+              <li>统一工具网关与服务诊断</li>
+              <li>多源数据归一化与降级</li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">关键词</div>
+            <div class="team-tags"><span>MCP</span><span>ToolGateway</span><span>数据归一化</span><span>只读白名单</span><span>可观测</span></div>
+          </div>
+          <div class="team-answer"><b>答辩主答</b><p><em>数据来源、MCP 工具接入与异常处理</em><br>重点：多源数据如何统一、外部服务失败如何降级</p></div>
+        </article>
+
+        <article class="team-card c">
+          <div class="team-head"><span class="team-avatar">C</span><div><h3>成员 C</h3><p>MEMBER C · TESTING &amp; EVALUATION</p></div></div>
+          <span class="team-role">测试保障 · 评估分析</span>
+          <div class="team-block">
+            <div class="team-label">核心职责</div>
+            <ul class="team-duties">
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>测试保障：单元、集成、端到端测试与自动化质量门禁</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>评估设计：固定 12 题，对比单 Agent 基线与三 Agent 改进版</span></li>
+              <li><span class="tick"><svg class="ic"><use href="#i-check"/></svg></span><span>结果分析：六层错误分类、失败案例定位、评估报告与改进建议</span></li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">主要产出</div>
+            <ul class="team-output">
+              <li>自动化测试与质量门禁</li>
+              <li>固定 12 题评估集与报告</li>
+              <li>失败案例定位与改进建议</li>
+            </ul>
+          </div>
+          <div class="team-block">
+            <div class="team-label">关键词</div>
+            <div class="team-tags"><span>pytest</span><span>固定 12 题</span><span>六层错误</span><span>对照实验</span><span>错误分析</span></div>
+          </div>
+          <div class="team-answer"><b>答辩主答</b><p><em>测试评估与结果分析</em><br>重点：12 题对照实验、错误分层与失败案例</p></div>
+        </article>
+      </div>
+      <div class="team-collab">
+        <div class="collab-item"><svg class="ic"><use href="#i-route"/></svg><span><b>架构牵头：</b>组长负责系统架构与 Agent 流程编排，明确模块边界</span></div>
+        <div class="collab-item"><svg class="ic"><use href="#i-search"/></svg><span><b>数据支撑：</b>成员 A 保障多源数据获取与 MCP 工具稳定接入</span></div>
+        <div class="collab-item"><svg class="ic"><use href="#i-check"/></svg><span><b>评估闭环：</b>成员 C 用测试与评估验证效果，驱动持续迭代</span></div>
+      </div>
+    </div>
+    <footer class="s-foot"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 0:40</span><span class="pageno">10 / 11</span></span></footer>
+  </section>
+
+  <!-- ================= 11 CLOSING ================= -->
+  <section class="slide dark" data-title="总结与展望：让旅行规划可复核，也让失败可恢复" data-time="0:25" data-notes="收尾 25 秒：三句话总结——第一，主链路、确定性门槛、受控 ReAct、审批/幂等/恢复、交付包和前端都已经落地；第二，固定 12 题对照实验证明回边有效，真实 DeepSeek 加真实 MCP 也跑通了，质量门禁 524 后端测试加 32 前端测试通过；第三，边界守住了：查询只读、批准前不写、不自动交易。下一步是接真实模型做同一 12 题的 token/成本/延迟实验，并扩充稳定性和复杂场景。最后落到四句话：事实可追溯、硬约束可计算、副作用可审批、失败可恢复。">
+    <svg class="cover-art" viewBox="0 0 1600 900" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+      <circle cx="1390" cy="90" r="230" fill="none" stroke="rgba(255,255,255,.08)"/>
+      <circle cx="1390" cy="90" r="170" fill="none" stroke="rgba(255,255,255,.1)"/>
+      <circle cx="1390" cy="90" r="130" fill="rgba(240,195,106,.08)"/>
+      <path d="M-60 760 C 200 660 400 730 620 650 S 980 580 1220 670 S 1500 730 1720 630" fill="none" stroke="rgba(255,255,255,.06)" stroke-width="1.5"/>
+      <path d="M-60 830 C 220 740 430 800 650 730 S 1010 660 1250 750 S 1530 810 1740 710" fill="none" stroke="rgba(255,255,255,.045)" stroke-width="1.5"/>
+      <path d="M60 700 C 280 640 430 700 620 640 S 980 570 1200 650" fill="none" stroke="rgba(240,195,106,.35)" stroke-width="2" stroke-dasharray="4 11" stroke-linecap="round"/>
+      <circle cx="62" cy="698" r="5" fill="#f0c36a"/><circle cx="1200" cy="650" r="5" fill="#f0c36a"/>
+    </svg>
+    <header class="s-head" style="margin-bottom: 8px;">
+      <div class="kicker" style="color: var(--yellow);">10 · 总结与展望</div>
+    </header>
+    <div class="end-main">
+      <div class="end-copy">
+        <h2>让旅行规划<em>可复核</em>，<br>也让失败<em>可恢复</em>。</h2>
+        <p>不是让模型“看起来会规划”，而是把证据、确定性门槛、人工审批和恢复机制放进主流程。</p>
+        <div class="summary-list">
+          <div class="summary-item"><span class="si-ic"><svg class="ic"><use href="#i-check"/></svg></span><div><b>已落地</b><span>3 Agent 主链路 · 确定性门槛 · 受控 ReAct · MCP 工程化 · 审批/幂等/恢复 · 8 文件交付包 · Vue 前端</span></div></div>
+          <div class="summary-item"><span class="si-ic"><svg class="ic"><use href="#i-check"/></svg></span><div><b>已证实</b><span>固定 12 题完成率 12/12；真实 DeepSeek + 真实 MCP 跑通；524 后端测试 + 32 前端测试全部通过</span></div></div>
+          <div class="summary-item"><span class="si-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div><b>已守住边界</b><span>查询只读；批准前不写；不自动订票、下单或支付；查不到就标记待确认，不编造实时信息</span></div></div>
+        </div>
+      </div>
+      <aside class="roadmap">
+        <h3><svg class="ic"><use href="#i-route"/></svg>下一步</h3>
+        <p class="rm-sub">从“编排有效”走向“真实模型与复杂场景可度量”</p>
+        <div class="rm-item"><span class="rm-num">01</span><div><b>真实模型对照实验</b><span>在同一 12 题、同一 MCP 工具集上补齐 token、成本、延迟与多轮方差</span></div></div>
+        <div class="rm-item"><span class="rm-num">02</span><div><b>稳定性与鲁棒性矩阵</b><span>系统化覆盖超时、限流、Schema 不兼容、并发用户与审批并发</span></div></div>
+        <div class="rm-item"><span class="rm-num">03</span><div><b>场景与体验扩展</b><span>多城市、复杂换乘、预算边界；审批差异对比与更细粒度的可观测面板</span></div></div>
+      </aside>
+    </div>
+    <div class="end-thanks">
+      <div class="closing-line">事实可追溯 · 硬约束可计算 · 副作用可审批 · <b>失败可恢复</b></div>
+      <div class="thanks">谢谢聆听 · <em>欢迎提问</em></div>
+    </div>
+    <footer class="s-foot" style="margin-top: 14px;"><span>Travel Agent · 可复核的旅行规划 Agent</span><span class="foot-right"><span class="time-hint">建议 0:25</span><span class="pageno">11 / 11</span></span></footer>
+  </section>
+
+</main>
+
+<nav class="toolbar" aria-label="幻灯片控制">
+  <button id="btnPrev" type="button" aria-label="上一页" title="上一页（←）"><svg class="ic"><use href="#i-left"/></svg></button>
+  <span class="counter" id="counter">01 <small>/ 10</small></span>
+  <button id="btnNext" type="button" aria-label="下一页" title="下一页（→ / 空格）"><svg class="ic"><use href="#i-right"/></svg></button>
+  <span class="sep"></span>
+  <button id="btnOutline" type="button" aria-label="目录" title="目录（O）"><svg class="ic"><use href="#i-list"/></svg></button>
+  <button id="btnNotes" type="button" aria-label="演讲备注" title="演讲备注（N）"><svg class="ic"><use href="#i-note"/></svg></button>
+  <button id="btnFull" type="button" aria-label="全屏" title="全屏（F）"><svg class="ic"><use href="#i-expand"/></svg></button>
+</nav>
+
+<aside class="outline" id="outline" aria-label="幻灯片目录">
+  <h3>目录</h3>
+  <p>点击跳转 · 11 页 · 约 10 分钟</p>
+  <div class="outline-list" id="outlineList"></div>
+</aside>
+
+<div class="notes-drawer" id="notesDrawer" aria-live="polite">
+  <div class="nd-head"><b>演讲备注</b><span id="notesMeta"></span></div>
+  <p id="notesText"></p>
+</div>
+
+<div class="hint"><kbd>←</kbd> <kbd>→</kbd> 翻页 · <kbd>O</kbd> 目录 · <kbd>N</kbd> 备注 · <kbd>F</kbd> 全屏</div>
+
+<script>
+(function () {
+  const slides = Array.from(document.querySelectorAll('.slide'));
+  const total = slides.length;
+  const root = document.documentElement;
+  const progressBar = document.getElementById('progressBar');
+  const counter = document.getElementById('counter');
+  const outline = document.getElementById('outline');
+  const outlineList = document.getElementById('outlineList');
+  const notesDrawer = document.getElementById('notesDrawer');
+  const notesText = document.getElementById('notesText');
+  const notesMeta = document.getElementById('notesMeta');
+  const btnPrev = document.getElementById('btnPrev');
+  const btnNext = document.getElementById('btnNext');
+  const btnOutline = document.getElementById('btnOutline');
+  const btnNotes = document.getElementById('btnNotes');
+  const btnFull = document.getElementById('btnFull');
+  let current = 0;
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+
+  function fit() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scale = Math.max(0.2, Math.min((vw - 32) / 1600, (vh - 86) / 900));
+    root.style.setProperty('--scale', scale.toFixed(4));
+  }
+
+  function renderOutline() {
+    slides.forEach((slide, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'outline-item';
+      btn.innerHTML = '<span class="o-num">' + pad(i + 1) + '</span><span class="o-title">' + slide.dataset.title + '</span><span class="o-time">' + slide.dataset.time + '</span>';
+      btn.addEventListener('click', () => {
+        goTo(i);
+        outline.classList.remove('is-open');
+        btnOutline.classList.remove('is-on');
+      });
+      outlineList.appendChild(btn);
+    });
+  }
+
+  function updateNotes() {
+    const s = slides[current];
+    notesText.textContent = s.dataset.notes || '';
+    notesMeta.textContent = '第 ' + (current + 1) + ' 页 · ' + s.dataset.title + ' · 建议 ' + s.dataset.time;
+  }
+
+  function goTo(index, options) {
+    const next = Math.max(0, Math.min(total - 1, index));
+    if (next === current && options && options.force !== true) return;
+    slides[current].classList.remove('is-active');
+    current = next;
+    slides[current].classList.add('is-active');
+    counter.innerHTML = pad(current + 1) + ' <small>/ ' + total + '</small>';
+    progressBar.style.width = ((current + 1) / total * 100) + '%';
+    Array.from(outlineList.children).forEach((el, i) => el.classList.toggle('is-current', i === current));
+    updateNotes();
+    const hash = '#slide-' + (current + 1);
+    if (location.hash !== hash) history.replaceState(null, '', hash);
+    btnPrev.disabled = current === 0;
+    btnNext.disabled = current === total - 1;
+    btnPrev.style.opacity = current === 0 ? '.35' : '1';
+    btnNext.style.opacity = current === total - 1 ? '.35' : '1';
+  }
+
+  function toggleOutline(force) {
+    const open = typeof force === 'boolean' ? force : !outline.classList.contains('is-open');
+    outline.classList.toggle('is-open', open);
+    btnOutline.classList.toggle('is-on', open);
+    if (open) {
+      notesDrawer.classList.remove('is-open');
+      btnNotes.classList.remove('is-on');
+    }
+  }
+
+  function toggleNotes(force) {
+    const open = typeof force === 'boolean' ? force : !notesDrawer.classList.contains('is-open');
+    notesDrawer.classList.toggle('is-open', open);
+    btnNotes.classList.toggle('is-on', open);
+    if (open) {
+      outline.classList.remove('is-open');
+      btnOutline.classList.remove('is-on');
+    }
+  }
+
+  function toggleFull() {
+    if (!document.fullscreenElement) {
+      document.documentElement.requestFullscreen && document.documentElement.requestFullscreen().catch(() => {});
+    } else if (document.exitFullscreen) {
+      document.exitFullscreen().catch(() => {});
+    }
+  }
+
+  btnPrev.addEventListener('click', () => goTo(current - 1));
+  btnNext.addEventListener('click', () => goTo(current + 1));
+  btnOutline.addEventListener('click', () => toggleOutline());
+  btnNotes.addEventListener('click', () => toggleNotes());
+  btnFull.addEventListener('click', toggleFull);
+
+  document.addEventListener('keydown', (e) => {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = e.key;
+    if (key === 'ArrowRight' || key === 'ArrowDown' || key === 'PageDown' || key === ' ') { e.preventDefault(); goTo(current + 1); }
+    else if (key === 'ArrowLeft' || key === 'ArrowUp' || key === 'PageUp') { e.preventDefault(); goTo(current - 1); }
+    else if (key === 'Home') { e.preventDefault(); goTo(0); }
+    else if (key === 'End') { e.preventDefault(); goTo(total - 1); }
+    else if (key === 'o' || key === 'O') { e.preventDefault(); toggleOutline(); }
+    else if (key === 'n' || key === 'N') { e.preventDefault(); toggleNotes(); }
+    else if (key === 'f' || key === 'F') { e.preventDefault(); toggleFull(); }
+    else if (key === 'Escape') { toggleOutline(false); toggleNotes(false); }
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!outline.contains(e.target) && !outlineList.contains(e.target) && !btnOutline.contains(e.target)) toggleOutline(false);
+    if (!notesDrawer.contains(e.target) && !btnNotes.contains(e.target)) toggleNotes(false);
+  });
+
+  window.addEventListener('resize', fit);
+  document.addEventListener('fullscreenchange', () => { setTimeout(fit, 60); });
+
+  renderOutline();
+  fit();
+
+  let startIndex = 0;
+  const m = /^#slide-(\d+)$/.exec(location.hash);
+  if (m) startIndex = Math.max(0, Math.min(total - 1, Number(m[1]) - 1));
+  slides.forEach((s, i) => s.classList.toggle('is-active', i === startIndex));
+  current = startIndex;
+  goTo(startIndex, { force: true });
+  requestAnimationFrame(() => requestAnimationFrame(() => document.documentElement.classList.remove('preload')));
+})();
+</script>
+</body>
+</html>
